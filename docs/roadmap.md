@@ -50,8 +50,8 @@ Ordered by what unblocks the most.
 2. **Consumers.** Two decide with the `enforce` package today:
    [bdns](https://github.com/lightwebinc/bdns)'s renderer admits writers an
    organization grants (`Decider`), and
-   [bweb](https://github.com/lightwebinc/bweb)'s `site anchor` holds a
-   delegate borg does not allow (`Enforcer`). bstore's gateway is next,
+   [bweb](https://github.com/lightwebinc/bweb)'s `site anchor` applies a
+   delegate's entries only while the organization allows them (`Enforcer`). bstore's gateway is next,
    through an interface of its own with the `enforce` package behind it;
    then any service that admits a writer who is not the owner of what it
    writes to.
