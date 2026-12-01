@@ -11,7 +11,7 @@ not for real use.
 You need:
 
 - BSV in a wallet you control (mainnet), or testnet coin (testnet). About
-  20,000 sat covers an organization, a group and a few dozen changes
+  20,000 sat covers an organization, a group and more than a hundred changes
   ([limits.md](docs/limits.md#what-it-costs)).
 - One or more overlay hosts that carry your hall: the `borg-host` image, or
   the borg module on any reference overlay host ([host.md](docs/host.md)).
@@ -75,7 +75,8 @@ You need [Docker](https://docs.docker.com/get-docker/) with Compose, and
 this repository. Build the three images first (`make docker-build` and
 `make docker-build-host REFERENCE_HOST_IMAGE=<the reference overlay host
 image>`), or set `BORG_IMAGE`, `BORG_HOST_IMAGE` and `DEVCHAIN_IMAGE` to
-published ones.
+images of your own. Of the three only `ghcr.io/lightwebinc/borg` is
+published; `borg-host` and `borg-devchain` are built locally.
 
 ```mermaid
 flowchart LR

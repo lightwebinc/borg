@@ -14,7 +14,7 @@ with no operator in the middle: every change is a mined transaction on the
 organization's own chain, every reader verifies against its own block
 headers, and overlay hosts replicate state without deciding anything.
 
-## In this version (0.7.2)
+## In this version (0.9.0)
 
 - An organization as a key and a chain; membership as a revocable
   certificate whose revocation one spend makes visible to every verifier.
@@ -25,7 +25,11 @@ headers, and overlay hosts replicate state without deciding anything.
 - The decision procedure ([spec.md](spec.md) section 13), fail-closed, and
   the signed receipt that names the state it rested on.
 - The `enforce` package: the whole procedure behind one call, with the
-  receipt signed and returned, so a service adds authorization in one file.
+  receipt signed and returned, so a service adds authorization in one file;
+  and `Decider`, for a service that decides for itself and keeps no receipt.
+- The host module in Go (`module`), mounted by
+  [overlay-engine](https://github.com/lightwebinc/overlay-engine), with
+  ordered replay from a sibling host ([host.md](host.md#the-go-module)).
 - Key succession: a handover both keys sign.
 - A reader that assembles the policy set from several hosts when none holds
   it whole, so running more hosts makes reads more available, not less.
@@ -43,9 +47,14 @@ Ordered by what unblocks the most.
    role carrying those permissions is how an organization delegates its
    administration without handing over its key, and how that key can live
    offline or in a hardware module and sign only to change the signers.
-2. **Consumers.** bstore's gateway first, through an interface of its own
-   with the `enforce` package behind it; then any service that admits a
-   writer who is not the owner of what it writes to.
+2. **Consumers.** Two decide with the `enforce` package today:
+   [bdns](https://github.com/lightwebinc/bdns)'s renderer admits writers an
+   organization grants (`Decider`), and
+   [bweb](https://github.com/lightwebinc/bweb)'s `site anchor` applies a
+   delegate's entries only while the organization allows them (`Enforcer`). bstore's gateway is next,
+   through an interface of its own with the `enforce` package behind it;
+   then any service that admits a writer who is not the owner of what it
+   writes to.
 3. **Delegation.** A member letting a service act for it, for some of what
    it holds and for a bounded time, as a record of its own on the chain.
    The requester still authenticates at every hop; what travels is the

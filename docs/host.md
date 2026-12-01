@@ -255,7 +255,10 @@ What is borg's own:
 
 The same module exists in Go, `module/` in this repository, written to
 bcommon's engine-neutral contract (`github.com/lightwebinc/bcommon/module`)
-for a Go overlay host that carries the adapter: `tm_borg_<name>_<suffix>`
+for a Go overlay host that carries the adapter
+([overlay-engine](https://github.com/lightwebinc/overlay-engine) compiles
+it in and mounts it when `OVERLAY_MODULES` names `borg`):
+`tm_borg_<name>_<suffix>`
 for each hall `BORG_HALLS` names and `ls_borg` for all of them, with the
 same admissions and refusals (the rules are `borgrec.Admit`, and every
 refusal is raised), the same folds and statuses, outpoint rows, spend

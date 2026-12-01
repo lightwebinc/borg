@@ -17,7 +17,7 @@ organization issues each member a certificate; a group's membership is a
 chain of mined tokens; and every removal from a group begins a new epoch
 whose key the removed member never receives.
 
-> The TypeScript host module under `host/` is frozen: bug fixes only. New behavior goes to its Go twin under `module/`, written to bcommon's `module` contract and mounted by a Go overlay engine ([docs/host.md](docs/host.md#the-go-module)). The `borg-host` image runs the TypeScript module.
+> The TypeScript host module under `host/` is frozen: bug fixes only. New behavior goes to its Go twin under `module/`, written to bcommon's `module` contract and mounted by [overlay-engine](https://github.com/lightwebinc/overlay-engine), the Go overlay host ([docs/host.md](docs/host.md#the-go-module)). The `borg-host` image runs the TypeScript module.
 
 ## How it works
 
