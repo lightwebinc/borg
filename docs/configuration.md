@@ -85,8 +85,6 @@ limit ([limits.md](limits.md)).
 
 ## What each role needs
 
-| Role | Keys |
-| --- | --- |
 On `main` and `test`, `chain`, `header_url` and `settle` take their
 defaults when unset, so a role needs only what is left.
 
@@ -222,6 +220,14 @@ headers     woc:main tip 970055
 | `org due` | `-apply` | off | make the removals due now |
 | `org sync` | `-retire-trees` | off | stop spending this home's current grant, policy and record trees (a copied home) |
 | `grant revoke` | `-by` | `both` | `both`, `roll` or `sweep` |
+| `role define` | `-permission P` | none | a permission the role carries; repeatable |
+| `role retire`, `unbind` | `-by` | `both` | `both`, `set` or `sweep` |
+| `bind` | `-to ID` | none | the group identifier or identity key the role is given to; required |
+| `bind` | `-only P` | none | keep this permission of the role; repeatable |
+| `bind` | `-expiry` | none | when the binding stops authorizing, `YYYY-MM-DDTHH:MM:SSZ` |
+| `policy` | `-role R` | none | show one role: its definition and every binding that gives it |
+| `policy` | `-bound X` | none | show the bindings whose subject is this group identifier or key |
+| `policy` | `-local` | off | read this home's own record instead of the hosts |
 | `group create` | `-member KEY` | none | a member; repeatable |
 | `group create` | `-rotate-on-join` | off | every addition begins a new epoch |
 | `group create` | `-rotate-every DUR` | none | the rotation schedule intended (informative; `doctor` says when it is overdue) |

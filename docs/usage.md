@@ -336,6 +336,7 @@ org     seq 5 <txid> defines it
 $ borg policy check <member key> bsecret/release/payroll
 ALLOW   <member key> bsecret/release/payroll
 holds   bsecret/release/payroll bstore/get/*
+over    seq 5 <txid>, 1 grant(s), 2 policy record(s), 1 group(s)
 ```
 
 A permission is `service/action/resource`: the service names itself, and
@@ -349,10 +350,11 @@ permission is taken away by retiring the record that carries it, by
 revoking the subject's grant, by removing the subject from the group, or by
 letting the binding expire. Each of those is a mined change.
 
-`policy check` answers from this home's own record of the organization. A
-service decides for itself, from a host's answers checked against its own
-block headers; what it decided and the state it decided against is what a
-decision receipt records.
+`policy check` decides as a service does, from the hosts' answers checked
+against this machine's own block headers, and prints the state it decided
+over; `-local` answers from this home's own record of the organization
+instead. A service decides for itself the same way; what it decided and
+the state it decided against is what a decision receipt records.
 
 ## Several homes of one organization
 

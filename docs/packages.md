@@ -4,7 +4,9 @@ borg is a command and a host module. Two of its Go packages are also public,
 so that another application can read borg's chains by borg's own code instead
 of a copy of it, and a third decides on a requester's behalf. A fourth,
 `module`, is the host module in Go, for a Go overlay host to mount
-([host.md](host.md), "The Go module"). Everything else stays under
+([host.md](host.md), "The Go module");
+[overlay-engine](https://github.com/lightwebinc/overlay-engine) mounts it
+as `borg`. Everything else stays under
 `internal/` and cannot be imported.
 
 | Package | What it is |
