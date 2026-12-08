@@ -57,7 +57,8 @@ identity (a home):
   doctor                        local state, rotation debt and reachability; reads only
 
 the organization (this home's identity key is the organization):
-  org create <name>             begin the organization: its chain, first grants
+  org create <name>             begin the organization: its chain, first grants;
+                                opaque unless -public
   org show                      its chain, grants, groups and rotation debt
   org add <key>... -group G     add members to a group (granting them first)
   org remove <key>... [-group G]
@@ -87,6 +88,8 @@ the organization (this home's identity key is the organization):
                                 revoked, every grant and wrap retracted
 
 a member, or anyone reading:
+  key                           the key this home joins the organization under
+                                (-org): made for it alone; the organization grants it
   open <group>                  open the group's epoch keys this key can open,
                                 and say which it cannot; -write: writer evidence
   roll                          the roll, every grant verified, the root compared
@@ -209,6 +212,7 @@ func init() {
 		"history":   cmdHistory,
 		"init":      cmdInit,
 		"kill":      cmdKill,
+		"key":       cmdKey,
 		"member":    cmdMember,
 		"member-of": cmdMemberOf,
 		"open":      cmdOpen,

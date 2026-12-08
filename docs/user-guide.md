@@ -48,6 +48,7 @@ changes nothing.
 | --- | --- |
 | home | a directory holding one identity: its key, its coin, its state and every epoch key it holds. Secret |
 | organization | an identity key; the home that runs `org create` is the organization |
+| member key | the key a home joins one organization under: made from the home's identity for that organization alone (`borg key`), so two organizations see two unrelated keys |
 | hall | the topic `tm_borg_<name>_<suffix>` an organization lives in, shared by any number of organizations |
 | grant | a member's BRC-52 certificate; its revocation outpoint is the output that funds it |
 | roll | the grants the organization's latest token commits to, by a Merkle root |
@@ -142,9 +143,22 @@ $ borg org add <carol> -group engineering     # grants her first if she holds no
 ```
 
 A grant names a role (a label), a scope (`member` is what makes a
-membership) and an expiry (a year unless `-expiry` says). `-opaque` at
-`org create` publishes grants without their fields in the clear: readers
-then see that a key is a member, not its role.
+membership) and an expiry (a year unless `-expiry` says).
+
+An organization is **opaque** unless `org create -public` says otherwise:
+its grants are published without their fields in the clear, so hosts and
+readers see that a key is a member and not its role, scope or expiry. A
+service then reads no role from a grant, so in an opaque organization give
+permissions by binding a role to a group or to a key (section 6). `-public`
+is for an organization whose roll is meant to be read by anyone, and
+either choice is fixed at create.
+
+**The key a member gives you is one it made for your organization.** The
+member runs `borg -org <your organization's key> key` and sends you the
+`member key` line. Your roll then names that key and never the member's
+identity key, and another organization the same person joins sees another
+key. A member's identity key works too, as it always has, and ties that
+person's memberships together for anyone who reads both rolls.
 
 A member sets up a home and reads:
 
@@ -204,7 +218,9 @@ until a definition lands; `borg doctor` names any binding left in that
 state.
 
 Roles and bindings are in the clear. The opaque setting hides what a
-certificate says, never what a role may do or who holds it.
+certificate says, never what a role may do or who holds it. Because a
+service cannot read a role out of an opaque organization's grants, a
+binding is the only way a member of one comes to hold a role.
 
 ## 7. Groups and epochs
 

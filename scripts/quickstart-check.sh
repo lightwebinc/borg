@@ -43,7 +43,7 @@ fail() {
 	dc logs --no-color --tail 40 >&2 || true
 	exit 1
 }
-key() { sed -n 's/^identity *//p' "$1"; }
+key() { as "$1" -org "$ORG" key | sed -n 's/^member key *//p'; }
 
 step "1. the local chain"
 dc up -d chain
@@ -53,8 +53,10 @@ as org init | tee org.txt
 as org fund
 for m in alice bob carol; do as $m init | tee $m.txt; done
 as bob fund
-ORG=$(key org.txt) ALICE=$(key alice.txt) BOB=$(key bob.txt) CAROL=$(key carol.txt)
-[ -n "$ORG" ] && [ -n "$ALICE" ] && [ -n "$BOB" ] && [ -n "$CAROL" ] || fail "init printed no identity"
+ORG=$(sed -n 's/^identity *//p' org.txt)
+[ -n "$ORG" ] || fail "init printed no identity"
+ALICE=$(key alice) BOB=$(key bob) CAROL=$(key carol)
+[ -n "$ALICE" ] && [ -n "$BOB" ] && [ -n "$CAROL" ] || fail "key printed no member key"
 as payee init
 as org hall new example | tee hall.txt
 sed -n 's/^host *//p' hall.txt >.env

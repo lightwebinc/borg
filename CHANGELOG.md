@@ -5,6 +5,28 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-08
+
+### Added
+
+- `borg key`: the key a home joins an organization under (`-org`), made
+  for that organization alone from the home's identity (bcommon
+  `contextkey`, label `borg/member/<organization key>`; spec section 5.7).
+  The organization grants that key, so its roll never names the member's
+  identity key and two organizations see two unrelated keys of one person.
+  `open` and `member` act under it; a home granted under its identity key
+  acts under that, as before.
+
+### Changed
+
+- **`org create` makes an opaque organization unless `-public` is given.**
+  It was the other way: `-opaque` asked for it. An opaque organization's
+  grants carry no public reveal, so a service reads no role from them and
+  permissions come from bindings alone. `-opaque` is still accepted.
+  Organizations that exist are not changed: the setting is fixed at an
+  organization's first token.
+- bcommon v0.49.0 (was v0.44.0).
+
 ## 0.11.0 - 2026-12-08
 
 ### Changed

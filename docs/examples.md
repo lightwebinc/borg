@@ -150,8 +150,9 @@ host        https://host-b.example.com answering
 
 ## 6. Create the organization and a group
 
-Each member runs `borg init` (no coin needed) and sends you their
-`identity` line.
+Each member runs `borg init` (no coin needed), then
+`borg -org <your identity> key`, and sends you the `member key` line: a
+key that home made for your organization alone.
 
 ```console
 $ borg org create 'Example' -member $ALICE -member $BOB -member $CAROL

@@ -181,6 +181,7 @@ Stated in [spec.md](spec.md); this table only gathers it.
 | --- | --- | --- |
 | An overlay host in the hall | who belongs to which group, when they joined and left, how many members a group has and how often it rotates; roles, their permissions and every binding; a non-opaque organization's roles and scopes in its grants. Under the opaque setting, only that a grant exists for a subject | spec section 16 items 1 and 16; section 5.4 |
 | Anyone who follows the hall's topic | the same as a host in the hall | spec section 16 items 1 and 16 |
+| Any of the above, about who a member is | the key the member gave the organization. When it is the member's key for that organization (`borg key`), nothing ties it to the member's identity key or to the key the same person holds in another organization; when it is an identity key, every roll that names it is tied together | spec section 5.7 |
 | Anyone watching the chain | the mined tokens, one transaction per transition of the roll, the policy set and each group's membership; funding trees and sweeps. Grants, policy records and wraps are never mined | spec section 1 |
 | A host asked a priced question, and its payee | the asker, authenticated under BRC-104, and the payment transaction the asker sends. A free question is answered without authentication | spec section 10.3 |
 | A third party a writer asks whether a group's latest token is unspent | which groups the writer writes to, and when | spec section 16 item 12 |

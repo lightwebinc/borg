@@ -213,8 +213,9 @@ headers     woc:main tip 970055
 | `fund` | `-blocks N` | `101` | coinbase: only on a regtest chain you run (development and tests); blocks to mine, or with `-rescan` to re-read |
 | `fund` | `-batch N` | `30` | coinbase: only on a regtest chain you run (development and tests); blocks per `generatetoaddress` call |
 | `fund` | `-rescan` | off | coinbase: only on a regtest chain you run (development and tests); re-read recent blocks for coinbase the pool lacks |
-| `org create` | `-member KEY` | none | a first member; repeatable |
-| `org create` | `-opaque` | off | publish grants without their fields in the clear |
+| `org create` | `-member KEY` | none | a first member's key, by preference the one the member made for this organization (`borg key`); repeatable |
+| `org create` | `-public` | off | publish each grant's role, scope and expiry in the clear. Without it the organization is opaque: grants carry no public reveal, and a service reads roles from bindings alone |
+| `org create` | `-opaque` | the default | accepted for scripts written when it was a choice; not with `-public` |
 | `org create`, `org add`, `grant issue` | `-role`, `-scope`, `-expiry`, `-admin` | `member`, `member`, one year, off | the grant's role (1 to 64 bytes), scope, expiry (a duration such as `8760h` or `YYYY-MM-DDTHH:MM:SSZ`), and the `admin` scope mark |
 | `org add`, `org remove` | `-group G` | none | the group |
 | `org due` | `-within DUR` | `720h` | also list members whose grant expires within this long |

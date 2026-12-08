@@ -150,7 +150,7 @@ func lost(err error) error {
 	return err
 }
 
-const orgHelp = `usage: borg org create <name> [-opaque] [-member KEY]... [grant flags]
+const orgHelp = `usage: borg org create <name> [-public] [-member KEY]... [grant flags]
        borg org show
        borg org add <key>... -group GROUP [grant flags]
        borg org remove <key>... [-group GROUP]
@@ -168,9 +168,14 @@ each host by a lookup.
 
 create mints a chain tree and a grant tree, issues a grant to each -member,
 publishes them, and mints the organization's first token admitting them.
--opaque publishes grants without their fields in the clear: hosts and
-readers then see that a grant exists, not its role or scope. It is fixed
-at create.
+An organization is opaque unless -public says otherwise: its grants are
+published without their fields in the clear, so hosts and readers see that
+a grant exists and not its role or scope. A service then reads no role
+from a grant: give a member permissions by binding a role to its key or
+to a group (borg bind). -public publishes the fields in the clear, for an
+organization whose roll is meant to be read by anyone. Either is fixed at
+create. A member key is one the member made for this organization
+(borg key -org KEY, run by the member).
 
 add issues a grant to each key that holds no current grant, admits them in
 one organization token, and adds every key to the group in one group
@@ -227,13 +232,14 @@ func cmdOrg(ctx context.Context, g *global, args []string) error {
 	}
 	fs := g.flagSet("org", help)
 	gf := addGrantFlags(fs)
-	opaque := fs.Bool("opaque", false, "create: publish grants without their fields in the clear")
+	opaqueFlag := fs.Bool("opaque", false, "create: publish grants without their fields in the clear (the default; kept for scripts)")
+	public := fs.Bool("public", false, "create: publish each grant's role, scope and expiry in the clear")
 	group := fs.String("group", "", "add, remove: the group")
 	within := fs.Duration("within", dueWindow, "due: also list group members whose grant expires within this long")
 	apply := fs.Bool("apply", false, "due: make the removals due now, each with a new epoch")
 	retire := fs.Bool("retire-trees", false, "sync: stop spending this home's current grant and record trees (a home copied from another)")
 	var members listFlag
-	fs.Var(&members, "member", "create: a first member's identity key; repeatable")
+	fs.Var(&members, "member", "create: a first member's key (borg key -org KEY, run by the member); repeatable")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -246,7 +252,10 @@ func cmdOrg(ctx context.Context, g *global, args []string) error {
 		if len(pos) != 2 {
 			return usage("org create <name>")
 		}
-		return g.orgCreate(ctx, pos[1], *opaque, members, gf)
+		if *opaqueFlag && *public {
+			return usage("org create: -opaque and -public are opposites")
+		}
+		return g.orgCreate(ctx, pos[1], !*public, members, gf)
 	case "show":
 		return g.orgShow()
 	case "add":
