@@ -5,6 +5,12 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- The module reads its header source by bcommon's `headers.ModuleSource`
+  (bcommon v0.43.0, was v0.42.0): the rule is the one it had, `BORG_HEADERS_URL`,
+  else the host's `OVERLAY_CHAIN_TRACKER_URL` when that is a native source.
+
 ## 0.10.0 - 2026-12-08
 
 ### Changed

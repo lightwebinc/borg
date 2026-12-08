@@ -29,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -38,6 +37,7 @@ import (
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 
+	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/termsroute"
 
 	"github.com/lightwebinc/borg/borgrec"
@@ -147,13 +147,6 @@ func rate(name, raw string, def float64) (float64, error) {
 	return f, nil
 }
 
-// isNativeSource is an http or https URL: a header source answering
-// /v1/root/<height> and /v1/tip.
-func isNativeSource(s string) bool {
-	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
-}
-
 // ParseConfig reads the whole configuration through getenv.
 func ParseConfig(getenv func(string) string) (*Config, error) {
 	halls, err := ParseHalls(getenv("BORG_HALLS"))
@@ -164,19 +157,11 @@ func ParseConfig(getenv func(string) string) (*Config, error) {
 	if c.StateDir == "" || !filepath.IsAbs(c.StateDir) {
 		return nil, errors.New("BORG_STATE_DIR is required: an absolute directory kept for the host's life, where the outpoint rows live")
 	}
-	own := strings.TrimSpace(getenv("BORG_HEADERS_URL"))
-	host := strings.TrimSpace(getenv("OVERLAY_CHAIN_TRACKER_URL"))
-	switch {
-	case own != "":
-		if !isNativeSource(own) {
-			return nil, fmt.Errorf("BORG_HEADERS_URL: %q is not an http or https URL", own)
-		}
-		c.HeadersURL = own
-	case host != "" && isNativeSource(host):
-		c.HeadersURL = host
-	default:
-		return nil, errors.New("BORG_HEADERS_URL is required: a native header source (/v1/root/<height>, /v1/tip) that token and sweep proofs are checked against; OVERLAY_CHAIN_TRACKER_URL is not one")
+	src, err := headers.ModuleSource(getenv, "BORG_HEADERS_URL")
+	if err != nil {
+		return nil, err
 	}
+	c.HeadersURL = src
 	ints := []struct {
 		dst      *int
 		name     string
