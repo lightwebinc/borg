@@ -259,15 +259,22 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return err
 	}
-	act := acts[0]
+	// A key in the latest epoch comes before one the group only named in
+	// the past: a home whose member key was removed and whose identity key
+	// is still a member opens as the member it is.
+	cur := gv.Epoch()
+	act, past := acts[0], false
 	for _, a := range acts {
-		if len(gv.EpochsOf(a.key)) > 0 {
+		es := gv.EpochsOf(a.key)
+		if slices.Contains(es, cur) {
 			act = a
 			break
 		}
+		if len(es) > 0 && !past {
+			act, past = a, true
+		}
 	}
 	me := act.key
-	cur := gv.Epoch()
 	_, _ = fmt.Fprintf(g.stdout, "group   %s %s\nlatest  seq %d %s epoch %d, %d member(s)\n", gid, field(gv.Token.Name), gv.Token.Seq, gv.Latest().Txid, cur, len(gv.Members))
 	if gv.Rejoined {
 		g.say("the group is INCONSISTENT: a token re-added a removed key without a new epoch; nothing keyed under that epoch is hidden from the returning key")
@@ -543,9 +550,11 @@ func cmdMember(ctx context.Context, g *global, args []string) error {
 	var h *home
 	var own wallet.Interface
 	if e, err := g.openWallet(); err == nil {
+		// A wallet that will not make this home's member key leaves it
+		// with no key of its own here: the listing is a reader's.
 		acts, err := actors(ctx, e, t.org)
 		if err != nil {
-			return err
+			acts = []actor{{key: e.Signer().Identity.Compressed(), w: e}}
 		}
 		for _, a := range acts {
 			if bytes.Equal(a.key, k) {

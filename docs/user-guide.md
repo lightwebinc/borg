@@ -183,6 +183,16 @@ before it lapses. `borg org due -apply` makes the removals that are due
 now, each with a new epoch; run it from a timer and each removal follows
 its expiry by at most the timer's interval. Nothing is removed early.
 
+In an opaque organization, which is what `borg org create` makes unless
+`-public` is given, a grant's expiry is hidden with its other fields. A
+service that asks whether a key is a member cannot see it: the key reads
+as a member until its grant leaves the roll. `borg org due` therefore also
+lists each expired grant still in the roll (`revoke`), and
+`borg org due -apply` revokes them, so the same timer ends both. The
+command says this whenever `-expiry` is given in an opaque organization,
+and says that `-role` authorizes nothing at a service there: give a role
+by a binding (`borg bind`).
+
 ## 6a. Roles: what a member may do
 
 A grant says who a member is. A role says what its holders may do. Both

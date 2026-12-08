@@ -465,6 +465,16 @@ without `reveal` as not current: it cannot check the scope. Group
 membership is not hidden by the opaque setting: a wrap names its recipient
 (section 16).
 
+A grant's expiry is a field, so an opaque organization hides it with the
+rest. A reader or a service there cannot apply the expiry rule of section
+5.6 and takes a grant for current for as long as it is in the latest roll
+and its revocation outpoint is unspent. The organization, which knows the
+expiry, is the one that ends such a grant: it takes an expired grant out
+of the roll. `borg org due` lists each expired grant still in the roll of
+an opaque organization, and `borg org due -apply` revokes them in the
+roll. Between a grant's expiry and that revocation, a service allows what
+the key's bindings allow.
+
 ### 5.5 Keyring and custody
 
 `keyring` is BRC-52's master keyring for the subject: each field revelation

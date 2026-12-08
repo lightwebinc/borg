@@ -220,7 +220,7 @@ $ borg grant issue $ERIN -role engineer -expiry 8760h
 $ borg grant revoke $ERIN                 # by the roll and by sweep
 $ borg grant revoke $ERIN -by sweep       # or one of the two
 $ borg org due                            # removals owed, and grants expiring within 720h (exit 3 when one is due)
-$ borg org due -apply                     # make the removals due now; run from a timer
+$ borg org due -apply                     # make the removals due now, and revoke an opaque organization's expired grants; run from a timer
 ```
 
 ## 9a. Roles: define, bind, check

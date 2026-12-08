@@ -198,6 +198,16 @@ Floors for the policy record, signed the same way: the record 8192 bytes,
 24 permissions per record, a permission 256 bytes, a role name 64 bytes,
 65536 policy records in a set, 64 `define` and 64 `retire` per transition.
 
+## 5B. An opaque grant's expiry
+
+**Status: not signed.** Added 2026-12-08. It states what the signed rows
+of section 5 already mean in an opaque organization; it changes none.
+
+| Item | Value |
+| --- | --- |
+| The expiry of a grant with no reveal | hidden from every reader but its subject and the organization. A reader of an opaque organization takes a grant for current while it is in the latest roll and its outpoint is unspent; the organization takes an expired grant out of the roll (spec section 5.4) |
+| Not decided | whether an expiry a service can check belongs in the roll or in a binding. Either is a change of format |
+
 ## 8A. Member keys
 
 **Status: not signed.** Added 2026-12-08 with the command that makes
