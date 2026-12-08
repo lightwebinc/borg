@@ -8,8 +8,9 @@
 # it mines is money: it is for trying borg, never for a network. Every
 # password here is a throwaway meant to be seen.
 #
-# Optional: BORG_IMAGE, BORG_HOST_IMAGE and DEVCHAIN_IMAGE name the images
-# (default: the published ones, tag latest).
+# Optional: BORG_IMAGE, BORG_HOST_IMAGE and DEVCHAIN_IMAGE name the images.
+# Only the command's image (borg) is published; build the host's and the
+# chain's first (`make docker-build-host`, `make docker-build`).
 
 name: borg-quickstart
 
