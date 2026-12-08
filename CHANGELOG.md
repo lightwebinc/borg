@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes. Versions follow [semantic versioning](https://semver.org);
+until 1.0, a minor release may change the configuration.
+
+## Unreleased
+
+## 0.9.1 - 2026-12-06
+
+### Changed
+
+- go-sdk v1.7.11 (was v1.7.8).
+- Documentation: `role`, `bind` and `policy` flags are in
+  [docs/configuration.md](docs/configuration.md); `policy check` is
+  described as it decides, from the hosts' answers checked against this
+  machine's own headers, with `-local` for the home's own record; the
+  quickstart says which images are published and which are built locally.
+
+## 0.9.0 - 2026-11-27
+
+### Added
+
+- `enforce.Decider`: for a service that decides for itself, with no wallet
+  and no receipt, for any organization named. It reuses an allow and a deny
+  for set times, fails closed, and never goes back to an earlier seq
+  ([docs/packages.md](docs/packages.md)).
+- `reader.MemFloor`, `reader.QuietSpends` and `reader.ProofFunc`: helpers a
+  service needs to make a `Decider`.
+
+## 0.8.2 - 2026-11-25
+
+### Changed
+
+- The images are rebuilt on newer base images. No change to the command,
+  the records or the host module.
+
+## 0.8.1 - 2026-11-24
+
+### Changed
+
+- go-sdk v1.7.8 (was v1.7.5), bcommon v0.40.0 (was v0.37.0), bcommon's
+  devkit v0.2.3.
+
+## 0.8.0 - 2026-11-22
+
+### Changed
+
+- The TypeScript host module and codec package move to `@bsv/sdk` 4.1.2
+  (was 2.7.1) and `@bsv/overlay` 2.8.0 (was 2.3.1).
+- bcommon v0.37.0 (was v0.35.1), in the Go module and as the vendored
+  TypeScript package.
+
+Older versions: [Releases](https://github.com/lightwebinc/borg/releases).
