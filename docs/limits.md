@@ -173,6 +173,19 @@ About 20,000 sat (0.0002 BSV) covers an organization, a group and more
 than a hundred changes. A member needs no coin unless it asks the priced
 history question (at most `-max-sats`, 1000 sat by default, a question).
 
+## What each party learns
+
+Stated in [spec.md](spec.md); this table only gathers it.
+
+| Party | What it sees | Stated in |
+| --- | --- | --- |
+| An overlay host in the hall | who belongs to which group, when they joined and left, how many members a group has and how often it rotates; roles, their permissions and every binding; a non-opaque organization's roles and scopes in its grants. Under the opaque setting, only that a grant exists for a subject | spec section 16 items 1 and 16; section 5.4 |
+| Anyone who follows the hall's topic | the same as a host in the hall | spec section 16 items 1 and 16 |
+| Anyone watching the chain | the mined tokens, one transaction per transition of the roll, the policy set and each group's membership; funding trees and sweeps. Grants, policy records and wraps are never mined | spec section 1 |
+| A host asked a priced question, and its payee | the asker, authenticated under BRC-104, and the payment transaction the asker sends. A free question is answered without authentication | spec section 10.3 |
+| A third party a writer asks whether a group's latest token is unspent | which groups the writer writes to, and when | spec section 16 item 12 |
+| A member | the keys of the epochs it was a member of, through the wraps addressed to it; a removed member never receives the key of the epoch its removal begins | spec sections 6.3 and 8 |
+
 ## Where the numbers come from
 
 **Sizes, measured.** `internal/limits` builds real objects with bcommon: grant

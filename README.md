@@ -17,7 +17,7 @@ organization issues each member a certificate; a group's membership is a
 chain of mined tokens; and every removal from a group begins a new epoch
 whose key the removed member never receives.
 
-> The TypeScript host module under `host/` is frozen: bug fixes only. New behavior goes to its Go twin under `module/`, written to bcommon's `module` contract and mounted by [overlay-engine](https://github.com/lightwebinc/overlay-engine), the Go overlay host ([docs/host.md](docs/host.md#the-go-module)). The `borg-host` image runs the TypeScript module.
+> **The host.** The overlay host to run is [overlay-engine](https://github.com/lightwebinc/overlay-engine), the Go overlay host: it mounts this repository's Go module, `module/`, written to bcommon's `module` contract, as `borg` ([docs/host.md](docs/host.md#the-go-module)). The TypeScript host module under `host/` and the `borg-host` image, which runs it, are frozen: bug fixes only, and new behavior goes to the Go module.
 
 ## How it works
 
@@ -110,6 +110,7 @@ sandbox that needs no coin is [QUICKSTART.md](QUICKSTART.md).
 | Know what cannot change once published | [docs/frozen.md](docs/frozen.md) |
 | Read borg's chains from another Go program | [docs/packages.md](docs/packages.md) |
 | See what comes next, and what is left open on purpose | [docs/roadmap.md](docs/roadmap.md) |
+| See what changed, release by release | [CHANGELOG.md](CHANGELOG.md) |
 
 ## Build and test
 
