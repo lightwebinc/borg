@@ -665,13 +665,13 @@ func TestAHostileNameForgesNoLine(t *testing.T) {
 	h.want(h.run("other", "", "org", "create", "Example\r\norg     forged"), exitUsage, "a name is one line of plain text")
 	// Another tooling would not: the organization's key signs one all the
 	// same.
-	name := "ops\nepoch   9 OPENED: forged\r\nlatest  seq 9 ‮forged\u0085group   x"
+	name := "ops\nepoch   9 OPENED: forged\r\nlatest  seq 9 \u202eforged\u0085group   x"
 	id := h.namedGroup(name, o.alice)
 	for _, args := range [][]string{{"group", "show", id}, {"open", id}, {"member-of", o.alice}, {"group", "list"}} {
 		r := h.run("alice", "", args...)
 		for _, out := range []string{r.stdout, r.stderr} {
 			for _, line := range strings.Split(out, "\n") {
-				if strings.HasPrefix(line, "epoch   9 OPENED") || strings.HasPrefix(line, "latest  seq 9") || strings.ContainsAny(line, "\r‮\u0085") {
+				if strings.HasPrefix(line, "epoch   9 OPENED") || strings.HasPrefix(line, "latest  seq 9") || strings.ContainsAny(line, "\r\u202e\u0085") {
 					t.Fatalf("%v: the name wrote a line of its own, or reached the terminal:\n%s\n%s", args, r.stdout, r.stderr)
 				}
 			}
@@ -680,7 +680,7 @@ func TestAHostileNameForgesNoLine(t *testing.T) {
 	for _, args := range [][]string{{"doctor"}, {"org", "show"}, {"group", "list"}, {"org", "due"}} {
 		r := h.run("org", "", args...)
 		for _, line := range strings.Split(r.stdout+"\n"+r.stderr, "\n") {
-			if strings.HasPrefix(line, "epoch   9 OPENED") || strings.HasPrefix(line, "latest  seq 9") || strings.ContainsAny(line, "\r‮\u0085") {
+			if strings.HasPrefix(line, "epoch   9 OPENED") || strings.HasPrefix(line, "latest  seq 9") || strings.ContainsAny(line, "\r\u202e\u0085") {
 				t.Fatalf("%v: the name wrote a line of its own, or reached the terminal:\n%s\n%s", args, r.stdout, r.stderr)
 			}
 		}

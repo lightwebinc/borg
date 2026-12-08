@@ -100,7 +100,7 @@ func cmdRole(ctx context.Context, g *global, args []string) error {
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			fmt.Fprintf(g.stdout, "role    %s %s\n", n, strings.Join(roles[n], " "))
+			_, _ = fmt.Fprintf(g.stdout, "role    %s %s\n", n, strings.Join(roles[n], " "))
 		}
 		if len(names) == 0 {
 			g.say("this organization's policy set defines no role (borg role define)")
@@ -198,14 +198,14 @@ func cmdPolicy(ctx context.Context, g *global, args []string) error {
 			// mined and seen (spec section 9.5).
 			swept := suffix(" RETRACTED by ", p.Swept)
 			if p.Kind == borgrec.PolicyRole {
-				fmt.Fprintf(g.stdout, "role    %s %s %s%s\n", p.Txid, p.Role, strings.Join(p.Permissions, " "), swept)
+				_, _ = fmt.Fprintf(g.stdout, "role    %s %s %s%s\n", p.Txid, p.Role, strings.Join(p.Permissions, " "), swept)
 				continue
 			}
 			what := "key"
 			if len(p.To) == 2*borgrec.GroupIDLen {
 				what = "group"
 			}
-			fmt.Fprintf(g.stdout, "bind    %s %s to %s %s%s%s%s\n", p.Txid, p.Role, what, p.To,
+			_, _ = fmt.Fprintf(g.stdout, "bind    %s %s to %s %s%s%s%s\n", p.Txid, p.Role, what, p.To,
 				suffix(" only ", strings.Join(p.Permissions, " ")), suffix(" until ", p.Expiry), swept)
 		}
 		if len(set) == 0 {
@@ -271,16 +271,16 @@ func (g *global) publishPolicy(ctx context.Context, req engine.PolicyReq, what s
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(g.stdout, "%-7s %s %s %s\n", what, p.Txid, p.Role, strings.Join(p.Permissions, " "))
+	_, _ = fmt.Fprintf(g.stdout, "%-7s %s %s %s\n", what, p.Txid, p.Role, strings.Join(p.Permissions, " "))
 	if err := r.eng.OrgTransitionWith(ctx, nil, nil, []*state.Policy{r.h.st.Org.PolicyByTxid(p.Txid)}, replaced, "organization token (define)"); err != nil {
 		return lost(err)
 	}
 	t := state.Latest(r.h.st.Org.Tokens)
 	if len(replaced) > 0 {
-		fmt.Fprintf(g.stdout, "org     seq %d %s defines it and retires %d it replaces\n", t.Seq, t.Txid, len(replaced))
+		_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s defines it and retires %d it replaces\n", t.Seq, t.Txid, len(replaced))
 		return g.sweepPolicies(ctx, r, replaced)
 	}
-	fmt.Fprintf(g.stdout, "org     seq %d %s defines it\n", t.Seq, t.Txid)
+	_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s defines it\n", t.Seq, t.Txid)
 	return nil
 }
 
@@ -293,7 +293,7 @@ func (g *global) retirePolicy(ctx context.Context, r *orgRun, ps []*state.Policy
 			return lost(err)
 		}
 		t := state.Latest(o.Tokens)
-		fmt.Fprintf(g.stdout, "org     seq %d %s retires %d policy record(s)\n", t.Seq, t.Txid, len(ps))
+		_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s retires %d policy record(s)\n", t.Seq, t.Txid, len(ps))
 	}
 	if by == "set" {
 		g.say("the records are out of the set; their carriers are not retracted (borg unbind -by sweep)")
@@ -321,7 +321,7 @@ func (g *global) sweepPolicies(ctx context.Context, r *orgRun, ps []*state.Polic
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(g.stdout, "sweep   %s spends %d policy outpoint(s) of %s, mined at height %d\n", sw.Txid, len(sw.Vouts), tree, sw.Height)
+		_, _ = fmt.Fprintf(g.stdout, "sweep   %s spends %d policy outpoint(s) of %s, mined at height %d\n", sw.Txid, len(sw.Vouts), tree, sw.Height)
 	}
 	return nil
 }
@@ -370,8 +370,8 @@ func (g *global) check(ctx context.Context, key, permission string) error {
 	if allowed {
 		verdict = "ALLOW"
 	}
-	fmt.Fprintf(g.stdout, "%s   %s %s\n", verdict, key, permission)
-	fmt.Fprintf(g.stdout, "holds   %s\n", strings.Join(eff, " "))
+	_, _ = fmt.Fprintf(g.stdout, "%s   %s %s\n", verdict, key, permission)
+	_, _ = fmt.Fprintf(g.stdout, "holds   %s\n", strings.Join(eff, " "))
 	g.say("this is what the organization's own state says; a service decides from a host's answers and its own headers")
 	return nil
 }
@@ -415,9 +415,9 @@ func (g *global) showPolicy(ctx context.Context) error {
 		return problem
 	}
 	if cs.Assembled {
-		fmt.Fprintf(g.stdout, "set     %d record(s) assembled from %s, the root of seq %d reproduced\n", len(cs.Policies), strings.Join(cs.Hosts, " and "), ov.Token.Seq)
+		_, _ = fmt.Fprintf(g.stdout, "set     %d record(s) assembled from %s, the root of seq %d reproduced\n", len(cs.Policies), strings.Join(cs.Hosts, " and "), ov.Token.Seq)
 	} else {
-		fmt.Fprintf(g.stdout, "set     %d record(s) from %s, the root of seq %d reproduced\n", len(cs.Policies), cs.Hosts[0], ov.Token.Seq)
+		_, _ = fmt.Fprintf(g.stdout, "set     %d record(s) from %s, the root of seq %d reproduced\n", len(cs.Policies), cs.Hosts[0], ov.Token.Seq)
 	}
 	{
 		// The whole set is answered without a path (spec section 10.2), and
@@ -426,14 +426,14 @@ func (g *global) showPolicy(ctx context.Context) error {
 		for _, car := range cs.Policies {
 			p := car.Carrier.Policy
 			if p.Kind == borgrec.PolicyRole {
-				fmt.Fprintf(g.stdout, "role    %s %s %s\n", car.Txid, p.Role, strings.Join(p.Permissions, " "))
+				_, _ = fmt.Fprintf(g.stdout, "role    %s %s %s\n", car.Txid, p.Role, strings.Join(p.Permissions, " "))
 				continue
 			}
 			what := "key"
 			if p.BoundToGroup() {
 				what = "group"
 			}
-			fmt.Fprintf(g.stdout, "bind    %s %s to %s %s%s%s\n", car.Txid, p.Role, what, hex.EncodeToString(p.To),
+			_, _ = fmt.Fprintf(g.stdout, "bind    %s %s to %s %s%s%s\n", car.Txid, p.Role, what, hex.EncodeToString(p.To),
 				suffix(" only ", strings.Join(p.Permissions, " ")), suffix(" until ", p.Expiry))
 		}
 	}
@@ -484,15 +484,15 @@ func (g *global) checkFromHosts(ctx context.Context, key, permission string) err
 	if d.Allow {
 		verdict = "ALLOW"
 	}
-	fmt.Fprintf(g.stdout, "%s   %s %s\n", verdict, key, permission)
-	fmt.Fprintf(g.stdout, "holds   %s\n", strings.Join(d.Effective, " "))
-	fmt.Fprintf(g.stdout, "over    seq %d %s, %d grant(s), %d policy record(s), %d group(s)\n",
+	_, _ = fmt.Fprintf(g.stdout, "%s   %s %s\n", verdict, key, permission)
+	_, _ = fmt.Fprintf(g.stdout, "holds   %s\n", strings.Join(d.Effective, " "))
+	_, _ = fmt.Fprintf(g.stdout, "over    seq %d %s, %d grant(s), %d policy record(s), %d group(s)\n",
 		d.Seq, d.Token, len(d.Grants), len(d.Policies), len(d.Groups))
 	if d.Assembled {
-		fmt.Fprintf(g.stdout, "from    the policy set assembled from %s: no one host held it whole\n", strings.Join(d.Hosts, " and "))
+		_, _ = fmt.Fprintf(g.stdout, "from    the policy set assembled from %s: no one host held it whole\n", strings.Join(d.Hosts, " and "))
 	}
 	if !d.Allow {
-		fmt.Fprintf(g.stdout, "why     %s\n", d.Reason)
+		_, _ = fmt.Fprintf(g.stdout, "why     %s\n", d.Reason)
 	}
 	if d.Reason == "incomplete" {
 		return incomplete("the read could not be completed, so the answer is DENY")
@@ -551,7 +551,7 @@ func (g *global) showPolicyOf(ctx context.Context, role, bound string) error {
 		if p.Kind == borgrec.PolicyRole {
 			kind = "role   "
 		}
-		fmt.Fprintf(g.stdout, "%s %s %s %s%s (%s)\n", kind, car.Txid, p.Role, strings.Join(p.Permissions, " "),
+		_, _ = fmt.Fprintf(g.stdout, "%s %s %s %s%s (%s)\n", kind, car.Txid, p.Role, strings.Join(p.Permissions, " "),
 			suffix(" to ", hex.EncodeToString(p.To)), path)
 	}
 	if len(cars) == 0 && problem == nil {

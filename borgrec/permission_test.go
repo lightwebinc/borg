@@ -181,7 +181,7 @@ func TestCheckRoleName(t *testing.T) {
 		}
 	}
 	for _, s := range []string{
-		"", "Releaser", "on call", "röle", "admin‍", "a/b", "a:b", "a,b", "a*",
+		"", "Releaser", "on call", "röle", "admin\u200d", "a/b", "a:b", "a,b", "a*",
 		strings.Repeat("r", MaxRoleName+1),
 	} {
 		if err := CheckRoleName(s); err == nil {

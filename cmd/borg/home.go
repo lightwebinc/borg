@@ -433,7 +433,7 @@ func (g *global) tallies(eng *engine.Engine) {
 		if t.Missed > 0 {
 			line += ": " + strings.Join(t.MissedWhat, ", ")
 		}
-		fmt.Fprintln(g.stdout, line)
+		_, _ = fmt.Fprintln(g.stdout, line)
 	}
 }
 
@@ -487,7 +487,7 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 		if err := adoptIdentity(g.cfg.Home, *from); err != nil {
 			return err
 		}
-		fmt.Fprintln(g.stdout, "created", g.cfg.Home, "around the identity in", *from)
+		_, _ = fmt.Fprintln(g.stdout, "created", g.cfg.Home, "around the identity in", *from)
 	}
 	// The lock is taken before the wallet is made or opened: a home that
 	// exists may be in use.
@@ -512,7 +512,7 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 	} else if err != nil {
 		return err
 	} else {
-		fmt.Fprintln(g.stdout, "created", g.cfg.Home)
+		_, _ = fmt.Fprintln(g.stdout, "created", g.cfg.Home)
 	}
 	if err := os.Chmod(g.cfg.Home, 0o700); err != nil {
 		return err
@@ -522,7 +522,7 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(g.stdout, "identity     %s\nfund address %s (%s)\n", e.Signer().IdentityHex(), addr, g.cfg.Network)
+	_, _ = fmt.Fprintf(g.stdout, "identity     %s\nfund address %s (%s)\n", e.Signer().IdentityHex(), addr, g.cfg.Network)
 	return nil
 }
 
@@ -628,7 +628,7 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return fmt.Errorf("node tip: %w", err)
 	}
-	fmt.Fprintf(g.stdout, "pool before: %d output(s), %d sat; node tip %d; fund address %s\n", e.Pool.Count(), e.Pool.Balance(), tip.Height, addr)
+	_, _ = fmt.Fprintf(g.stdout, "pool before: %d output(s), %d sat; node tip %d; fund address %s\n", e.Pool.Count(), e.Pool.Balance(), tip.Height, addr)
 	var added int
 	if *rescan {
 		from := uint32(0)
@@ -646,7 +646,7 @@ func cmdFund(ctx context.Context, g *global, args []string) error {
 	if t2, err := asset.BestHeader(ctx); err == nil {
 		h = t2.Height
 	}
-	fmt.Fprintf(g.stdout, "pool after:  %d output(s), %d sat (+%d); immature %d; node tip %d\n",
+	_, _ = fmt.Fprintf(g.stdout, "pool after:  %d output(s), %d sat (+%d); immature %d; node tip %d\n",
 		e.Pool.Count(), e.Pool.Balance(), added, len(e.Pool.Immature(h)), h)
 	return nil
 }
@@ -662,7 +662,7 @@ func (g *global) readBEEF(path string) ([]byte, error) {
 		if err != nil {
 			return nil, usage("-beef %s: %v", path, err)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		r = f
 	}
 	b, err := io.ReadAll(io.LimitReader(r, 2*int64(guard.DefaultBound)+2))
@@ -742,10 +742,10 @@ func (g *global) importPayment(ctx context.Context, txid, beefPath string, refus
 		if _, err := e.Pool.Prove(im.Txid, im.Outputs[0].Bump, im.Height); err != nil {
 			return err
 		}
-		fmt.Fprintf(g.stdout, "imported %d of %d output(s) paying %s, %d sat, mined at height %d; pool %d output(s), %d sat\n",
+		_, _ = fmt.Fprintf(g.stdout, "imported %d of %d output(s) paying %s, %d sat, mined at height %d; pool %d output(s), %d sat\n",
 			added, len(im.Outputs), addr, im.Sats, im.Height, e.Pool.Count(), e.Pool.Balance())
 	} else {
-		fmt.Fprintf(g.stdout, "imported %d of %d output(s) paying %s, %d sat, from %s, not mined yet: held back until it mines; pool %d output(s), %d sat\n",
+		_, _ = fmt.Fprintf(g.stdout, "imported %d of %d output(s) paying %s, %d sat, from %s, not mined yet: held back until it mines; pool %d output(s), %d sat\n",
 			added, len(im.Outputs), addr, im.Sats, im.Txid, e.Pool.Count(), e.Pool.Balance())
 		g.broadcastImport(ctx, im)
 	}
@@ -813,7 +813,7 @@ func cmdHall(_ context.Context, g *global, args []string) error {
 				return err
 			}
 		}
-		fmt.Fprintf(g.stdout, "hall  %s\ntopic %s\nhost  BORG_HALLS=%s\n", hall, borgrec.Topic(hall), hall)
+		_, _ = fmt.Fprintf(g.stdout, "hall  %s\ntopic %s\nhost  BORG_HALLS=%s\n", hall, borgrec.Topic(hall), hall)
 		return nil
 	case len(pos) == 1 && pos[0] == "list":
 		e, err := g.openWallet()
@@ -825,7 +825,7 @@ func cmdHall(_ context.Context, g *global, args []string) error {
 			return err
 		}
 		for _, h := range st.Halls {
-			fmt.Fprintln(g.stdout, h)
+			_, _ = fmt.Fprintln(g.stdout, h)
 		}
 		return nil
 	}
@@ -849,92 +849,92 @@ func cmdDoctor(ctx context.Context, g *global, args []string) error {
 		return usage("doctor takes no arguments")
 	}
 	out := g.stdout
-	fmt.Fprintf(out, "home        %s\n", g.cfg.Home)
-	fmt.Fprintf(out, "network     %s\n", g.cfg.Network)
+	_, _ = fmt.Fprintf(out, "home        %s\n", g.cfg.Home)
+	_, _ = fmt.Fprintf(out, "network     %s\n", g.cfg.Network)
 	if g.cfg.Hall != "" {
-		fmt.Fprintf(out, "hall        %s\n", field(g.cfg.Hall))
+		_, _ = fmt.Fprintf(out, "hall        %s\n", field(g.cfg.Hall))
 	} else {
-		fmt.Fprintln(out, "hall        not configured")
+		_, _ = fmt.Fprintln(out, "hall        not configured")
 	}
 	var tip uint32
 	if g.cfg.Chain == "" {
-		fmt.Fprintln(out, "chain       not configured (chain): no spend source, so no writer evidence and no revocation check")
+		_, _ = fmt.Fprintln(out, "chain       not configured (chain): no spend source, so no writer evidence and no revocation check")
 	} else if _, err := g.chainView(); err != nil {
-		fmt.Fprintf(out, "chain       %s: %v\n", g.cfg.Chain, err)
+		_, _ = fmt.Fprintf(out, "chain       %s: %v\n", g.cfg.Chain, err)
 	} else {
-		fmt.Fprintf(out, "chain       %s\n", g.cfg.Chain)
+		_, _ = fmt.Fprintf(out, "chain       %s\n", g.cfg.Chain)
 	}
 	if u := g.cfg.AssetURL(); u != "" {
 		if h, err := (&nodeapi.Asset{Base: u, Client: httpClient}).BestHeader(ctx); err != nil {
-			fmt.Fprintf(out, "node        %s: %v\n", u, err)
+			_, _ = fmt.Fprintf(out, "node        %s: %v\n", u, err)
 		} else {
 			tip = h.Height
-			fmt.Fprintf(out, "node        %s tip %d\n", u, h.Height)
+			_, _ = fmt.Fprintf(out, "node        %s tip %d\n", u, h.Height)
 		}
 	}
 	if e, err := g.openWallet(); err != nil {
-		fmt.Fprintf(out, "identity    absent (%v)\n", err)
+		_, _ = fmt.Fprintf(out, "identity    absent (%v)\n", err)
 	} else {
-		fmt.Fprintf(out, "identity    %s\n", e.Signer().IdentityHex())
-		fmt.Fprintf(out, "pool        %d output(s), %d sat", e.Pool.Count(), e.Pool.Balance())
+		_, _ = fmt.Fprintf(out, "identity    %s\n", e.Signer().IdentityHex())
+		_, _ = fmt.Fprintf(out, "pool        %d output(s), %d sat", e.Pool.Count(), e.Pool.Balance())
 		if tip > 0 {
-			fmt.Fprintf(out, ", %d immature", len(e.Pool.Immature(tip)))
+			_, _ = fmt.Fprintf(out, ", %d immature", len(e.Pool.Immature(tip)))
 		}
 		if n := len(e.Pool.UnprovenTxids()); n > 0 {
-			fmt.Fprintf(out, ", change from %d transaction(s) held until mined", n)
+			_, _ = fmt.Fprintf(out, ", change from %d transaction(s) held until mined", n)
 		}
-		fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out)
 		if st, err := state.Load(g.cfg.Home, e.Signer().IdentityHex()); err != nil {
-			fmt.Fprintf(out, "state       UNREADABLE: %v\n", err)
+			_, _ = fmt.Fprintf(out, "state       UNREADABLE: %v\n", err)
 		} else {
 			g.doctorState(out, st)
 		}
 	}
 	if g.cfg.HeaderURL == "" {
-		fmt.Fprintln(out, "headers     NOT CONFIGURED (nothing can be verified)")
+		_, _ = fmt.Fprintln(out, "headers     NOT CONFIGURED (nothing can be verified)")
 	} else if hc, err := g.headerClient(); err == nil {
 		if n, err := hc.CurrentHeight(ctx); err != nil {
-			fmt.Fprintf(out, "headers     %s: %v\n", g.cfg.HeaderURL, err)
+			_, _ = fmt.Fprintf(out, "headers     %s: %v\n", g.cfg.HeaderURL, err)
 		} else {
-			fmt.Fprintf(out, "headers     %s tip %d\n", g.cfg.HeaderURL, n)
+			_, _ = fmt.Fprintf(out, "headers     %s tip %d\n", g.cfg.HeaderURL, n)
 		}
 	}
 	_, arcade, _ := g.settler()
 	if f, from, err := g.feesFrom(ctx, arcade); err == nil {
-		fmt.Fprintf(out, "fee         %s, floor %d sat (%s)\n", feeRate(f), f.Floor, from)
+		_, _ = fmt.Fprintf(out, "fee         %s, floor %d sat (%s)\n", feeRate(f), f.Floor, from)
 	} else if g.cfg.Fee.Source != "" {
-		fmt.Fprintf(out, "fee         %s policy: %v\n", g.cfg.Fee.Source, err)
+		_, _ = fmt.Fprintf(out, "fee         %s policy: %v\n", g.cfg.Fee.Source, err)
 	}
 	switch {
 	case g.cfg.Mode == config.ModeUnicast:
 		need, err := config.Need(g.cfg.Quorum, len(g.cfg.Hosts))
 		if err != nil {
-			fmt.Fprintf(out, "mode        unicast: %v\n", err)
+			_, _ = fmt.Fprintf(out, "mode        unicast: %v\n", err)
 		} else {
-			fmt.Fprintf(out, "mode        unicast: every object to each of %d host(s); a carrier published once %d take it (quorum %s), a token or sweep once all do\n", len(g.cfg.Hosts), need, g.cfg.Quorum)
+			_, _ = fmt.Fprintf(out, "mode        unicast: every object to each of %d host(s); a carrier published once %d take it (quorum %s), a token or sweep once all do\n", len(g.cfg.Hosts), need, g.cfg.Quorum)
 		}
 	case g.cfg.Facade != "":
-		fmt.Fprintf(out, "mode        plane\nfacade      %s\n", g.cfg.Facade)
+		_, _ = fmt.Fprintf(out, "mode        plane\nfacade      %s\n", g.cfg.Facade)
 	default:
-		fmt.Fprintln(out, "mode        plane\nfacade      not configured")
+		_, _ = fmt.Fprintln(out, "mode        plane\nfacade      not configured")
 	}
 	if g.cfg.Settle != "" {
-		fmt.Fprintf(out, "settle      %s\n", g.cfg.Settle)
+		_, _ = fmt.Fprintf(out, "settle      %s\n", g.cfg.Settle)
 	} else {
-		fmt.Fprintln(out, "settle      not configured")
+		_, _ = fmt.Fprintln(out, "settle      not configured")
 	}
 	for _, h := range g.cfg.Hosts {
-		fmt.Fprintf(out, "host        %s %s\n", h, ping(ctx, h, g.cfg.Timeout))
+		_, _ = fmt.Fprintf(out, "host        %s %s\n", h, ping(ctx, h, g.cfg.Timeout))
 	}
 	if g.cfg.HistoryHost != "" {
 		t, err := reader.FetchTerms(ctx, termsClient(g.cfg.Timeout), g.cfg.HistoryHost)
 		switch {
 		case errors.Is(err, reader.ErrNoTerms):
-			fmt.Fprintf(out, "history     %s prices nothing\n", g.cfg.HistoryHost)
+			_, _ = fmt.Fprintf(out, "history     %s prices nothing\n", g.cfg.HistoryHost)
 		case err != nil:
-			fmt.Fprintf(out, "history     %s: %v\n", g.cfg.HistoryHost, firstLine(err.Error()))
+			_, _ = fmt.Fprintf(out, "history     %s: %v\n", g.cfg.HistoryHost, firstLine(err.Error()))
 		default:
-			fmt.Fprintf(out, "history     %s serves terms (%d priced class(es))\n", g.cfg.HistoryHost, len(t.Classes))
+			_, _ = fmt.Fprintf(out, "history     %s serves terms (%d priced class(es))\n", g.cfg.HistoryHost, len(t.Classes))
 		}
 	}
 	return nil
@@ -954,19 +954,19 @@ func (g *global) doctorState(out interface{ Write([]byte) (int, error) }, st *st
 	for _, kind := range state.TreeKinds {
 		ts := st.Trees[kind]
 		if ts == nil || ts.Tree == nil {
-			fmt.Fprintf(out, "tree        %s: none yet\n", kind)
+			_, _ = fmt.Fprintf(out, "tree        %s: none yet\n", kind)
 			continue
 		}
-		fmt.Fprintf(out, "tree        %s: %s %d of %d left\n", kind, ts.Tree.Txid, ts.Tree.Remaining(), ts.Tree.Count)
+		_, _ = fmt.Fprintf(out, "tree        %s: %s %d of %d left\n", kind, ts.Tree.Txid, ts.Tree.Remaining(), ts.Tree.Count)
 	}
 	for _, p := range st.UnsettledTrees() {
-		fmt.Fprintf(out, "tree        %s: %s signed for coin %s and not recorded as minted; the next command that publishes asks the node what became of it\n", field(p.Kind), p.Tree.Txid, p.Coin.Outpoint())
+		_, _ = fmt.Fprintf(out, "tree        %s: %s signed for coin %s and not recorded as minted; the next command that publishes asks the node what became of it\n", field(p.Kind), p.Tree.Txid, p.Coin.Outpoint())
 	}
 	if o := st.Org; o != nil {
-		fmt.Fprintf(out, "org         %s in %s: seq %d, %d grant(s), %d policy record(s), %d group(s)\n",
+		_, _ = fmt.Fprintf(out, "org         %s in %s: seq %d, %d grant(s), %d policy record(s), %d group(s)\n",
 			field(o.Name), o.Hall, len(o.Tokens)-1, len(o.Grants), len(current(o)), len(o.Groups))
 		if p := o.Pending; p != nil {
-			fmt.Fprintf(out, "transition  %s %s persisted and not yet mined; the next command finishes it\n", field(p.What), p.Txid)
+			_, _ = fmt.Fprintf(out, "transition  %s %s persisted and not yet mined; the next command finishes it\n", field(p.What), p.Txid)
 		}
 		now := time.Now()
 		// A binding that cannot authorize anything: the policy set's
@@ -988,14 +988,14 @@ func (g *global) doctorState(out interface{ Write([]byte) (int, error) }, st *st
 				why = p.To + " holds no current membership grant"
 			}
 			if why != "" {
-				fmt.Fprintf(out, "binding     %s %s -> %s: AUTHORIZES NOTHING, %s (borg unbind %s)\n", p.Txid, p.Role, p.To, why, p.Txid)
+				_, _ = fmt.Fprintf(out, "binding     %s %s -> %s: AUTHORIZES NOTHING, %s (borg unbind %s)\n", p.Txid, p.Role, p.To, why, p.Txid)
 			}
 		}
 		for i := range o.Groups {
 			gr := &o.Groups[i]
 			members, _, err := engine.Members(gr)
 			if err != nil {
-				fmt.Fprintf(out, "group       %s %s: %v\n", gr.ID, field(gr.Name), err)
+				_, _ = fmt.Fprintf(out, "group       %s %s: %v\n", gr.ID, field(gr.Name), err)
 				continue
 			}
 			var debt []string
@@ -1033,25 +1033,25 @@ func (g *global) doctorState(out interface{ Write([]byte) (int, error) }, st *st
 			if fs, at, err := engine.Flagged(gr); err == nil && fs != "" {
 				line += fmt.Sprintf("; INCONSISTENT: seq %d is %s, and the epoch's key is wrapped to nobody else until the group rotates (borg epoch rotate %s)", at, fs, gr.ID)
 			}
-			fmt.Fprintln(out, line)
+			_, _ = fmt.Fprintln(out, line)
 		}
 	}
 	for _, p := range st.Outbox {
-		fmt.Fprintf(out, "outbox      %s %s persisted and not confirmed published; the next command publishes it\n", p.Kind, p.Txid)
+		_, _ = fmt.Fprintf(out, "outbox      %s %s persisted and not confirmed published; the next command publishes it\n", p.Kind, p.Txid)
 	}
 	if sw := st.InFlight(); sw != nil {
-		fmt.Fprintf(out, "sweep       %s in flight; the next command finishes it\n", sw.Txid)
+		_, _ = fmt.Fprintf(out, "sweep       %s in flight; the next command finishes it\n", sw.Txid)
 	}
 	for _, sw := range st.Sweeps {
 		if sw.Failed != "" {
-			fmt.Fprintf(out, "sweep       %s FAILED: %s; it revokes nothing\n", sw.Txid, field(sw.Failed))
+			_, _ = fmt.Fprintf(out, "sweep       %s FAILED: %s; it revokes nothing\n", sw.Txid, field(sw.Failed))
 		}
 	}
 	if len(st.Keys) > 0 {
-		fmt.Fprintf(out, "keys        %d epoch key(s) opened as a member\n", len(st.Keys))
+		_, _ = fmt.Fprintf(out, "keys        %d epoch key(s) opened as a member\n", len(st.Keys))
 	}
 	if n := len(st.Payments); n > 0 {
-		fmt.Fprintf(out, "payments    the change of %d unmined payment(s) of this home's is spendable by its next payment, up to %d unmined in a row\n", n, limits.MaxUnminedPayments)
+		_, _ = fmt.Fprintf(out, "payments    the change of %d unmined payment(s) of this home's is spendable by its next payment, up to %d unmined in a row\n", n, limits.MaxUnminedPayments)
 	}
 }
 

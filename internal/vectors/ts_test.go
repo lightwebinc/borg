@@ -72,19 +72,19 @@ func TestTSRecords(t *testing.T) {
 	for name, h := range f.Records {
 		b := unhexT(t, h)
 		var re []byte
-		switch {
-		case name == "org0" || name == "org1":
+		switch name {
+		case "org0", "org1":
 			r, err := borgrec.DecodeOrg(b)
 			re, err = enc(r, err)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-		case name == "group0":
+		case "group0":
 			r, err := borgrec.DecodeGroup(b)
 			if re, err = enc(r, err); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-		case name == "wrap":
+		case "wrap":
 			r, err := borgrec.DecodeWrap(b)
 			if re, err = enc(r, err); err != nil {
 				t.Fatalf("%s: %v", name, err)

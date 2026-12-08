@@ -253,7 +253,7 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 	orgHex := hex.EncodeToString(t.org)
 	me := h.e.Signer().Identity.Compressed()
 	cur := gv.Epoch()
-	fmt.Fprintf(g.stdout, "group   %s %s\nlatest  seq %d %s epoch %d, %d member(s)\n", gid, field(gv.Token.Name), gv.Token.Seq, gv.Latest().Txid, cur, len(gv.Members))
+	_, _ = fmt.Fprintf(g.stdout, "group   %s %s\nlatest  seq %d %s epoch %d, %d member(s)\n", gid, field(gv.Token.Name), gv.Token.Seq, gv.Latest().Txid, cur, len(gv.Members))
 	if gv.Rejoined {
 		g.say("the group is INCONSISTENT: a token re-added a removed key without a new epoch; nothing keyed under that epoch is hidden from the returning key")
 	}
@@ -272,11 +272,11 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 				why = notMemberWhy(gv, me)
 				curErr = refused("this key cannot open epoch %d of group %s: %s", cur, gid, why)
 			}
-			fmt.Fprintf(g.stdout, "epoch   %d CANNOT OPEN: %s\n", e, why)
+			_, _ = fmt.Fprintf(g.stdout, "epoch   %d CANNOT OPEN: %s\n", e, why)
 			continue
 		}
 		if k := h.st.KeyFor(t.hall, orgHex, gid, e); k != nil {
-			fmt.Fprintf(g.stdout, "epoch   %d held (commitment %s)\n", e, k.Commitment[:16])
+			_, _ = fmt.Fprintf(g.stdout, "epoch   %d held (commitment %s)\n", e, k.Commitment[:16])
 			continue
 		}
 		op := t.rd.Open(ctx, h.e.Signer(), me, gv, e)
@@ -287,7 +287,7 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 			wrapErr = incomplete("a host answered a wrap that does not verify, or is not of the epoch asked; it is not used")
 		}
 		if op.Label != "" {
-			fmt.Fprintf(g.stdout, "epoch   %d CANNOT OPEN (%s): %s\n", e, op.Label, field(firstLine(op.Err.Error())))
+			_, _ = fmt.Fprintf(g.stdout, "epoch   %d CANNOT OPEN (%s): %s\n", e, op.Label, field(firstLine(op.Err.Error())))
 			if e == cur {
 				switch {
 				case op.Label == "entry" && len(op.Refused) > 0, op.Label == "token":
@@ -307,7 +307,7 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 		}
 		h.st.AddKey(state.EpochKey{Hall: t.hall, Org: orgHex, Group: gid, Epoch: e, EpochID: hex.EncodeToString(op.EpochID[:]),
 			Commitment: hex.EncodeToString(op.Commitment[:]), Key: hex.EncodeToString(op.Key[:])})
-		fmt.Fprintf(g.stdout, "epoch   %d OPENED from %s (commitment %s)\n", e, op.Host, hex.EncodeToString(op.Commitment[:8]))
+		_, _ = fmt.Fprintf(g.stdout, "epoch   %d OPENED from %s (commitment %s)\n", e, op.Host, hex.EncodeToString(op.Commitment[:8]))
 	}
 	if err := h.st.Save(); err != nil {
 		return err
@@ -317,7 +317,7 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 	}
 	if *show {
 		k := h.st.KeyFor(t.hall, orgHex, gid, cur)
-		fmt.Fprintf(g.stdout, "key     %s\n", k.Key)
+		_, _ = fmt.Fprintf(g.stdout, "key     %s\n", k.Key)
 	}
 	if *write {
 		if err := g.writerEvidence(ctx, h.st, gv); err != nil {
@@ -364,7 +364,7 @@ func (g *global) writerEvidence(ctx context.Context, st *state.State, gv *reader
 	orgHex := hex.EncodeToString(gv.Org)
 	now := time.Now()
 	if ev := st.EvidenceOf(gv.Hall, orgHex, gv.Chain); ev != nil && ev.Txid == t.Txid && now.Sub(time.Unix(ev.At, 0)) <= g.cfg.Freshness {
-		fmt.Fprintf(g.stdout, "write   under epoch %d: evidence %s old (%s)\n", ev.Epoch, now.Sub(time.Unix(ev.At, 0)).Round(time.Second), ev.Source)
+		_, _ = fmt.Fprintf(g.stdout, "write   under epoch %d: evidence %s old (%s)\n", ev.Epoch, now.Sub(time.Unix(ev.At, 0)).Round(time.Second), ev.Source)
 		return nil
 	}
 	if o := st.Org; o != nil && o.Pending != nil && o.Pending.Group == gv.Chain && o.Pending.Key != "" {
@@ -390,7 +390,7 @@ func (g *global) writerEvidence(ctx context.Context, st *state.State, gv *reader
 	if err := st.Save(); err != nil {
 		return err
 	}
-	fmt.Fprintf(g.stdout, "write   under epoch %d: the latest token %s verified and %s, now\n", gv.Epoch(), reader.Short(t.Txid), src)
+	_, _ = fmt.Fprintf(g.stdout, "write   under epoch %d: the latest token %s verified and %s, now\n", gv.Epoch(), reader.Short(t.Txid), src)
 	return nil
 }
 
@@ -423,7 +423,7 @@ func cmdRoll(ctx context.Context, g *global, args []string) error {
 		return g.chainProblem("the organization", err)
 	}
 	problem := g.reportChain("organization chain", ov.ChainView)
-	fmt.Fprintf(g.stdout, "org     %s %s\nlatest  seq %d %s, %d grant(s), roll %s, opaque %v\n", hex.EncodeToString(t.org), field(ov.Token.Name),
+	_, _ = fmt.Fprintf(g.stdout, "org     %s %s\nlatest  seq %d %s, %d grant(s), roll %s, opaque %v\n", hex.EncodeToString(t.org), field(ov.Token.Name),
 		ov.Token.Seq, ov.Latest().Txid, ov.Token.Count, hex.EncodeToString(ov.Token.Roll[:8]), ov.Token.Opaque)
 	answers := t.rd.Roll(ctx, ov)
 	printed := map[string]bool{}
@@ -452,7 +452,7 @@ func cmdRoll(ctx context.Context, g *global, args []string) error {
 			}
 			printed[car.Txid] = true
 			st := reader.Judge(ctx, car, ov, sp, now)
-			fmt.Fprintln(g.stdout, grantLine(st))
+			_, _ = fmt.Fprintln(g.stdout, grantLine(st))
 		}
 	}
 	return problem
@@ -537,7 +537,7 @@ func cmdMember(ctx context.Context, g *global, args []string) error {
 		if !ov.PathHolds(car) {
 			path = "no inclusion path verified; checked against the roll folded here"
 		}
-		fmt.Fprintf(g.stdout, "%s (%s)\n", grantLine(st), path)
+		_, _ = fmt.Fprintf(g.stdout, "%s (%s)\n", grantLine(st), path)
 		current = current || st.Current
 		unknown = unknown || st.Unknown
 		if h != nil {
@@ -546,7 +546,7 @@ func cmdMember(ctx context.Context, g *global, args []string) error {
 				g.say("grant %s: its keyring does not open with this key: %v", car.Txid, err)
 				continue
 			}
-			fmt.Fprintf(g.stdout, "fields  role %s scope %s until %s (opened through the keyring)\n", termsafe.Abbrev(vals["role"]), termsafe.Abbrev(vals["scope"]), field(vals["expiry"]))
+			_, _ = fmt.Fprintf(g.stdout, "fields  role %s scope %s until %s (opened through the keyring)\n", termsafe.Abbrev(vals["role"]), termsafe.Abbrev(vals["scope"]), field(vals["expiry"]))
 			h.st.Hold(state.HeldGrant{Hall: t.hall, Org: hex.EncodeToString(t.org), Txid: car.Txid, Record: hex.EncodeToString(car.Carrier.Record)})
 		}
 	}
@@ -557,7 +557,7 @@ func cmdMember(ctx context.Context, g *global, args []string) error {
 	}
 	switch {
 	case current:
-		fmt.Fprintf(g.stdout, "member  %s is a CURRENT member\n", hex.EncodeToString(k))
+		_, _ = fmt.Fprintf(g.stdout, "member  %s is a CURRENT member\n", hex.EncodeToString(k))
 		return problem
 	case len(cars) == 0:
 		return incomplete("no host answers a grant to %s in the roll: an empty answer proves nothing", hex.EncodeToString(k))
@@ -612,7 +612,7 @@ func cmdMemberOf(ctx context.Context, g *global, args []string) error {
 			continue
 		}
 		n++
-		fmt.Fprintf(g.stdout, "%s  %s  seq %d epoch %d, %d member(s)\n", id, field(gv.Token.Name), gv.Token.Seq, gv.Token.Epoch, len(gv.Members))
+		_, _ = fmt.Fprintf(g.stdout, "%s  %s  seq %d epoch %d, %d member(s)\n", id, field(gv.Token.Name), gv.Token.Seq, gv.Token.Epoch, len(gv.Members))
 	}
 	g.say("%s is a member of %d group(s) of the organization", hex.EncodeToString(k), n)
 	return problem
@@ -728,7 +728,7 @@ func (o *oncePurse) CreateAction(ctx context.Context, args wallet.CreateActionAr
 	if err != nil {
 		return nil, err
 	}
-	tx := o.Purse.Settle()
+	tx := o.Settle()
 	if tx == nil {
 		return nil, errors.New("the wallet made no payment")
 	}
@@ -871,7 +871,7 @@ func (g *global) ask(ctx context.Context, h *home, hc chaintracker.ChainTracker,
 	var ans []byte
 	status, paid, payee := 0, "", ""
 	if ferr == nil {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		status, paid, payee = resp.StatusCode, resp.Header.Get("x-bsv-payment-satoshis-paid"), resp.Header.Get("x-bsv-auth-identity-key")
 		ans, ferr = io.ReadAll(io.LimitReader(resp.Body, limits.MaxAnswer+1))
 		if ferr == nil && len(ans) > limits.MaxAnswer {
@@ -883,7 +883,7 @@ func (g *global) ask(ctx context.Context, h *home, hc chaintracker.ChainTracker,
 	case once.tx == nil:
 		// No payment was made: there is nothing to keep.
 	case answered && paid != "":
-		fmt.Fprintf(g.stdout, "paid %s sat to %s in %s, recorded by the host for its payee to settle\n", termsafe.Abbrev(paid), termsafe.Abbrev(payee), once.tx.TxID())
+		_, _ = fmt.Fprintf(g.stdout, "paid %s sat to %s in %s, recorded by the host for its payee to settle\n", termsafe.Abbrev(paid), termsafe.Abbrev(payee), once.tx.TxID())
 		g.broadcastPayment(ctx, p, once.tx)
 	default:
 		// A payment was handed to the host and the host did not answer for
@@ -1042,7 +1042,7 @@ func cmdHistory(ctx context.Context, g *global, args []string) error {
 				o := tok.Token.Org
 				line += fmt.Sprintf("  admit %d revoke %d  %d grant(s)", len(o.Admit), len(o.Revoke), o.Count)
 			}
-			fmt.Fprintln(g.stdout, line)
+			_, _ = fmt.Fprintln(g.stdout, line)
 		}
 		// A page never splits a seq and a seq holds at most 8 tokens, so a
 		// page of fewer than 57 is the last, and no further page is asked
@@ -1111,22 +1111,22 @@ func cmdTerms(ctx context.Context, g *global, args []string) error {
 	}
 	t, err := reader.FetchTerms(ctx, termsClient(g.cfg.Timeout), base)
 	if errors.Is(err, reader.ErrNoTerms) {
-		fmt.Fprintf(g.stdout, "%s serves no terms document: it charges for nothing\n", base)
+		_, _ = fmt.Fprintf(g.stdout, "%s serves no terms document: it charges for nothing\n", base)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(g.stdout, "service %s, terms %d\n", field(t.Service), t.Terms)
+	_, _ = fmt.Fprintf(g.stdout, "service %s, terms %d\n", field(t.Service), t.Terms)
 	for _, c := range t.Classes {
 		cls := slices.IndexFunc(borgrec.Classes, func(x borgrec.Class) bool { return x.Name == c.Class })
 		switch {
 		case cls < 0:
 			continue
 		case borgrec.Classes[cls].Free:
-			fmt.Fprintf(g.stdout, "%-14s FREE CLASS WITH A PRICE (%d sat): outside the specification; never paid\n", c.Class, c.Satoshis)
+			_, _ = fmt.Fprintf(g.stdout, "%-14s FREE CLASS WITH A PRICE (%d sat): outside the specification; never paid\n", c.Class, c.Satoshis)
 		default:
-			fmt.Fprintf(g.stdout, "%-14s %d sat a question\n", c.Class, c.Satoshis)
+			_, _ = fmt.Fprintf(g.stdout, "%-14s %d sat a question\n", c.Class, c.Satoshis)
 		}
 	}
 	return nil

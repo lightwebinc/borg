@@ -521,7 +521,7 @@ func (e *Engine) syncTrees(ctx context.Context, grants map[[32]byte]*reader.Car,
 			continue
 		}
 		done := func(t *funding.Tree) {
-			if t.Remaining() == 0 || !(opt.RetireTrees || retire[t.Txid]) {
+			if t.Remaining() == 0 || (!opt.RetireTrees && !retire[t.Txid]) {
 				return
 			}
 			t.Next = t.Count

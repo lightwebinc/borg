@@ -125,6 +125,9 @@ func TestResolveTheNoNodeDefaults(t *testing.T) {
 		}
 	}
 	c, err := Defaults().Apply(map[string]string{"network": "regtest"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c, err = c.Resolve(); err != nil || c.Chain != "" || c.HeaderURL != "" || c.Settle != "" {
 		t.Fatalf("regtest: %v %+v", err, c)
 	}

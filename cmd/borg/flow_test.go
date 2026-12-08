@@ -996,7 +996,7 @@ func TestKillSweepsEveryTree(t *testing.T) {
 	for _, m := range []string{"alice", "bob", "carol"} {
 		key := map[string]string{"alice": o.alice, "bob": o.bob, "carol": o.carol}[m]
 		rr := h.run(m, "", "member", key)
-		if rr.code == 0 || !(strings.Contains(rr.stdout+rr.stderr, "revoked") || strings.Contains(rr.stdout+rr.stderr, "no host answers a grant")) {
+		if rr.code == 0 || (!strings.Contains(rr.stdout+rr.stderr, "revoked") && !strings.Contains(rr.stdout+rr.stderr, "no host answers a grant")) {
 			t.Fatalf("%s is still a current member after the kill:\n%s\n%s", m, rr.stdout, rr.stderr)
 		}
 	}

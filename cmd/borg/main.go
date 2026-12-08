@@ -190,7 +190,7 @@ type global struct {
 // node or a record said, which is someone else's text: every note is
 // filtered for the terminal.
 func (g *global) say(format string, args ...any) {
-	fmt.Fprintln(g.stderr, plain(fmt.Sprintf(format, args...)))
+	_, _ = fmt.Fprintln(g.stderr, plain(fmt.Sprintf(format, args...)))
 }
 
 type command func(ctx context.Context, g *global, args []string) error
@@ -235,7 +235,7 @@ func main() {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("borg", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, usageText) }
+	fs.Usage = func() { _, _ = fmt.Fprint(stderr, usageText) }
 	var (
 		cfgPath   = fs.String("config", "", "")
 		home      = fs.String("home", "", "")
@@ -264,7 +264,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitUsage
 	}
 	if *showVer {
-		fmt.Fprintln(stdout, "borg", version)
+		_, _ = fmt.Fprintln(stdout, "borg", version)
 		return exitOK
 	}
 	rest := fs.Args()
@@ -274,21 +274,21 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	switch {
 	case isHelp(rest[0]):
-		fmt.Fprint(stdout, usageText)
+		_, _ = fmt.Fprint(stdout, usageText)
 		return exitOK
 	case rest[0] == "version":
-		fmt.Fprintln(stdout, "borg", version)
+		_, _ = fmt.Fprintln(stdout, "borg", version)
 		return exitOK
 	}
 	cmd, ok := commands[rest[0]]
 	if !ok {
-		fmt.Fprintf(stderr, "borg: unknown command %q\n", rest[0])
+		_, _ = fmt.Fprintf(stderr, "borg: unknown command %q\n", rest[0])
 		fs.Usage()
 		return exitUsage
 	}
 	cfg, err := config.Load(config.Path(*cfgPath, getenv), getenv)
 	if err != nil {
-		fmt.Fprintln(stderr, "borg:", err)
+		_, _ = fmt.Fprintln(stderr, "borg:", err)
 		return exitUsage
 	}
 	over := map[string]string{}
@@ -300,18 +300,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if cfg, err = cfg.Apply(over); err != nil {
-		fmt.Fprintln(stderr, "borg:", err)
+		_, _ = fmt.Fprintln(stderr, "borg:", err)
 		return exitUsage
 	}
 	if cfg, err = cfg.Resolve(); err == nil {
 		err = cfg.CheckNetwork()
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "borg:", err)
+		_, _ = fmt.Fprintln(stderr, "borg:", err)
 		return exitUsage
 	}
 	if err := checkHeaderSource(cfg.HeaderURL, cfg.Network); err != nil {
-		fmt.Fprintln(stderr, "borg:", err)
+		_, _ = fmt.Fprintln(stderr, "borg:", err)
 		return exitUsage
 	}
 	g := &global{cfg: cfg, verbose: *verbose, stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv}
@@ -322,11 +322,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitOK
 	case errors.As(err, &ee):
 		if ee.msg != "" {
-			fmt.Fprintln(stderr, "borg:", plain(ee.msg))
+			_, _ = fmt.Fprintln(stderr, "borg:", plain(ee.msg))
 		}
 		return ee.code
 	default:
-		fmt.Fprintln(stderr, "borg:", plain(err.Error()))
+		_, _ = fmt.Fprintln(stderr, "borg:", plain(err.Error()))
 		return exitUsage
 	}
 }
@@ -367,8 +367,8 @@ func (g *global) flagSet(name, help string) *flag.FlagSet {
 	fs.SetOutput(g.stderr)
 	fs.BoolVar(&g.verbose, "v", g.verbose, "verbose (also a global flag)")
 	fs.Usage = func() {
-		fmt.Fprintln(g.stderr, strings.TrimSpace(help))
-		fmt.Fprintln(g.stderr, "\nflags:")
+		_, _ = fmt.Fprintln(g.stderr, strings.TrimSpace(help))
+		_, _ = fmt.Fprintln(g.stderr, "\nflags:")
 		fs.PrintDefaults()
 	}
 	return fs
