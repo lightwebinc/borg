@@ -37,14 +37,16 @@ var AdmitKinds = []string{"grant", "policy", "wrap", "org-token", "group-token",
 // each once.
 const RecentAdmissions = 4096
 
-// Refused is raised for every refusal. The engine counts it as a failed
-// topic for this submission and stores nothing.
-type Refused struct {
-	Reason string
-	Detail string
-}
+// Refused is raised for every refusal, so the engine stores nothing and
+// marks nothing spent (bcommon module.Refused). A host answers a final one
+// as a refusal of the object (400) and catch-up does not ask again; one
+// that is not yet (NotYet) is answered as "send it again" (503).
+type Refused = bmodule.Refused
 
-func (r *Refused) Error() string { return "borg: refused, " + r.Reason + ": " + r.Detail }
+// notYet are the reasons that are not final, whatever the bytes say:
+// a proof the host's headers do not reach yet, or a
+// sweep that is not mined yet, verifies later.
+var notYet = map[string]bool{"unmined": true}
 
 // ErrNoSubmission is a host that hands the manager a parsed BEEF without
 // the submission's bytes (bcommon module.WithSubmission): the manager
@@ -111,7 +113,7 @@ func (t *TopicManager) Admit(ctx context.Context, raw []byte, held []int) (overl
 		t.host.Metrics().Inc("borg_refused_total", map[string]string{"reason": reason}, 1)
 		detail := strings.TrimPrefix(err.Error(), "borgrec: ")
 		t.host.Log("tm_borg refused", map[string]any{"topic": t.Topic, "reason": reason, "detail": err.Error()})
-		return overlay.AdmittanceInstructions{}, &Refused{Reason: reason, Detail: detail}
+		return overlay.AdmittanceInstructions{}, &Refused{App: "borg", Reason: reason, Detail: detail, NotYet: notYet[reason]}
 	}
 	txid := chainhash.Hash(a.Txid)
 	t.count(a.Kind.String(), txid.String())
