@@ -268,7 +268,7 @@ func Load(path string, getenv func(string) string) (Config, error) {
 	c := Defaults()
 	vals := map[string]string{}
 	if f, err := os.Open(path); err == nil { //nolint:gosec // the operator's own path
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		vals, err = Parse(f)
 		if err != nil {
 			return c, fmt.Errorf("%s: %w", path, err)

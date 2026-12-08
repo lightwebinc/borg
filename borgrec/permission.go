@@ -39,8 +39,8 @@ func isResourceByte(c byte) bool {
 	return isLowerDigit(c) || c == '-' || c == '_' || c == '.' || c == '/' || c == ':'
 }
 
-func checkRun(s string, max int, ok func(byte) bool) bool {
-	if len(s) < 1 || len(s) > max {
+func checkRun(s string, limit int, ok func(byte) bool) bool {
+	if len(s) < 1 || len(s) > limit {
 		return false
 	}
 	for i := 0; i < len(s); i++ {

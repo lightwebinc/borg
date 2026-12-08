@@ -47,15 +47,6 @@ var members = []Party{Alice, Bob, Carol}
 // policy record: the RFC 6962 root of nothing, never the zero value.
 var emptyPolicy = borgrec.PolicyRoot(nil)
 
-func byName(name string) Party {
-	for _, p := range append(members, Org, OrgOpaque) {
-		if p.Name == name {
-			return p
-		}
-	}
-	panic(name)
-}
-
 // grantSpec builds a grant spec from labels.
 func grantSpec(org, member Party, vout uint32, values map[string]string, reveal bool) borgrec.GrantSpec {
 	s := borgrec.GrantSpec{

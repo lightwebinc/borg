@@ -165,7 +165,7 @@ func TestSDKIssuedGrant(t *testing.T) {
 
 // TestDecodersSurviveGarbage feeds random and truncated bytes to every
 // decoder and the classifier: they refuse, never panic.
-func TestDecodersSurviveGarbage(t *testing.T) {
+func TestDecodersSurviveGarbage(_ *testing.T) {
 	r := rand.New(rand.NewSource(1))
 	seeds := [][]byte{{0xa0}, {0xbb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, {0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}}
 	for i := 0; i < 3000; i++ {

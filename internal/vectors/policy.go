@@ -121,14 +121,10 @@ func genPermission(_ *Scenario, files map[string][]byte) error {
 		{"Releaser", "upper case: a role name carries no case, so two roles cannot be shown alike and read apart"},
 		{"on call", "a space"},
 		{"röle", "not ASCII"},
-		{"admin‍", "a zero-width joiner"},
+		{"admin\u200d", "a zero-width joiner"},
 		{strings.Repeat("r", borgrec.MaxRoleName+1), "65 characters"},
 	} {
 		roles = append(roles, rv{c.s, borgrec.CheckRoleName(c.s) == nil, c.why})
-	}
-	type iv struct {
-		Role, Keep, Kept []string
-		Why              string
 	}
 	role := []string{"a/a/a", "b/b/b", "c/c/c"}
 	var inter []map[string]any

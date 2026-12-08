@@ -193,7 +193,7 @@ func post(t *testing.T, url string, body []byte, headers map[string]string) (int
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	b, _ := io.ReadAll(res.Body)
 	return res.StatusCode, b
 }
@@ -273,7 +273,7 @@ func TestTermsAndFreeQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(res.Body)
-	res.Body.Close()
+	_ = res.Body.Close()
 	p, _ := termsroute.ParsePrices("history=5,history-after=5", Classes, "BORG_PRICES")
 	want, _ := json.Marshal(termsroute.TermsDocument(borgrec.LookupService, Classes, p))
 	if res.StatusCode != 200 || !bytes.Equal(bytes.TrimSpace(body), want) {
@@ -331,7 +331,7 @@ func TestOverBRC104FreeAndPaid(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, _ := io.ReadAll(res.Body)
-		res.Body.Close()
+		_ = res.Body.Close()
 		return res, body
 	}
 	free, _ := fetch(map[string]string{"hall": hall, "org": r.org})

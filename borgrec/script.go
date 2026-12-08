@@ -10,6 +10,7 @@ import (
 // Kind names what an output claims to be (spec section 11.1, Classify).
 type Kind string
 
+// The kinds of output a script can be.
 const (
 	KindNone    Kind = ""
 	KindGrant   Kind = "grant"

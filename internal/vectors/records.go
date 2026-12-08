@@ -329,7 +329,7 @@ func hexMap32(m map[string][32]byte) map[string]string {
 
 func genGrant(s *Scenario, files map[string][]byte) error {
 	ctx := context.Background()
-	mk := func(label string, org, member Party, g *borgrec.Grant, rec []byte, vout uint32, reveal bool) (grantVec, error) {
+	mk := func(label string, org, member Party, _ *borgrec.Grant, rec []byte, vout uint32, reveal bool) (grantVec, error) {
 		d, err := borgrec.DecodeGrant(rec)
 		if err != nil {
 			return grantVec{}, err

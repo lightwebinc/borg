@@ -9,7 +9,6 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/bcommon/heldpay"
-	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/purse"
 )
 
@@ -35,7 +34,7 @@ func heldWhy(t *heldpay.Tap) string {
 // to watch it on, the held answer stands.
 func (g *global) sendHeldAgain(ctx context.Context, p *purse.Purse, tx *transaction.Transaction, tap *heldpay.Tap, resp *http.Response, ferr error,
 	again func(payment string) (*http.Response, error)) (*http.Response, error) {
-	var chain nodeapi.Chain = p.Chain
+	chain := p.Chain
 	if chain == nil && p.Asset != nil {
 		chain = p.Asset
 	}

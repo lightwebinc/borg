@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -544,7 +543,7 @@ func FetchTerms(ctx context.Context, hc *http.Client, base string) (*Terms, erro
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return nil, err
@@ -582,13 +581,3 @@ func ParseGroup(s string) ([borgrec.GroupIDLen]byte, error) {
 
 // Seq is a seq as a question writes it.
 func Seq(n uint64) string { return strconv.FormatUint(n, 10) }
-
-// sortToks orders tokens by seq then txid, the answer order.
-func sortToks(ts []*Tok) {
-	sort.Slice(ts, func(i, j int) bool {
-		if ts[i].Seq() != ts[j].Seq() {
-			return ts[i].Seq() < ts[j].Seq()
-		}
-		return ts[i].Txid < ts[j].Txid
-	})
-}

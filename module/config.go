@@ -122,14 +122,14 @@ var (
 	payeeRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-func integer(name, raw string, def, min int) (int, error) {
+func integer(name, raw string, def, least int) (int, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" {
 		return def, nil
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
-	if !digits.MatchString(v) || err != nil || n > termsroute.MaxSafe || int(n) < min {
-		return 0, fmt.Errorf("%s: %q is not an integer of at least %d", name, raw, min)
+	if !digits.MatchString(v) || err != nil || n > termsroute.MaxSafe || int(n) < least {
+		return 0, fmt.Errorf("%s: %q is not an integer of at least %d", name, raw, least)
 	}
 	return int(n), nil
 }

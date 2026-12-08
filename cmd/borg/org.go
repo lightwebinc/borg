@@ -219,7 +219,13 @@ whose grant is no longer current), and no transition is built that a host
 would refuse or an index would report.`
 
 func cmdOrg(ctx context.Context, g *global, args []string) error {
-	fs := g.flagSet("org", orgHelp)
+	// borg org due -h prints the help of due, which the general text
+	// points to.
+	help := orgHelp
+	if len(args) > 0 && args[0] == "due" {
+		help = dueHelp
+	}
+	fs := g.flagSet("org", help)
 	gf := addGrantFlags(fs)
 	opaque := fs.Bool("opaque", false, "create: publish grants without their fields in the clear")
 	group := fs.String("group", "", "add, remove: the group")
@@ -324,9 +330,9 @@ func (g *global) orgCreate(ctx context.Context, name string, opaque bool, member
 	}
 	o := r.h.st.Org
 	t := state.Latest(o.Tokens)
-	fmt.Fprintf(g.stdout, "org     %s\nhall    %s\nname    %s\nseq     0 %s\n", r.eng.Signer.IdentityHex(), o.Hall, field(o.Name), t.Txid)
+	_, _ = fmt.Fprintf(g.stdout, "org     %s\nhall    %s\nname    %s\nseq     0 %s\n", r.eng.Signer.IdentityHex(), o.Hall, field(o.Name), t.Txid)
 	for _, gr := range o.Grants {
-		fmt.Fprintf(g.stdout, "grant   %s %s %s\n", gr.Txid, gr.Subject, field(gr.Role))
+		_, _ = fmt.Fprintf(g.stdout, "grant   %s %s %s\n", gr.Txid, gr.Subject, field(gr.Role))
 	}
 	return nil
 }
@@ -344,12 +350,12 @@ func (g *global) orgShow() error {
 	if o == nil {
 		return usage("this home runs no organization (borg org create)")
 	}
-	fmt.Fprintf(g.stdout, "org     %s\nhall    %s\nname    %s\nopaque  %v\n", st.Identity, o.Hall, field(o.Name), o.Opaque)
+	_, _ = fmt.Fprintf(g.stdout, "org     %s\nhall    %s\nname    %s\nopaque  %v\n", st.Identity, o.Hall, field(o.Name), o.Opaque)
 	for _, t := range o.Tokens {
-		fmt.Fprintf(g.stdout, "seq     %d %s height %d\n", t.Seq, t.Txid, t.Height)
+		_, _ = fmt.Fprintf(g.stdout, "seq     %d %s height %d\n", t.Seq, t.Txid, t.Height)
 	}
 	if p := o.Pending; p != nil {
-		fmt.Fprintf(g.stdout, "pending %s %s (the next command finishes it)\n", field(p.What), p.Txid)
+		_, _ = fmt.Fprintf(g.stdout, "pending %s %s (the next command finishes it)\n", field(p.What), p.Txid)
 	}
 	now := time.Now()
 	signer := signerHex(st.Identity)
@@ -366,7 +372,7 @@ func (g *global) orgShow() error {
 				st = "in the roll, EXPIRED"
 			}
 		}
-		fmt.Fprintf(g.stdout, "grant   %s %s %s %s until %s: %s\n", gr.Txid, gr.Subject, field(gr.Role), field(gr.Scope), gr.Expiry, st)
+		_, _ = fmt.Fprintf(g.stdout, "grant   %s %s %s %s until %s: %s\n", gr.Txid, gr.Subject, field(gr.Role), field(gr.Scope), gr.Expiry, st)
 	}
 	for i := range o.Groups {
 		gr := &o.Groups[i]
@@ -384,7 +390,7 @@ func (g *global) orgShow() error {
 		if !held {
 			line += "; KEY NOT HELD: the epoch was begun by another instance (borg org sync opens it)"
 		}
-		fmt.Fprintln(g.stdout, line)
+		_, _ = fmt.Fprintln(g.stdout, line)
 		for _, m := range members {
 			mark := ""
 			if hex.EncodeToString(m) == signer {
@@ -393,7 +399,7 @@ func (g *global) orgShow() error {
 			if currentAt(o, hex.EncodeToString(m), now) == nil {
 				mark += "  ROTATION DEBT: no current grant"
 			}
-			fmt.Fprintf(g.stdout, "member  %s%s\n", hex.EncodeToString(m), mark)
+			_, _ = fmt.Fprintf(g.stdout, "member  %s%s\n", hex.EncodeToString(m), mark)
 		}
 	}
 	return nil
@@ -438,7 +444,7 @@ func syncFailed(err error) error {
 // reportSync prints what a catch-up did.
 func (g *global) reportSync(out io.Writer, rep *engine.SyncReport) {
 	for _, h := range rep.Unasked {
-		fmt.Fprintf(out, "sync    host %s could not be asked; the chain is read from the others\n", h)
+		_, _ = fmt.Fprintf(out, "sync    host %s could not be asked; the chain is read from the others\n", h)
 	}
 	named := map[string]bool{}
 	for _, r := range rep.Refused {
@@ -446,29 +452,29 @@ func (g *global) reportSync(out io.Writer, rep *engine.SyncReport) {
 			continue
 		}
 		named[r.Host+" "+r.Txid] = true
-		fmt.Fprintf(out, "sync    host %s: REFUSED %s (%s): what this host answered does not verify, so it is not used: %s\n", r.Host, r.Txid, r.Reason, field(firstLine(r.Err.Error())))
+		_, _ = fmt.Fprintf(out, "sync    host %s: REFUSED %s (%s): what this host answered does not verify, so it is not used: %s\n", r.Host, r.Txid, r.Reason, field(firstLine(r.Err.Error())))
 	}
 	if !rep.Changed() && len(rep.Missing) == 0 {
-		fmt.Fprintln(out, "sync    nothing to catch up: this home holds what the hosts answer")
+		_, _ = fmt.Fprintln(out, "sync    nothing to catch up: this home holds what the hosts answer")
 		return
 	}
 	if rep.Displaced > 0 {
-		fmt.Fprintf(out, "sync    %d token(s) of this home's are no longer in the chain and were dropped\n", rep.Displaced)
+		_, _ = fmt.Fprintf(out, "sync    %d token(s) of this home's are no longer in the chain and were dropped\n", rep.Displaced)
 	}
-	fmt.Fprintf(out, "sync    took %d organization token(s), %d group token(s) (%d new group(s)), %d grant(s), %d policy record(s), %d epoch key(s)\n",
+	_, _ = fmt.Fprintf(out, "sync    took %d organization token(s), %d group token(s) (%d new group(s)), %d grant(s), %d policy record(s), %d epoch key(s)\n",
 		rep.OrgTokens, rep.GroupTokens, rep.Groups, rep.Grants, rep.Policies, rep.Keys)
 	for _, m := range rep.Missing {
 		cur := ""
 		if m.Current {
 			cur = ", the CURRENT epoch: this home wraps it to nobody until it opens it or the group rotates"
 		}
-		fmt.Fprintf(out, "missing group %s epoch %d%s: %s\n", m.Group, m.Epoch, cur, field(m.Why))
+		_, _ = fmt.Fprintf(out, "missing group %s epoch %d%s: %s\n", m.Group, m.Epoch, cur, field(m.Why))
 	}
 	if rep.Coins+rep.Spent > 0 {
-		fmt.Fprintf(out, "sync    pool: %d coin(s) added (change of the tokens taken), %d removed (spent by another instance)\n", rep.Coins, rep.Spent)
+		_, _ = fmt.Fprintf(out, "sync    pool: %d coin(s) added (change of the tokens taken), %d removed (spent by another instance)\n", rep.Coins, rep.Spent)
 	}
 	for _, t := range rep.Retired {
-		fmt.Fprintf(out, "sync    funding tree %s is no longer spent from this home: another instance may spend it too\n", t)
+		_, _ = fmt.Fprintf(out, "sync    funding tree %s is no longer spent from this home: another instance may spend it too\n", t)
 	}
 }
 
@@ -509,7 +515,7 @@ func (g *global) orgSync(ctx context.Context, retire bool) error {
 	}
 	g.reportSync(g.stdout, rep)
 	o := h.st.Org
-	fmt.Fprintf(g.stdout, "org     %s %s in %s: seq %d, %d grant(s), %d policy record(s), %d group(s)\n",
+	_, _ = fmt.Fprintf(g.stdout, "org     %s %s in %s: seq %d, %d grant(s), %d policy record(s), %d group(s)\n",
 		h.st.Identity, field(o.Name), o.Hall, len(o.Tokens)-1, len(o.Grants), len(current(o)), len(o.Groups))
 	// What the home owes now that it holds the chain: a wrap to a member
 	// another home added, when this one holds the epoch's key. A home with
@@ -540,7 +546,7 @@ func (g *global) orgSigner(ctx context.Context) error {
 	if err != nil {
 		return lost(err)
 	}
-	fmt.Fprintf(g.stdout, "signer  %s\n", hex.EncodeToString(sk))
+	_, _ = fmt.Fprintf(g.stdout, "signer  %s\n", hex.EncodeToString(sk))
 	o := r.h.st.Org
 	for i := range o.Groups {
 		gr := &o.Groups[i]
@@ -549,7 +555,7 @@ func (g *global) orgSigner(ctx context.Context) error {
 			return err
 		}
 		if slices.ContainsFunc(members, func(m []byte) bool { return string(m) == string(sk) }) {
-			fmt.Fprintf(g.stdout, "group   %s %s: a member already\n", gr.ID, field(gr.Name))
+			_, _ = fmt.Fprintf(g.stdout, "group   %s %s: a member already\n", gr.ID, field(gr.Name))
 			continue
 		}
 		res, err := r.eng.GroupChange(ctx, gr.ID, engine.Change{What: "group " + gr.ID + " (add the signer key)"})
@@ -588,7 +594,7 @@ func (g *global) admitNew(ctx context.Context, r *orgRun, keys []*ec.PublicKey, 
 				return err
 			}
 			pendingGrant = gr
-			fmt.Fprintf(g.stdout, "grant   %s to %s\n", gr.Txid, hexk)
+			_, _ = fmt.Fprintf(g.stdout, "grant   %s to %s\n", gr.Txid, hexk)
 		}
 		issued = append(issued, pendingGrant)
 	}
@@ -599,7 +605,7 @@ func (g *global) admitNew(ctx context.Context, r *orgRun, keys []*ec.PublicKey, 
 		return lost(err)
 	}
 	t := state.Latest(r.h.st.Org.Tokens)
-	fmt.Fprintf(g.stdout, "org     seq %d %s admits %d grant(s)\n", t.Seq, t.Txid, len(issued))
+	_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s admits %d grant(s)\n", t.Seq, t.Txid, len(issued))
 	return nil
 }
 
@@ -609,12 +615,12 @@ func (g *global) printChange(gr *state.Group, res *engine.ChangeResult) {
 	if res.Rotated {
 		line += " (a new epoch: a fresh key, wrapped to every member)"
 	}
-	fmt.Fprintln(g.stdout, line)
+	_, _ = fmt.Fprintln(g.stdout, line)
 	for _, d := range res.Debt {
-		fmt.Fprintf(g.stdout, "removed %s: rotation debt (no current grant)\n", hex.EncodeToString(d))
+		_, _ = fmt.Fprintf(g.stdout, "removed %s: rotation debt (no current grant)\n", hex.EncodeToString(d))
 	}
 	for _, k := range res.Rejoin {
-		fmt.Fprintf(g.stdout, "rejoin  %s: removed earlier, so the epoch rotated; it reads from this epoch on\n", hex.EncodeToString(k))
+		_, _ = fmt.Fprintf(g.stdout, "rejoin  %s: removed earlier, so the epoch rotated; it reads from this epoch on\n", hex.EncodeToString(k))
 	}
 }
 
@@ -676,7 +682,7 @@ func (g *global) revoke(ctx context.Context, r *orgRun, grants []*state.Grant, b
 				return lost(err)
 			}
 			t := state.Latest(o.Tokens)
-			fmt.Fprintf(g.stdout, "org     seq %d %s revokes %d grant(s) in the roll\n", t.Seq, t.Txid, len(inRoll))
+			_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s revokes %d grant(s) in the roll\n", t.Seq, t.Txid, len(inRoll))
 		}
 	}
 	if by == "both" || by == "sweep" {
@@ -696,7 +702,7 @@ func (g *global) revoke(ctx context.Context, r *orgRun, grants []*state.Grant, b
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(g.stdout, "sweep   %s spends %d revocation outpoint(s) of %s, mined at height %d\n", sw.Txid, len(sw.Vouts), tree, sw.Height)
+			_, _ = fmt.Fprintf(g.stdout, "sweep   %s spends %d revocation outpoint(s) of %s, mined at height %d\n", sw.Txid, len(sw.Vouts), tree, sw.Height)
 		}
 		if len(order) > 0 {
 			g.say("a sweep revokes for every BRC-52 verifier and retracts at every honest host; it is not erasure")
@@ -762,7 +768,7 @@ func (g *global) orgRemove(ctx context.Context, keys []string, group string) err
 		}
 		g.printChange(gr, res)
 	}
-	fmt.Fprintf(g.stdout, "offboarded %d key(s)\n", len(raw))
+	_, _ = fmt.Fprintf(g.stdout, "offboarded %d key(s)\n", len(raw))
 	return nil
 }
 
@@ -804,7 +810,7 @@ func (g *global) orgRekey(ctx context.Context, oldS, newS string, gf grantFlags)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(g.stdout, "grant   %s to %s\n", ng.Txid, newS)
+	_, _ = fmt.Fprintf(g.stdout, "grant   %s to %s\n", ng.Txid, newS)
 	old := grantsOf(o, oldS)
 	var inRoll []*state.Grant
 	for _, gr := range old {
@@ -816,7 +822,7 @@ func (g *global) orgRekey(ctx context.Context, oldS, newS string, gf grantFlags)
 		return lost(err)
 	}
 	t := state.Latest(o.Tokens)
-	fmt.Fprintf(g.stdout, "org     seq %d %s admits the new key's grant and revokes %d of the old key's\n", t.Seq, t.Txid, len(inRoll))
+	_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s admits the new key's grant and revokes %d of the old key's\n", t.Seq, t.Txid, len(inRoll))
 	if err := g.revoke(ctx, r, grantsOf(o, oldS), "sweep"); err != nil {
 		return err
 	}
@@ -882,12 +888,12 @@ func cmdGrant(ctx context.Context, g *global, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(g.stdout, "grant   %s to %s, %s, %s, until %s\n", gr.Txid, gr.Subject, field(gr.Role), field(gr.Scope), gr.Expiry)
+		_, _ = fmt.Fprintf(g.stdout, "grant   %s to %s, %s, %s, until %s\n", gr.Txid, gr.Subject, field(gr.Role), field(gr.Scope), gr.Expiry)
 		if err := r.eng.OrgTransition(ctx, []*state.Grant{r.h.st.Org.GrantByTxid(gr.Txid)}, nil, "organization token (admit)"); err != nil {
 			return lost(err)
 		}
 		t := state.Latest(r.h.st.Org.Tokens)
-		fmt.Fprintf(g.stdout, "org     seq %d %s admits it\n", t.Seq, t.Txid)
+		_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s admits it\n", t.Seq, t.Txid)
 		return nil
 	case len(pos) >= 2 && pos[0] == "revoke":
 		if *by != "both" && *by != "roll" && *by != "sweep" {
@@ -1006,7 +1012,7 @@ func cmdGroup(ctx context.Context, g *global, args []string) error {
 		if members, _, err := engine.Members(gr); err == nil {
 			n = len(members)
 		}
-		fmt.Fprintf(g.stdout, "group   %s\nname    %s\nseq     0 %s epoch 0, %d member(s), wrapped to each\n", gr.ID, field(gr.Name), t.Txid, n)
+		_, _ = fmt.Fprintf(g.stdout, "group   %s\nname    %s\nseq     0 %s epoch 0, %d member(s), wrapped to each\n", gr.ID, field(gr.Name), t.Txid, n)
 		return nil
 	case len(pos) == 1 && pos[0] == "list":
 		return g.groupList(ctx)
@@ -1027,7 +1033,7 @@ func (g *global) groupList(ctx context.Context) error {
 			for i := range st.Org.Groups {
 				gr := &st.Org.Groups[i]
 				members, _, _ := engine.Members(gr)
-				fmt.Fprintf(g.stdout, "%s  %s  %d member(s)\n", gr.ID, field(gr.Name), len(members))
+				_, _ = fmt.Fprintf(g.stdout, "%s  %s  %d member(s)\n", gr.ID, field(gr.Name), len(members))
 			}
 			return nil
 		}
@@ -1046,7 +1052,7 @@ func (g *global) groupList(ctx context.Context) error {
 			g.say("group %s: %v", id, err)
 			continue
 		}
-		fmt.Fprintf(g.stdout, "%s  %s  seq %d epoch %d, %d member(s)\n", id, field(gv.Token.Name), gv.Token.Seq, gv.Token.Epoch, len(gv.Members))
+		_, _ = fmt.Fprintf(g.stdout, "%s  %s  seq %d epoch %d, %d member(s)\n", id, field(gv.Token.Name), gv.Token.Seq, gv.Token.Epoch, len(gv.Members))
 	}
 	if len(errs) > 0 {
 		return incomplete("%d host(s) could not be asked", len(errs))
@@ -1104,10 +1110,10 @@ func (g *global) groupShow(ctx context.Context, name string) error {
 	}
 	problem := g.reportChain("group "+gid, gv.ChainView)
 	tok := gv.Token
-	fmt.Fprintf(g.stdout, "group   %s %s\nlatest  seq %d %s epoch %d (begun at seq %d), %d member(s)\n", gid, field(tok.Name), tok.Seq,
+	_, _ = fmt.Fprintf(g.stdout, "group   %s %s\nlatest  seq %d %s epoch %d (begun at seq %d), %d member(s)\n", gid, field(tok.Name), tok.Seq,
 		gv.Latest().Txid, tok.Epoch, tok.EpochSeq, len(gv.Members))
 	if tok.RotateOnJoin || tok.RotateEvery > 0 {
-		fmt.Fprintf(g.stdout, "policy  rotateOnJoin %v, rotateEvery %ds (informative)\n", tok.RotateOnJoin, tok.RotateEvery)
+		_, _ = fmt.Fprintf(g.stdout, "policy  rotateOnJoin %v, rotateEvery %ds (informative)\n", tok.RotateOnJoin, tok.RotateEvery)
 	}
 	got, refusedWraps := t.rd.Recipients(ctx, gv, gv.Epoch())
 	for _, r := range refusedWraps {
@@ -1125,7 +1131,7 @@ func (g *global) groupShow(ctx context.Context, name string) error {
 			mark = "  INCOMPLETE: no wrap of the current epoch names it"
 			missing = append(missing, hex.EncodeToString(m))
 		}
-		fmt.Fprintf(g.stdout, "member  %s%s\n", hex.EncodeToString(m), mark)
+		_, _ = fmt.Fprintf(g.stdout, "member  %s%s\n", hex.EncodeToString(m), mark)
 	}
 	for r := range got {
 		if !in[r] {
@@ -1134,7 +1140,7 @@ func (g *global) groupShow(ctx context.Context, name string) error {
 	}
 	slices.Sort(stray)
 	for _, s := range stray {
-		fmt.Fprintf(g.stdout, "stray   %s: a wrap names a key the chain never made a member\n", s)
+		_, _ = fmt.Fprintf(g.stdout, "stray   %s: a wrap names a key the chain never made a member\n", s)
 	}
 	if len(stray) == 0 && len(missing) > 0 {
 		// Wraps follow their token's block, one further block where several

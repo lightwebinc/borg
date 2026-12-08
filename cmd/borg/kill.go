@@ -113,9 +113,9 @@ func cmdKill(ctx context.Context, g *global, args []string) error {
 		}
 		trees := killTrees(st, func(txid string, vout uint32) bool { return sweptIn(st, txid, vout) })
 		for _, t := range trees {
-			fmt.Fprintf(g.stdout, "would sweep %s tree %s: %d of %d output(s), %d grant(s) of this home's record on it\n", t.kind, t.txid, len(t.vouts), t.count, t.grants)
+			_, _ = fmt.Fprintf(g.stdout, "would sweep %s tree %s: %d of %d output(s), %d grant(s) of this home's record on it\n", t.kind, t.txid, len(t.vouts), t.count, t.grants)
 		}
-		fmt.Fprintf(g.stdout, "%d tree(s) to sweep; nothing was sent (pass -yes)\n", len(trees))
+		_, _ = fmt.Fprintf(g.stdout, "%d tree(s) to sweep; nothing was sent (pass -yes)\n", len(trees))
 		return nil
 	}
 	// Work an earlier command left unfinished does not stop the kill
@@ -149,7 +149,7 @@ func cmdKill(ctx context.Context, g *global, args []string) error {
 			g.say("%s tree %s: NOT SWEPT: %v", t.kind, t.txid, err)
 			continue
 		}
-		fmt.Fprintf(g.stdout, "swept   %s tree %s with %s: %d output(s), mined at height %d\n", t.kind, t.txid, sw.Txid, len(sw.Vouts), sw.Height)
+		_, _ = fmt.Fprintf(g.stdout, "swept   %s tree %s with %s: %d output(s), mined at height %d\n", t.kind, t.txid, sw.Txid, len(sw.Vouts), sw.Height)
 	}
 	if err := r.eng.Retire(); err != nil {
 		return err
@@ -167,7 +167,7 @@ func cmdKill(ctx context.Context, g *global, args []string) error {
 		}
 		return incomplete("%d output(s) of %d tree(s) are spent by a transaction that has not mined yet or that the node could not show; run borg kill -confirm KILL -yes again", n, len(rest))
 	}
-	fmt.Fprintf(g.stdout, "killed  %d tree(s) swept: every grant and wrap they funded is retracted at every honest host, and every grant revoked\n", len(trees))
+	_, _ = fmt.Fprintf(g.stdout, "killed  %d tree(s) swept: every grant and wrap they funded is retracted at every honest host, and every grant revoked\n", len(trees))
 	g.say("a sweep is not erasure: the chains stay, a copy anyone kept stays a copy, and an epoch key a member opened stays opened")
 	return nil
 }

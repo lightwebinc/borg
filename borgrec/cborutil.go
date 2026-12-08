@@ -13,8 +13,8 @@ import (
 // shared ones.
 type fields struct{ *record.Fields }
 
-func decodeRecord(b []byte, max int, last uint64, magic []byte) (*fields, error) {
-	f, err := record.Decode(b, max, last, magic)
+func decodeRecord(b []byte, limit int, last uint64, magic []byte) (*fields, error) {
+	f, err := record.Decode(b, limit, last, magic)
 	if err != nil {
 		return nil, err
 	}
@@ -69,10 +69,10 @@ func sortedDistinctKeys(a [][]byte) error {
 	return nil
 }
 
-// listKeys decodes key k as an array of at most max canonical identity keys
+// listKeys decodes key k as an array of at most limit canonical identity keys
 // in strictly ascending byte order.
-func (f *fields) listKeys(k uint64, max int) ([][]byte, error) {
-	a, err := f.Array(k, max)
+func (f *fields) listKeys(k uint64, limit int) ([][]byte, error) {
+	a, err := f.Array(k, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -110,10 +110,10 @@ func zero32(b []byte) bool {
 	return true
 }
 
-// textList decodes key k as an array of at most max text strings. Their own
+// textList decodes key k as an array of at most limit text strings. Their own
 // rules are the caller's; this bounds the array and the types.
-func (f *fields) textList(k uint64, max int) ([]string, error) {
-	a, err := f.Array(k, max)
+func (f *fields) textList(k uint64, limit int) ([]string, error) {
+	a, err := f.Array(k, limit)
 	if err != nil {
 		return nil, err
 	}

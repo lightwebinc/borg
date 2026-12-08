@@ -84,16 +84,6 @@ func CheckHall(s string) error {
 	return CheckHallName(s[:cut])
 }
 
-// splitHall returns a hall identifier's readable part and suffix. The
-// readable part alone never identifies a hall.
-func splitHall(s string) (name, suffix string, err error) {
-	if err := CheckHall(s); err != nil {
-		return "", "", err
-	}
-	cut := len(s) - SuffixLen - 1
-	return s[:cut], s[cut+1:], nil
-}
-
 // NewHall creates a hall identifier for name: name, an underscore, and
 // SuffixLen letters drawn uniformly at random from a to z by r
 // (crypto/rand.Reader when r is nil). Whoever creates the hall calls it

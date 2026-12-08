@@ -85,10 +85,10 @@ func printDue(out io.Writer, items []dueItem, now time.Time) int {
 			if !it.signer {
 				n++
 			}
-			fmt.Fprintf(out, "due     group %s %s: %s: %s\n", it.group.ID, field(it.group.Name), who, it.why)
+			_, _ = fmt.Fprintf(out, "due     group %s %s: %s: %s\n", it.group.ID, field(it.group.Name), who, it.why)
 			continue
 		}
-		fmt.Fprintf(out, "soon    group %s %s: %s: its grant expires %s, in %s\n", it.group.ID, field(it.group.Name), who,
+		_, _ = fmt.Fprintf(out, "soon    group %s %s: %s: its grant expires %s, in %s\n", it.group.ID, field(it.group.Name), who,
 			it.expiry.UTC().Format(borgrec.ExpiryLayout), roundLeft(it.expiry.Sub(now)))
 	}
 	return n
@@ -162,7 +162,7 @@ func (g *global) orgDue(ctx context.Context, within time.Duration, apply bool) e
 		}
 		g.printChange(o.Group(id), res)
 	}
-	fmt.Fprintf(g.stdout, "applied %d group(s) with removals due\n", len(order))
+	_, _ = fmt.Fprintf(g.stdout, "applied %d group(s) with removals due\n", len(order))
 	return nil
 }
 

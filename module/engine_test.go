@@ -44,15 +44,15 @@ func TestSuppressionNaiveManagerLosesAGenuineObject(t *testing.T) {
 			t.Fatalf("%s: the genuine object is a duplicate the manager never sees", pair[0])
 		}
 
-		real := setup(t, engineOpts{})
-		outs(t, real.submit(worse.beef(t)))
-		if real.storage.isApplied(genuine.Txid, topic) {
+		whole := setup(t, engineOpts{})
+		outs(t, whole.submit(worse.beef(t)))
+		if whole.storage.isApplied(genuine.Txid, topic) {
 			t.Fatalf("%s: nothing recorded", pair[0])
 		}
-		if real.host.count("borg_refused_total", map[string]string{"reason": "beef"}) != 1 {
+		if whole.host.count("borg_refused_total", map[string]string{"reason": "beef"}) != 1 {
 			t.Fatalf("%s: counted", pair[0])
 		}
-		outs(t, real.submit(genuine.beef(t)), genuine.Admits.OutputsToAdmit[0])
+		outs(t, whole.submit(genuine.beef(t)), genuine.Admits.OutputsToAdmit[0])
 	}
 }
 
