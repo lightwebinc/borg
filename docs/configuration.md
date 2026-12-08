@@ -58,7 +58,7 @@ services and no defaults.
 | `fund_unmined` | `accept` | `accept` or `refuse`: whether `fund -beef` takes a payment that has not mined yet, when every parent it spends is proven |
 | `hall` | none | the hall identifier a command uses; a home that runs an organization uses its own |
 | `header_token` | none | a bearer token sent to the header source (block-headers-service requires one unless its operator turned authentication off) |
-| `header_url` | `woc:<network>` on `main` and `test`; none on `regtest` | the header source every proof is checked against ([header sources](#header-sources)): `woc:main`, `woc:test`, `bhs:URL`, `arcade:URL`, `chaintracks:URL`, or an overlay bridge's base URL |
+| `header_url` | `woc:<network>` on `main` and `test`; none on `regtest` | the header source every proof is checked against ([header sources](#header-sources)): `woc:main`, `woc:test`, `bhs:URL`, `arcade:URL`, `chaintracks:URL`, `wallet:URL`, or an overlay bridge's base URL |
 | `history_host` | none | the base URL of `ls_borg` on the host `history` asks and `terms` reads: the host's terms route (spec section 10.3). An origin, with no path |
 | `home` | `~/.borg` | the identity's home |
 | `hosts` | none | the overlay hosts, comma separated, at most 16: every host a reader asks and compares; in mode `unicast` every host a publisher submits to; in mode `plane` the hosts every mined object is also sent to directly |
@@ -168,6 +168,7 @@ source is the root of trust for every verified answer.
 | `bhs:https://host:8080` | a [block-headers-service](https://github.com/bsv-blockchain/block-headers-service) you run, checked the same way; `header_token` is its bearer token |
 | `arcade:https://host` | the header server an [arcade](https://github.com/bsv-blockchain/arcade) installation embeds, checked the same way |
 | `chaintracks:https://host/v2` | a chaintracks v2 service, public or your own, checked the same way |
+| `wallet:http://127.0.0.1:3321` | a BRC-100 wallet's HTTP interface: the headers the wallet itself follows, so every program that uses the wallet checks proofs against the same ones; checked the same way |
 | `https://host:port` | an overlay bridge's header read API (`GET /v1/tip`, `GET /v1/root/<height>`). It serves roots, not headers, so run it yourself |
 
 ```console

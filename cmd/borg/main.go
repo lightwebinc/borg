@@ -116,7 +116,7 @@ global flags:
                       woc:test, asset:URL (a node) or a list (default
                       woc:<network> on main and test)
   -header-url SOURCE  header source: woc:main, woc:test, bhs:URL, arcade:URL,
-                      chaintracks:URL or a bridge URL (default woc:<network>
+                      chaintracks:URL, wallet:URL or a bridge URL (default woc:<network>
                       on main and test)
   -settle SPEC        broadcast: arcade:main, arcade:test, arcade:URL, arc:URL,
                       rpc:URL or tcp:host:port (default arcade:<network> on
