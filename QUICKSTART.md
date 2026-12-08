@@ -44,6 +44,7 @@ confirmation, or at once from the BEEF your wallet handed over:
 $ borg fund -txid <txid>             # or: borg fund -beef payment.beef
 $ borg hall new example              # give the printed BORG_HALLS line to your hosts
 $ borg -hall example_<suffix> doctor # every endpoint answers?
+$ # each member runs: borg -org <your identity> key    and sends you the member key
 $ borg -hall example_<suffix> org create 'Example' -member <alice key> -member <bob key>
 $ borg -hall example_<suffix> group create engineering -member <alice key> -member <bob key>
 ```
@@ -122,8 +123,9 @@ The images are `ghcr.io/lightwebinc/borg`, `borg-host` and
 $ as org init | tee org.txt && as org fund
 $ for m in alice bob carol; do as $m init | tee $m.txt; done
 $ as bob fund
-$ key() { sed -n 's/^identity *//p' $1; }
-$ ORG=$(key org.txt) ALICE=$(key alice.txt) BOB=$(key bob.txt) CAROL=$(key carol.txt)
+$ ORG=$(sed -n 's/^identity *//p' org.txt)
+$ key() { as $1 -org $ORG key | sed -n 's/^member key *//p'; }
+$ ALICE=$(key alice) BOB=$(key bob) CAROL=$(key carol)
 $ as payee init
 $ as org hall new example | tee hall.txt
 hall  example_qzxkvbmwtr
@@ -135,7 +137,10 @@ $ as payee payee key -out - >> .env
 ```
 
 `init` made an identity key for each. The organization is an identity key:
-the org home's key will sign every grant and every change. `fund` (no
+the org home's key will sign every grant and every change. A member does
+not hand over its identity key: `key` prints the key that home made for
+this organization alone, which is what the organization grants and what
+its roll will name. `fund` (no
 `-txid`) mined 101 blocks of coinbase to a fund address on the sandbox
 chain, so one block's coin is mature (coinbase: only on a regtest chain you
 run, for development and tests; on mainnet or testnet you import a payment
@@ -226,7 +231,7 @@ alice and carol. Bob keeps what he could read before, and nothing after.
 $ as alice roll
 host http://host-a:8080: 3 grant(s), the root of seq 0 reproduced
 host http://host-b:8080: 3 grant(s), the root of seq 0 reproduced
-grant   … role member scope member until …: CURRENT
+grant   … (opaque: fields unrevealed): CURRENT
 ...
 $ as org grant revoke $CAROL -by sweep
 sweep   74ba…8a21 spends 1 revocation outpoint(s) of 80c5…c566, mined at height 909

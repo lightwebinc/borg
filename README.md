@@ -86,6 +86,7 @@ fund address 1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2 (main)
 $ # send about 20,000 sat from your own wallet to the fund address
 $ borg fund -txid <txid of that payment>   # once mined; or fund -beef FILE at once
 $ borg hall new example
+$ # each member: borg -org <your identity> key, and sends you the member key
 $ borg org create 'Example' -member <alice key> -member <bob key>
 $ borg group create engineering -member <alice key> -member <bob key>
 ```

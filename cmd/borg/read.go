@@ -251,7 +251,22 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 	}
 	problem := g.reportChain("group "+gid, gv.ChainView)
 	orgHex := hex.EncodeToString(t.org)
-	me := h.e.Signer().Identity.Compressed()
+	// The key this home is a member under: the one made for this
+	// organization, or the identity key of a member granted before such
+	// keys. The first the group's chain names is the one; a home the group
+	// never named reads as its member key.
+	acts, err := actors(ctx, h.e, t.org)
+	if err != nil {
+		return err
+	}
+	act := acts[0]
+	for _, a := range acts {
+		if len(gv.EpochsOf(a.key)) > 0 {
+			act = a
+			break
+		}
+	}
+	me := act.key
 	cur := gv.Epoch()
 	_, _ = fmt.Fprintf(g.stdout, "group   %s %s\nlatest  seq %d %s epoch %d, %d member(s)\n", gid, field(gv.Token.Name), gv.Token.Seq, gv.Latest().Txid, cur, len(gv.Members))
 	if gv.Rejoined {
@@ -279,7 +294,7 @@ func cmdOpen(ctx context.Context, g *global, args []string) error {
 			_, _ = fmt.Fprintf(g.stdout, "epoch   %d held (commitment %s)\n", e, k.Commitment[:16])
 			continue
 		}
-		op := t.rd.Open(ctx, h.e.Signer(), me, gv, e)
+		op := t.rd.Open(ctx, act.w, me, gv, e)
 		for _, r := range op.Refused {
 			g.say("host %s: REFUSED wrap %s of epoch %d (%s): what this host answered is not this key's wrap of the epoch, so it is not used: %v", r.Host, r.Txid, e, r.Reason, r.Err)
 		}
@@ -523,10 +538,26 @@ func cmdMember(ctx context.Context, g *global, args []string) error {
 		g.say("host %s: REFUSED grant %s (%s): what this host answered does not verify, so it is not shown: %v", r.Host, r.Txid, r.Reason, r.Err)
 		problem = incomplete("a host answered a grant that does not verify; it is not shown")
 	}
+	// A key of this home's own (the one made for this organization, or
+	// the identity) opens its grants' fields through the keyring.
 	var h *home
-	if e, err := g.openWallet(); err == nil && bytes.Equal(e.Signer().Identity.Compressed(), k) {
-		if h, err = g.openHome(); err == nil {
-			defer h.close()
+	var own wallet.Interface
+	if e, err := g.openWallet(); err == nil {
+		acts, err := actors(ctx, e, t.org)
+		if err != nil {
+			return err
+		}
+		for _, a := range acts {
+			if bytes.Equal(a.key, k) {
+				own = a.w
+			}
+		}
+		if own != nil {
+			if h, err = g.openHome(); err != nil {
+				h, own = nil, nil
+			} else {
+				defer h.close()
+			}
 		}
 	}
 	now := time.Now()
@@ -541,7 +572,7 @@ func cmdMember(ctx context.Context, g *global, args []string) error {
 		current = current || st.Current
 		unknown = unknown || st.Unknown
 		if h != nil {
-			vals, err := car.Carrier.Grant.OpenFields(ctx, h.e.Signer())
+			vals, err := car.Carrier.Grant.OpenFields(ctx, own)
 			if err != nil {
 				g.say("grant %s: its keyring does not open with this key: %v", car.Txid, err)
 				continue

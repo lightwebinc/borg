@@ -198,6 +198,17 @@ Floors for the policy record, signed the same way: the record 8192 bytes,
 24 permissions per record, a permission 256 bytes, a role name 64 bytes,
 65536 policy records in a set, 64 `define` and 64 `retire` per transition.
 
+## 8A. Member keys
+
+**Status: not signed.** Added 2026-12-08 with the command that makes
+member keys; it waits for the same signature the rows above have.
+
+| Item | Value |
+| --- | --- |
+| The key a home joins an organization under | bcommon's context key for the label `borg/member/<the organization's key, 66 lowercase hexadecimal digits>` (spec section 5.7) |
+| What it binds | no record and no host rule: a subject is a key. The label fixes which key a member's tooling makes, so changing it leaves a member with a key no grant names |
+| A home granted under its identity key | acts under it, as before |
+
 ## 9. Not frozen
 
 - Funding tree sizes and output values; fee sources of tokens.

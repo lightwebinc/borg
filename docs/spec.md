@@ -354,7 +354,7 @@ Magic `"bom"` `0x01`. The payload of a grant carrier's one output.
 | 0 | `magic` | bytes(4) | `62 6f 6d 01` (`"bo"`, `'m'` for membership, version 1) |
 | 1 | `hall` | text; the hall grammar | MUST equal the topic's hall |
 | 2 | `org` | bytes; the key rule | the certificate's certifier, and the carrier's owner |
-| 3 | `subject` | bytes; the key rule | the member's identity key; neither the organization nor the anyone key |
+| 3 | `subject` | bytes; the key rule | the member's key: any key the member holds, by preference one made for this organization alone (section 5.7); neither the organization nor the anyone key |
 | 4 | `serial` | bytes(32) | the certificate's serial number |
 | 5 | `revocation` | array `[bytes(32), uint 0 to 2^32 - 1]` | the certificate's revocation outpoint: txid in hash byte order and output index. It MUST be the outpoint the carrier's one input spends (section 9.2) |
 | 6 | `fields` | map of text to bytes | exactly `expiry`, `role` and `scope`: each field's ciphertext (section 5.2) |
@@ -443,16 +443,19 @@ admitted by an earlier host and simply authorizes nothing there.
 ### 5.4 Reveal, and the opaque setting
 
 BRC-52 encrypts every field, and the subject reveals fields to a named
-verifier through a keyring. borg's roll is meant to be checkable by hosts and
-by anyone who reads the hall, so by default a grant carries `reveal`: each
-field revelation key in the clear. It does what a BRC-52 keyring does for one
+verifier through a keyring. A grant may carry `reveal`: each
+field revelation key in the clear, for an organization whose roll is meant
+to be checkable by hosts and by anyone who reads the hall. It does what a BRC-52 keyring does for one
 verifier, for everyone; a BRC-52 keyring itself encrypts each key to a named
 verifier, and a key revealed to everyone needs no encryption. A host that
 finds `reveal` checks that every key opens its field and that every value
 meets its rule (`grant-reveal`).
 
 An organization whose `opaque` is `true` publishes grants without `reveal`.
-`opaque` is fixed at the organization's first token (section 11.1).
+`opaque` is fixed at the organization's first token (section 11.1). The
+`borg` command creates an organization opaque unless `-public` is given.
+A service reads no role from an opaque organization's grants: there a
+member's permissions come from bindings alone (section 5A.4).
 Its hosts and readers then cannot see roles or scopes, only that a grant
 exists for a subject: the opaque setting hides roles and scopes, not
 membership; its members read their own fields through the keyring
@@ -527,6 +530,32 @@ bind a role to the member's key or to one of its groups, and retire that
 binding to take it away (section 5A). What a role may do
 changes without either, because that is in the policy set and not in anyone's
 certificate.
+
+### 5.7 Member keys
+
+A grant's `subject`, a group's members and a binding's key are keys, and
+nothing in a record says how a member came by one. A member that gives
+every organization its identity key is one key in every roll it joins, and
+whoever reads two halls ties the two memberships together.
+
+A member therefore joins under a key made for the organization: the
+context key (bcommon `docs/context-keys.md`) of the member's wallet for the
+label
+
+```text
+borg/member/<the organization's key, 66 lowercase hexadecimal digits>
+```
+
+The organization, its hosts and everyone who reads the hall see that key.
+Only the member's wallet can tie it to the member's identity key or to the
+key the same member holds in another organization. Every wrap, keyring and
+signature a member's key takes part in is made with the member key as the
+wallet's root, exactly as this specification says for a member's key.
+
+No host rule and no reader rule depends on this section: a subject that is
+an identity key is as valid as before, and a member granted under one
+acts under it. The label is fixed: a member whose tooling made another
+would hold a key no grant names.
 
 ## 5A. The policy record
 
@@ -1947,7 +1976,7 @@ shares is bcommon's, unchanged in behavior and checked against the same
 vectors: the bounded record reader (`record`), the BEEF a chain token, a
 carrier and a sweep are admitted in (`chaintoken`), and in Go the BRC-369
 content key, its symmetric key, its commitment and the check on an opened
-key (`keyed`). borg pins bcommon v0.44.0 in both languages.
+key (`keyed`). borg pins bcommon v0.49.0 in both languages.
 
 ## 16. What this does not do
 
@@ -1957,7 +1986,9 @@ key (`keyed`). borg pins bcommon v0.44.0 in both languages.
    chain lists every addition and removal, and every wrap names its
    recipient. A non-opaque organization also publishes roles and scopes. The
    opaque setting hides roles and scopes, not membership: a grant names its
-   subject, and a group names its members.
+   subject, and a group names its members. What a subject key says about a
+   person is the member's to choose: a key made for the organization
+   (section 5.7) names nobody elsewhere.
 2. **No forward secrecy for wraps.** A wrap is BRC-2 under BRC-42 derivation
    from long-term identity keys. Whoever later learns a member's identity key
    decrypts every wrap ever addressed to it that any host or copy still holds,
