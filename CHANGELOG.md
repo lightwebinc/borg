@@ -18,7 +18,13 @@ until 1.0, a minor release may change the configuration.
   was removed from a group, and whose identity key is still in it, opened
   as the removed key and was refused.
 - `borg member <key>` no longer fails when the wallet cannot make this
-  home's own member key; it lists as any reader does.
+  home's own member key; it says so and lists as any reader does.
+- A revocation in the roll of more grants than one token carries (64) is
+  made as several transitions, at `borg org due -apply`, `borg org remove`
+  and `borg grant revoke`; it failed whole before. One that fails midway
+  leaves the earlier ones made, and the next run takes up the rest.
+- `borg org add` says what an opaque organization's services do not see
+  only once the grants are issued.
 
 ## 0.12.0 - 2026-12-08
 

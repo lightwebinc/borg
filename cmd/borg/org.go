@@ -667,11 +667,12 @@ func (g *global) orgAdd(ctx context.Context, keys []string, group string, gf gra
 	if err != nil {
 		return err
 	}
-	if r.h.st.Org.Opaque {
-		defer g.opaqueNotes(gf)
-	}
 	if err := g.admitNew(ctx, r, pubs, gf); err != nil {
 		return err
+	}
+	// The grants are issued: say what no service will act on.
+	if r.h.st.Org.Opaque {
+		defer g.opaqueNotes(gf)
 	}
 	res, err := r.eng.GroupChange(ctx, gr.ID, engine.Change{Add: raw, What: "group " + gr.ID + " (add)"})
 	if err != nil {
@@ -704,12 +705,15 @@ func (g *global) revoke(ctx context.Context, r *orgRun, grants []*state.Grant, b
 				inRoll = append(inRoll, gr)
 			}
 		}
-		if len(inRoll) > 0 {
-			if err := r.eng.OrgTransition(ctx, nil, inRoll, "organization token (revoke)"); err != nil {
+		// One token revokes at most MaxDelta grants: a larger set is
+		// several transitions. One that fails leaves those before it
+		// made, and the next run takes up the rest.
+		for _, part := range chunks(inRoll, borgrec.MaxDelta) {
+			if err := r.eng.OrgTransition(ctx, nil, part, "organization token (revoke)"); err != nil {
 				return lost(err)
 			}
 			t := state.Latest(o.Tokens)
-			_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s revokes %d grant(s) in the roll\n", t.Seq, t.Txid, len(inRoll))
+			_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s revokes %d grant(s) in the roll\n", t.Seq, t.Txid, len(part))
 		}
 	}
 	if by == "both" || by == "sweep" {
@@ -736,6 +740,18 @@ func (g *global) revoke(ctx context.Context, r *orgRun, grants []*state.Grant, b
 		}
 	}
 	return nil
+}
+
+// chunks cuts s into runs of at most n, in order.
+func chunks[T any](s []T, n int) [][]T {
+	var out [][]T
+	for len(s) > n {
+		out, s = append(out, s[:n:n]), s[n:]
+	}
+	if len(s) > 0 {
+		out = append(out, s)
+	}
+	return out
 }
 
 func (g *global) orgRemove(ctx context.Context, keys []string, group string) error {

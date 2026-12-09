@@ -554,6 +554,7 @@ func cmdMember(ctx context.Context, g *global, args []string) error {
 		// with no key of its own here: the listing is a reader's.
 		acts, err := actors(ctx, e, t.org)
 		if err != nil {
+			g.say("this home's member key for the organization could not be made (%v): listing as a reader, with the identity key as this home's only key", err)
 			acts = []actor{{key: e.Signer().Identity.Compressed(), w: e}}
 		}
 		for _, a := range acts {

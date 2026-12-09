@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lightwebinc/borg/borgrec"
 )
 
 // A home whose member key was removed from a group, and whose identity key
@@ -59,17 +61,21 @@ func TestOpenActsAsTheKeyThatIsAMemberNow(t *testing.T) {
 }
 
 // In an opaque organization no service sees a grant's role or its expiry.
-// The command says so when either is given, lists an expired grant that is
-// still in the roll, and takes it out with -apply.
+// The command says so when either is given, lists each expired grant that
+// is still in the roll, and takes them out with -apply. A key granted
+// again before then stays a member through its newer grant.
 func TestAnOpaqueGrantsRoleAndExpiryAreSaid(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	o := h.orgWithGroup()
+	h.env["BORG_ORG"] = h.identity("org", true)
+	h.newHall("org")
+	h.must("org", "org", "create", "Example Organization")
 	if r := h.must("org", "org", "show"); !strings.Contains(r.stdout, "opaque  true") {
-		t.Skip("the harness's organization is not opaque")
+		t.Fatalf("an organization made with no -public is not opaque:\n%s", r.stdout)
 	}
 	dave := h.identity("dave", false)
 	erin := h.identity("erin", false)
+	frank := h.identity("frank", false)
 	r := h.must("org", "grant", "issue", erin, "-role", "engineer")
 	if !strings.Contains(r.stderr, "-role engineer authorizes nothing") || strings.Contains(r.stderr, "cannot see a grant's expiry") {
 		t.Fatalf("a role in an opaque organization:\n%s", r.stderr)
@@ -78,32 +84,65 @@ func TestAnOpaqueGrantsRoleAndExpiryAreSaid(t *testing.T) {
 	if !strings.Contains(r.stderr, "cannot see a grant's expiry") || strings.Contains(r.stderr, "authorizes nothing") {
 		t.Fatalf("an expiry in an opaque organization:\n%s", r.stderr)
 	}
-	// Dave is in no group, so no removal is owed; the revocation is.
+	h.must("org", "grant", "issue", frank, "-expiry", "20s")
+	// Neither is in a group, so no removal is owed; the revocations are.
 	for deadline := time.Now().Add(90 * time.Second); ; {
-		if r = h.run("org", "", "org", "due"); r.code == exitIncomplete || time.Now().After(deadline) {
+		if r = h.run("org", "", "org", "due"); strings.Contains(r.stderr, "2 revocation(s) due") || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	h.want(r, exitIncomplete, "1 revocation(s) due")
-	if !strings.Contains(r.stdout, "revoke  grant ") || !strings.Contains(r.stdout, " of "+dave+" expired ") || strings.Contains(r.stdout, erin) {
+	h.want(r, exitIncomplete, "2 revocation(s) due")
+	if strings.Count(r.stdout, "revoke  grant ") != 2 || !strings.Contains(r.stdout, " of "+dave+" expired ") ||
+		!strings.Contains(r.stdout, " of "+frank+" expired ") || strings.Contains(r.stdout, erin) {
 		t.Fatalf("org due after the expiry:\n%s\n%s", r.stdout, r.stderr)
 	}
 	// Until then a reader of the roll takes the key for a member.
 	if r := h.run("dave", "", "member", dave); r.code != exitOK {
 		t.Fatalf("an expired opaque grant still in the roll reads as current to a reader:\n%s\n%s", r.stdout, r.stderr)
 	}
+	// Dave is granted again before his expired grant leaves the roll.
+	h.must("org", "grant", "issue", dave)
 	r = h.must("org", "org", "due", "-apply")
-	if !strings.Contains(r.stdout, "revokes 1 grant(s) in the roll") {
+	if !strings.Contains(r.stdout, "revokes 2 grant(s) in the roll") {
 		t.Fatalf("org due -apply:\n%s\n%s", r.stdout, r.stderr)
 	}
-	if r := h.run("dave", "", "member", dave); r.code == exitOK {
-		t.Fatalf("dave is a member after his grant left the roll:\n%s", r.stdout)
+	if r := h.run("dave", "", "member", dave); r.code != exitOK {
+		t.Fatalf("dave, granted again, is no member after his expired grant left the roll:\n%s\n%s", r.stdout, r.stderr)
+	}
+	if r := h.run("frank", "", "member", frank); r.code == exitOK {
+		t.Fatalf("frank is a member after his grant left the roll:\n%s", r.stdout)
 	}
 	if r := h.must("org", "org", "due"); strings.Contains(r.stdout, "revoke  ") {
 		t.Fatalf("org due after -apply:\n%s", r.stdout)
 	}
-	_ = o
+}
+
+// A revocation larger than one token carries is several transitions, each
+// within the limit and in order.
+func TestChunksStayWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{0, 1, borgrec.MaxDelta, borgrec.MaxDelta + 1, 3*borgrec.MaxDelta + 5} {
+		s := make([]int, n)
+		for i := range s {
+			s[i] = i
+		}
+		next := 0
+		for _, part := range chunks(s, borgrec.MaxDelta) {
+			if len(part) == 0 || len(part) > borgrec.MaxDelta {
+				t.Fatalf("%d items: a run of %d", n, len(part))
+			}
+			for _, v := range part {
+				if v != next {
+					t.Fatalf("%d items: %d where %d belongs", n, v, next)
+				}
+				next++
+			}
+		}
+		if next != n {
+			t.Fatalf("%d items: %d came back", n, next)
+		}
+	}
 }
 
 // A public organization owes no such revocation: every reader checks the
