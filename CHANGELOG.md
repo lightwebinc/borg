@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.12.1 - 2026-12-09
+
 ### Fixed
 
 - An opaque organization's expired grants: a service cannot see a grant's
@@ -25,6 +27,10 @@ until 1.0, a minor release may change the configuration.
   leaves the earlier ones made, and the next run takes up the rest.
 - `borg org add` says what an opaque organization's services do not see
   only once the grants are issued.
+
+### Changed
+
+- bcommon v0.50.0 (was v0.49.0), in both languages.
 
 ## 0.12.0 - 2026-12-08
 
