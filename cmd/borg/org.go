@@ -66,6 +66,18 @@ func (f grantFlags) req(subject *ec.PublicKey, now time.Time) (engine.GrantReq, 
 	return r, nil
 }
 
+// opaqueNotes says, at the moment a grant is issued in an opaque
+// organization, what of it no service will act on: nothing a service reads
+// there shows a grant's role or its expiry.
+func (g *global) opaqueNotes(f grantFlags) {
+	if *f.role != "member" {
+		g.say("the organization is opaque: a service reads no role from its grants, so -role %s authorizes nothing there; bind the role to the key or to a group (borg bind %s -to KEY)", termsafe.Abbrev(*f.role), termsafe.Abbrev(*f.role))
+	}
+	if *f.expiry != "" {
+		g.say("the organization is opaque: a service cannot see a grant's expiry and reads the key as a member until the grant is revoked; borg org due lists an expired grant and borg org due -apply revokes it")
+	}
+}
+
 // orgRun is an open home with a publisher, for the organization's
 // commands.
 type orgRun struct {
@@ -330,6 +342,9 @@ func (g *global) orgCreate(ctx context.Context, name string, opaque bool, member
 	case o == nil || len(o.Tokens) == 0:
 		if err := r.eng.CreateOrg(ctx, r.key, hall, name, opaque, reqs); err != nil {
 			return lost(err)
+		}
+		if opaque && len(reqs) > 0 {
+			g.opaqueNotes(gf)
 		}
 	case len(o.Tokens) == 1 && o.Name == name && o.Hall == hall:
 		// A previous run's first token, finished as this one opened.
@@ -655,6 +670,10 @@ func (g *global) orgAdd(ctx context.Context, keys []string, group string, gf gra
 	if err := g.admitNew(ctx, r, pubs, gf); err != nil {
 		return err
 	}
+	// The grants are issued: say what no service will act on.
+	if r.h.st.Org.Opaque {
+		defer g.opaqueNotes(gf)
+	}
 	res, err := r.eng.GroupChange(ctx, gr.ID, engine.Change{Add: raw, What: "group " + gr.ID + " (add)"})
 	if err != nil {
 		return lost(err)
@@ -686,12 +705,15 @@ func (g *global) revoke(ctx context.Context, r *orgRun, grants []*state.Grant, b
 				inRoll = append(inRoll, gr)
 			}
 		}
-		if len(inRoll) > 0 {
-			if err := r.eng.OrgTransition(ctx, nil, inRoll, "organization token (revoke)"); err != nil {
+		// One token revokes at most MaxDelta grants: a larger set is
+		// several transitions. One that fails leaves those before it
+		// made, and the next run takes up the rest.
+		for _, part := range chunks(inRoll, borgrec.MaxDelta) {
+			if err := r.eng.OrgTransition(ctx, nil, part, "organization token (revoke)"); err != nil {
 				return lost(err)
 			}
 			t := state.Latest(o.Tokens)
-			_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s revokes %d grant(s) in the roll\n", t.Seq, t.Txid, len(inRoll))
+			_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s revokes %d grant(s) in the roll\n", t.Seq, t.Txid, len(part))
 		}
 	}
 	if by == "both" || by == "sweep" {
@@ -718,6 +740,18 @@ func (g *global) revoke(ctx context.Context, r *orgRun, grants []*state.Grant, b
 		}
 	}
 	return nil
+}
+
+// chunks cuts s into runs of at most n, in order.
+func chunks[T any](s []T, n int) [][]T {
+	var out [][]T
+	for len(s) > n {
+		out, s = append(out, s[:n:n]), s[n:]
+	}
+	if len(s) > 0 {
+		out = append(out, s)
+	}
+	return out
 }
 
 func (g *global) orgRemove(ctx context.Context, keys []string, group string) error {
@@ -903,6 +937,9 @@ func cmdGrant(ctx context.Context, g *global, args []string) error {
 		}
 		t := state.Latest(r.h.st.Org.Tokens)
 		_, _ = fmt.Fprintf(g.stdout, "org     seq %d %s admits it\n", t.Seq, t.Txid)
+		if r.h.st.Org.Opaque {
+			g.opaqueNotes(gf)
+		}
 		return nil
 	case len(pos) >= 2 && pos[0] == "revoke":
 		if *by != "both" && *by != "roll" && *by != "sweep" {

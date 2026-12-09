@@ -5,6 +5,27 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Fixed
+
+- An opaque organization's expired grants: a service cannot see a grant's
+  expiry there and read the key as a member until the grant was revoked,
+  and nothing said so. `borg org due` now lists each expired grant still in
+  the roll and `borg org due -apply` revokes them in the roll; issuing a
+  grant with `-expiry` in an opaque organization says what a service sees.
+- Issuing a grant with `-role` in an opaque organization says that the role
+  authorizes nothing at a service there, and to bind it.
+- `borg open` acts as the key that is a member now: a home whose member key
+  was removed from a group, and whose identity key is still in it, opened
+  as the removed key and was refused.
+- `borg member <key>` no longer fails when the wallet cannot make this
+  home's own member key; it says so and lists as any reader does.
+- A revocation in the roll of more grants than one token carries (64) is
+  made as several transitions, at `borg org due -apply`, `borg org remove`
+  and `borg grant revoke`; it failed whole before. One that fails midway
+  leaves the earlier ones made, and the next run takes up the rest.
+- `borg org add` says what an opaque organization's services do not see
+  only once the grants are issued.
+
 ## 0.12.0 - 2026-12-08
 
 ### Added

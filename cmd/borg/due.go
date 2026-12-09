@@ -73,6 +73,37 @@ func dueOf(o *state.Org, orgHex string, now time.Time, within time.Duration) ([]
 	return out, nil
 }
 
+// lapsed are the grants of an opaque organization that expired and are
+// still in its roll. A service there cannot see an expiry, so it reads
+// such a key as a member until the organization takes the grant out of the
+// roll: the organization, which knows the expiry, owes that revocation.
+// An organization whose grants are revealed owes none: every reader
+// checks the expiry itself.
+func lapsed(o *state.Org, orgHex string, now time.Time) []*state.Grant {
+	if !o.Opaque {
+		return nil
+	}
+	// The signer key's grant is renewed by a group's next transition.
+	signer := signerHex(orgHex)
+	var out []*state.Grant
+	for i := range o.Grants {
+		gr := &o.Grants[i]
+		if !gr.Admitted || gr.Revoked || gr.Subject == signer {
+			continue
+		}
+		if exp, err := borgrec.ParseExpiry(gr.Expiry); err == nil && !now.Before(exp) {
+			out = append(out, gr)
+		}
+	}
+	return out
+}
+
+func printLapsed(out io.Writer, grants []*state.Grant) {
+	for _, gr := range grants {
+		_, _ = fmt.Fprintf(out, "revoke  grant %s of %s expired %s and is still in the roll: a service reads the key as a member until it is revoked\n", gr.Txid, gr.Subject, gr.Expiry)
+	}
+}
+
 // printDue prints the listing and returns how many removals are due now.
 func printDue(out io.Writer, items []dueItem, now time.Time) int {
 	n := 0
@@ -107,7 +138,13 @@ one transition that removes them and begins a new epoch, wrapped to the
 members who remain. Nothing is removed before its grant expires: run it on
 a schedule (a timer, daily or hourly) and each removal follows its expiry
 by at most one interval. A grant renewed before it expires (borg grant
-issue to the same key) is never due.`
+issue to the same key) is never due.
+
+In an opaque organization (the default) a service cannot see a grant's
+expiry: it reads a key as a member for as long as its grant is in the roll.
+There the listing also names each expired grant still in the roll
+("revoke"), and -apply takes them out of the roll. A key granted again
+before then stays a member through its newer grant.`
 
 func (g *global) orgDue(ctx context.Context, within time.Duration, apply bool) error {
 	if within < 0 {
@@ -131,9 +168,19 @@ func (g *global) orgDue(ctx context.Context, within time.Duration, apply bool) e
 			return err
 		}
 		n := printDue(g.stdout, items, now)
+		old := lapsed(st.Org, st.Identity, now)
+		printLapsed(g.stdout, old)
 		g.say("%d removal(s) due now, %d grant(s) of group members expiring within %s", n, len(items)-countDue(items), within)
-		if n > 0 {
+		if len(old) > 0 {
+			g.say("%d expired grant(s) to revoke: the organization is opaque, so no service sees their expiry", len(old))
+		}
+		switch {
+		case n > 0 && len(old) > 0:
+			return incomplete("%d removal(s) due and %d revocation(s) due: borg org due -apply makes them", n, len(old))
+		case n > 0:
 			return incomplete("%d removal(s) due: borg org due -apply makes them, each with a new epoch", n)
+		case len(old) > 0:
+			return incomplete("%d revocation(s) due: borg org due -apply revokes the expired grants in the roll", len(old))
 		}
 		return nil
 	}
@@ -163,6 +210,13 @@ func (g *global) orgDue(ctx context.Context, within time.Duration, apply bool) e
 		g.printChange(o.Group(id), res)
 	}
 	_, _ = fmt.Fprintf(g.stdout, "applied %d group(s) with removals due\n", len(order))
+	// An opaque organization's expired grants leave the roll, which is the
+	// one place a service can see that they ended.
+	if old := lapsed(o, r.h.st.Identity, now); len(old) > 0 {
+		if err := g.revoke(ctx, r, old, "roll"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
