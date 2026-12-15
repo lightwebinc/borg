@@ -82,3 +82,42 @@ func TestHostIDInTheHomeConfigRefused(t *testing.T) {
 	h.must("org", "-config", outside, "-take-lease", "init")
 	h.must("org", "-host-id", "instance-a", "init")
 }
+
+// init -from on a home another command holds, or on a home leased to
+// another host, is refused before it writes the identity.
+func TestInitFromRefusedOnAHeldOrLeasedHome(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.identity("src", false)
+	from := filepath.Join(h.dir, "src", "identity.json")
+	home := filepath.Join(h.dir, "dst")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	noIdentity := func() {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(home, "identity.json")); !os.IsNotExist(err) {
+			t.Fatalf("identity.json written: %v", err)
+		}
+	}
+
+	unlock, err := homelock.Lock(context.Background(), home, homelock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.want(h.run("dst", "", "init", "-from", from), exitUsage, "another borg command is using the home")
+	noIdentity()
+	unlock()
+
+	other := `{"v":1,"host":"other.example","since":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(filepath.Join(home, homelock.LeaseFile), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.want(h.run("dst", "", "init", "-from", from), exitUsage, `leased to the host "other.example"`)
+	noIdentity()
+
+	h.must("dst", "-take-lease", "init", "-from", from)
+	if _, err := os.Stat(filepath.Join(home, "identity.json")); err != nil {
+		t.Fatal(err)
+	}
+}
