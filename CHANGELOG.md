@@ -12,8 +12,9 @@ until 1.0, a minor release may change the configuration.
   writes a lease naming its host, and a command on another host is refused
   until it is run once with `-take-lease`. A container sets `host_id`
   (`-host-id`, `BORG_HOST_ID`), a value that stays the same across
-  restarts. A `host_id` in a config file inside the home is refused: that
-  file moves with the home. `init -from` takes the lock before it writes
+  restarts. A `host_id` taken from a config file inside the home is
+  refused, unless `BORG_HOST_ID` or `-host-id` overrides it: that file
+  moves with the home. `init -from` takes the lock before it writes
   the identity. The quickstart and the image smoke test set a host id.
 
 ### Changed

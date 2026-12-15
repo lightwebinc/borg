@@ -176,7 +176,8 @@ environment or in a config file kept outside the home, never in the home's
 own config (`$BORG_HOME/config`, `~/.borg/config`): that file moves with
 the home, so two hosts would read as one and the lease would refuse
 neither. borg refuses (exit 2) a `host_id` read from a config file inside
-the home.
+the home when that is the value it would use; `BORG_HOST_ID` or
+`-host-id` set over it is used instead, and the command runs.
 
 The lease is a record, not an arbiter: two hosts that start on a home with
 no lease in the same moment can both succeed, and on a tree that is copied

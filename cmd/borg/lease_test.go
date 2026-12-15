@@ -50,8 +50,9 @@ func TestHomeLease(t *testing.T) {
 	h.must("org", "init")
 }
 
-// host_id in the home's own config file is refused: the file moves with the
-// home. In a config file outside the home it is read.
+// host_id in the home's own config file is refused when it is the value
+// used: the file moves with the home. BORG_HOST_ID or -host-id over it is
+// used instead. In a config file outside the home it is read.
 func TestHostIDInTheHomeConfigRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -64,6 +65,13 @@ func TestHostIDInTheHomeConfigRefused(t *testing.T) {
 	h.want(r, exitUsage, "inside the home")
 	h.want(r, exitUsage, "BORG_HOST_ID")
 	h.want(r, exitUsage, "-host-id")
+	// The file's value overridden is not the one used, and not refused:
+	// by the flag, then by the environment.
+	h.must("org", "-take-lease", "-host-id", "instance-b", "init")
+	h.env["BORG_HOST_ID"] = "instance-b"
+	h.must("org", "init")
+	delete(h.env, "BORG_HOST_ID")
+	h.want(h.run("org", "", "init"), exitUsage, "inside the home")
 	if err := os.Remove(filepath.Join(home, "config")); err != nil {
 		t.Fatal(err)
 	}

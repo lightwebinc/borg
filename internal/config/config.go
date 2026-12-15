@@ -85,7 +85,8 @@ type Config struct {
 	// no lasting identity of its own (a container): a value that stays the
 	// same across restarts. Empty uses what the system reports.
 	HostID string
-	// HostIDFile is the config file that set host_id, when one did:
+	// HostIDFile is the config file host_id was taken from, when the value
+	// in use came from one (no BORG_HOST_ID or -host-id over it):
 	// CheckHostID refuses one inside the home.
 	HostIDFile string
 	// Hosts are the overlay hosts a reader asks. In mode unicast they are
@@ -289,12 +290,17 @@ func Load(path string, getenv func(string) string) (Config, error) {
 	for _, k := range Keys {
 		if v := getenv("BORG_" + strings.ToUpper(k)); v != "" {
 			vals[k] = v
+			if k == "host_id" {
+				c.HostIDFile = ""
+			}
 		}
 	}
 	return c.Apply(vals)
 }
 
-// CheckHostID refuses host_id read from a config file inside the home. The
+// CheckHostID refuses a host_id in use that was read from a config file
+// inside the home; one that BORG_HOST_ID or -host-id overrides is not used
+// and not refused. The
 // file moves with the home, so every host that used the home would carry
 // the same host id, read as one host, and the lease would refuse none of
 // them.

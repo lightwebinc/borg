@@ -312,6 +312,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			over[k] = v
 		}
 	}
+	if *hostID != "" {
+		// -host-id is the value used, not the config file's.
+		cfg.HostIDFile = ""
+	}
 	if cfg, err = cfg.Apply(over); err != nil {
 		_, _ = fmt.Fprintln(stderr, "borg:", err)
 		return exitUsage
