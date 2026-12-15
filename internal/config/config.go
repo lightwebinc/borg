@@ -81,6 +81,14 @@ type Config struct {
 	HistoryHost string
 	// Home is the identity's directory: key, coin pool and state.
 	Home string
+	// HostID is this host's identity for the home's lease, for a host with
+	// no lasting identity of its own (a container): a value that stays the
+	// same across restarts. Empty uses what the system reports.
+	HostID string
+	// HostIDFile is the config file host_id was taken from, when the value
+	// in use came from one (no BORG_HOST_ID or -host-id over it):
+	// CheckHostID refuses one inside the home.
+	HostIDFile string
 	// Hosts are the overlay hosts a reader asks. In mode unicast they are
 	// every host a publisher submits to; in mode plane mined objects also
 	// go to each of them directly.
@@ -203,7 +211,7 @@ func Defaults() Config {
 // setting at its default with no sign that the file was ever read.
 var Keys = []string{"arcade_key", "asset", "chain", "chain_tree_count", "delay", "entries", "facade", "fee_dust", "fee_floor",
 	"fee_max_rate", "fee_max_tx", "fee_min_rate", "fee_policy_urls", "fee_rate", "fee_source", "freshness", "fund_unmined", "hall",
-	"header_token", "header_url", "history_host", "home", "hosts", "mode", "network", "object_bound", "org", "originator", "quorum",
+	"header_token", "header_url", "history_host", "home", "host_id", "hosts", "mode", "network", "object_bound", "org", "originator", "quorum",
 	"rpc", "rpc_pass", "rpc_user", "settle", "signers", "timeout", "tree_count", "woc_key", "woc_rate"}
 
 // ErrUnknownKey reports a key the grammar does not define.
@@ -273,15 +281,53 @@ func Load(path string, getenv func(string) string) (Config, error) {
 		if err != nil {
 			return c, fmt.Errorf("%s: %w", path, err)
 		}
+		if _, ok := vals["host_id"]; ok {
+			c.HostIDFile = path
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return c, err
 	}
 	for _, k := range Keys {
 		if v := getenv("BORG_" + strings.ToUpper(k)); v != "" {
 			vals[k] = v
+			if k == "host_id" {
+				c.HostIDFile = ""
+			}
 		}
 	}
 	return c.Apply(vals)
+}
+
+// CheckHostID refuses a host_id in use that was read from a config file
+// inside the home; one that BORG_HOST_ID or -host-id overrides is not used
+// and not refused. The
+// file moves with the home, so every host that used the home would carry
+// the same host id, read as one host, and the lease would refuse none of
+// them.
+func (c Config) CheckHostID() error {
+	if c.HostIDFile == "" || !within(c.HostIDFile, c.Home) {
+		return nil
+	}
+	return fmt.Errorf("config: host_id is set in %s, inside the home %s: that file moves with the home, so two hosts would read as one and the home's lease would refuse neither. Remove it there and set BORG_HOST_ID or -host-id on each host (or keep host_id in a config file outside the home)", c.HostIDFile, c.Home)
+}
+
+// within reports whether path is dir or below it, both resolved to
+// absolute paths with their symbolic links followed where they exist.
+func within(path, dir string) bool {
+	resolve := func(p string) string {
+		if a, err := filepath.Abs(p); err == nil {
+			p = a
+		}
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		if r, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+			return filepath.Join(r, filepath.Base(p))
+		}
+		return p
+	}
+	rel, err := filepath.Rel(resolve(dir), resolve(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // IsKeyHex reports whether s is an identity key: 66 lowercase hex digits
@@ -396,6 +442,8 @@ func (c Config) Apply(vals map[string]string) (Config, error) {
 			c.HistoryHost = v
 		case "home":
 			c.Home = v
+		case "host_id":
+			c.HostID = v
 		case "hosts":
 			c.Hosts = nil
 			for _, h := range strings.Split(v, ",") {

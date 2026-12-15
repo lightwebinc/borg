@@ -11,6 +11,7 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
+	"github.com/lightwebinc/bcommon/homelock"
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/internal/state"
 )
@@ -621,7 +622,7 @@ func TestTheLockComesBeforeTheWallet(t *testing.T) {
 	h.identity("payee", false)
 	h.startPaid(t, "payee", 7)
 	home := filepath.Join(h.dir, "org")
-	unlock, err := state.Lock(filepath.Join(home, "lock"))
+	unlock, err := homelock.Lock(context.Background(), home, homelock.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

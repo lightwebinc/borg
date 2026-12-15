@@ -169,3 +169,21 @@ func TestFeeKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestWithin(t *testing.T) {
+	d := t.TempDir()
+	for _, c := range []struct {
+		path, dir string
+		want      bool
+	}{
+		{filepath.Join(d, "home", "config"), filepath.Join(d, "home"), true},
+		{filepath.Join(d, "home", "a", "config"), filepath.Join(d, "home") + "/", true},
+		{filepath.Join(d, "home2", "config"), filepath.Join(d, "home"), false},
+		{filepath.Join(d, "config"), filepath.Join(d, "home"), false},
+		{filepath.Join(d, "home", "..", "config"), filepath.Join(d, "home"), false},
+	} {
+		if got := within(c.path, c.dir); got != c.want {
+			t.Errorf("within(%s, %s) = %v", c.path, c.dir, got)
+		}
+	}
+}

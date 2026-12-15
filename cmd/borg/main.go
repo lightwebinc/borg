@@ -111,6 +111,11 @@ global flags:
   -config PATH        config file (default $BORG_HOME/config,
                       $XDG_CONFIG_HOME/borg/config, ~/.borg/config)
   -home DIR           the identity's home (default ~/.borg)
+  -host-id ID         this host's identity for the home's lease, for a host
+                      with no lasting identity of its own (a container);
+                      keep it the same across restarts
+  -take-lease         move the home's lease to this host: once, after
+                      nothing on the host that holds it uses the home
   -hall HALL          the hall identifier <name>_<suffix>
   -org KEY            the organization a member reads (default: this home's own)
   -hosts URLS         overlay hosts, comma separated: every host a reader asks,
@@ -180,6 +185,8 @@ func helpOrUsage(err error) error {
 type global struct {
 	cfg     config.Config
 	verbose bool
+	// takeLease is -take-lease: move the home's lease to this host.
+	takeLease bool
 	// explicitSync is set by org sync, which catches up itself and prints
 	// what it did: opening the publisher then does not do it first.
 	explicitSync bool
@@ -243,12 +250,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var (
 		cfgPath   = fs.String("config", "", "")
 		home      = fs.String("home", "", "")
+		hostID    = fs.String("host-id", "", "")
 		hall      = fs.String("hall", "", "")
 		org       = fs.String("org", "", "")
 		hosts     = fs.String("hosts", "", "")
 		chain     = fs.String("chain", "", "")
 		headerURL = fs.String("header-url", "", "")
 		settle    = fs.String("settle", "", "")
+		takeLease = fs.Bool("take-lease", false, "")
 		feeRate   = fs.String("fee-rate", "", "")
 		feeSource = fs.String("fee-source", "", "")
 		feeFloor  = fs.String("fee-floor", "", "")
@@ -296,12 +305,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitUsage
 	}
 	over := map[string]string{}
-	for k, v := range map[string]string{"home": *home, "hall": *hall, "org": *org, "hosts": *hosts, "chain": *chain, "header_url": *headerURL,
+	for k, v := range map[string]string{"home": *home, "host_id": *hostID, "hall": *hall, "org": *org, "hosts": *hosts, "chain": *chain, "header_url": *headerURL,
 		"settle": *settle, "fee_rate": *feeRate, "fee_source": *feeSource, "fee_floor": *feeFloor, "fee_max_rate": *feeMax,
 		"fee_max_tx": *feeMaxTx, "mode": *mode, "network": *network, "quorum": *quorum, "timeout": *timeout} {
 		if v != "" {
 			over[k] = v
 		}
+	}
+	if *hostID != "" {
+		// -host-id is the value used, not the config file's.
+		cfg.HostIDFile = ""
 	}
 	if cfg, err = cfg.Apply(over); err != nil {
 		_, _ = fmt.Fprintln(stderr, "borg:", err)
@@ -309,6 +322,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if cfg, err = cfg.Resolve(); err == nil {
 		err = cfg.CheckNetwork()
+	}
+	if err == nil {
+		err = cfg.CheckHostID()
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "borg:", err)
@@ -318,7 +334,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		_, _ = fmt.Fprintln(stderr, "borg:", err)
 		return exitUsage
 	}
-	g := &global{cfg: cfg, verbose: *verbose, stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv}
+	g := &global{cfg: cfg, takeLease: *takeLease, verbose: *verbose, stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv}
 	err = cmd(ctx, g, rest[1:])
 	var ee *exitError
 	switch {
