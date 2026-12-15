@@ -326,10 +326,10 @@ $ borg kill -confirm KILL -yes      # revokes the whole roll, one sweep per tree
 
 ```console
 $ docker run --rm -v borg-home:/home/nonroot/.borg \
-    -e BORG_NETWORK=main \
+    -e BORG_NETWORK=main -e BORG_HOST_ID=org-1 \
     ghcr.io/lightwebinc/borg init
 $ docker run --rm -v borg-home:/home/nonroot/.borg \
-    -e BORG_NETWORK=main \
+    -e BORG_NETWORK=main -e BORG_HOST_ID=org-1 \
     ghcr.io/lightwebinc/borg doctor
 ```
 
