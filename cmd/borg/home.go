@@ -490,14 +490,8 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 	} else if len(pos) > 0 {
 		return usage("init takes no arguments")
 	}
-	if *from != "" {
-		if err := adoptIdentity(g.cfg.Home, *from); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintln(g.stdout, "created", g.cfg.Home, "around the identity in", *from)
-	}
-	// The lock is taken before the wallet is made or opened: a home that
-	// exists may be in use.
+	// The lock is taken before the identity is adopted and before the
+	// wallet is made or opened: a home that exists may be in use.
 	if err := os.MkdirAll(g.cfg.Home, 0o700); err != nil {
 		return err
 	}
@@ -506,6 +500,12 @@ func cmdInit(_ context.Context, g *global, args []string) error {
 		return err
 	}
 	defer unlock()
+	if *from != "" {
+		if err := adoptIdentity(g.cfg.Home, *from); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(g.stdout, "created", g.cfg.Home, "around the identity in", *from)
+	}
 	e, err := bwallet.Create(g.cfg.Home, engine.Profile)
 	if errors.Is(err, bwallet.ErrIdentityExists) {
 		if e, err = g.openWallet(); err != nil {

@@ -107,6 +107,10 @@ services:
       BORG_CHAIN: asset:http://chain:8080
       BORG_RPC: http://chain:8080/rpc
       BORG_SETTLE: rpc:http://chain:8080/rpc
+      # Each `docker compose run` is a new container with a new host name
+      # and no machine identity: a fixed host id keeps the homes' leases
+      # (docs/usage.md, "One host at a time").
+      BORG_HOST_ID: quickstart-cli
     volumes:
       - home:/home/nonroot/.borg
       - state-a:/var/lib/borg-a:ro

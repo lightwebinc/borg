@@ -319,6 +319,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if cfg, err = cfg.Resolve(); err == nil {
 		err = cfg.CheckNetwork()
 	}
+	if err == nil {
+		err = cfg.CheckHostID()
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "borg:", err)
 		return exitUsage

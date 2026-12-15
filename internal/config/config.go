@@ -85,6 +85,9 @@ type Config struct {
 	// no lasting identity of its own (a container): a value that stays the
 	// same across restarts. Empty uses what the system reports.
 	HostID string
+	// HostIDFile is the config file that set host_id, when one did:
+	// CheckHostID refuses one inside the home.
+	HostIDFile string
 	// Hosts are the overlay hosts a reader asks. In mode unicast they are
 	// every host a publisher submits to; in mode plane mined objects also
 	// go to each of them directly.
@@ -277,6 +280,9 @@ func Load(path string, getenv func(string) string) (Config, error) {
 		if err != nil {
 			return c, fmt.Errorf("%s: %w", path, err)
 		}
+		if _, ok := vals["host_id"]; ok {
+			c.HostIDFile = path
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return c, err
 	}
@@ -286,6 +292,36 @@ func Load(path string, getenv func(string) string) (Config, error) {
 		}
 	}
 	return c.Apply(vals)
+}
+
+// CheckHostID refuses host_id read from a config file inside the home. The
+// file moves with the home, so every host that used the home would carry
+// the same host id, read as one host, and the lease would refuse none of
+// them.
+func (c Config) CheckHostID() error {
+	if c.HostIDFile == "" || !within(c.HostIDFile, c.Home) {
+		return nil
+	}
+	return fmt.Errorf("config: host_id is set in %s, inside the home %s: that file moves with the home, so two hosts would read as one and the home's lease would refuse neither. Remove it there and set BORG_HOST_ID or -host-id on each host (or keep host_id in a config file outside the home)", c.HostIDFile, c.Home)
+}
+
+// within reports whether path is dir or below it, both resolved to
+// absolute paths with their symbolic links followed where they exist.
+func within(path, dir string) bool {
+	resolve := func(p string) string {
+		if a, err := filepath.Abs(p); err == nil {
+			p = a
+		}
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		if r, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+			return filepath.Join(r, filepath.Base(p))
+		}
+		return p
+	}
+	rel, err := filepath.Rel(resolve(dir), resolve(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // IsKeyHex reports whether s is an identity key: 66 lowercase hex digits

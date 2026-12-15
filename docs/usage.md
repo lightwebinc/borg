@@ -175,7 +175,8 @@ new or changed `host_id` takes the lease with `-take-lease`. Set it in the
 environment or in a config file kept outside the home, never in the home's
 own config (`$BORG_HOME/config`, `~/.borg/config`): that file moves with
 the home, so two hosts would read as one and the lease would refuse
-neither.
+neither. borg refuses (exit 2) a `host_id` read from a config file inside
+the home.
 
 The lease is a record, not an arbiter: two hosts that start on a home with
 no lease in the same moment can both succeed, and on a tree that is copied

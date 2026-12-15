@@ -49,3 +49,28 @@ func TestHomeLease(t *testing.T) {
 	h.env["BORG_HOST_ID"] = "instance-a"
 	h.must("org", "init")
 }
+
+// host_id in the home's own config file is refused: the file moves with the
+// home. In a config file outside the home it is read.
+func TestHostIDInTheHomeConfigRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.identity("org", false)
+	home := filepath.Join(h.dir, "org")
+	if err := os.WriteFile(filepath.Join(home, "config"), []byte("host_id = instance-a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := h.run("org", "", "init")
+	h.want(r, exitUsage, "inside the home")
+	h.want(r, exitUsage, "BORG_HOST_ID")
+	h.want(r, exitUsage, "-host-id")
+	if err := os.Remove(filepath.Join(home, "config")); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(h.dir, "outside.conf")
+	if err := os.WriteFile(outside, []byte("host_id = instance-a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.must("org", "-config", outside, "-take-lease", "init")
+	h.must("org", "-host-id", "instance-a", "init")
+}
