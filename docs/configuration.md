@@ -61,6 +61,7 @@ services and no defaults.
 | `header_url` | `woc:<network>` on `main` and `test`; none on `regtest` | the header source every proof is checked against ([header sources](#header-sources)): `woc:main`, `woc:test`, `bhs:URL`, `arcade:URL`, `chaintracks:URL`, `wallet:URL`, or an overlay bridge's base URL |
 | `history_host` | none | the base URL of `ls_borg` on the host `history` asks and `terms` reads: the host's terms route (spec section 10.3). An origin, with no path |
 | `home` | `~/.borg` | the identity's home |
+| `host_id` | none | this host's identity for the home's lease ([usage.md](usage.md#one-host-at-a-time)), in place of the machine identifier and host name: for a host with no lasting identity of its own, above all a container. Keep it the same across restarts (the deployment's name for the instance) and different between instances. Hashed before it is written |
 | `hosts` | none | the overlay hosts, comma separated, at most 16: every host a reader asks and compares; in mode `unicast` every host a publisher submits to; in mode `plane` the hosts every mined object is also sent to directly |
 | `mode` | `plane` | `plane` or `unicast`: how a publisher's objects reach the hosts (spec section 12) |
 | `network` | `main` | `main`, `test` or `regtest`: the fund address prefix and the header source's proof-of-work floor |
@@ -182,6 +183,7 @@ headers     woc:main tip 970055
 | --- | --- | --- |
 | `-config PATH` | none | the config file |
 | `-home DIR` | `home` | the identity's home |
+| `-host-id ID` | `host_id` | this host's identity for the home's lease |
 | `-hall HALL` | `hall` | the hall identifier |
 | `-org KEY` | `org` | the organization a reader reads |
 | `-hosts URLS` | `hosts` | overlay hosts, comma separated |
@@ -196,6 +198,7 @@ headers     woc:main tip 970055
 | `-mode MODE` | `mode` | `plane` or `unicast` |
 | `-network NET` | `network` | `main`, `test` or `regtest` |
 | `-quorum Q` | `quorum` | `all`, `majority`, `one` or N |
+| `-take-lease` | none | move the home's lease to this host, once ([usage.md](usage.md#one-host-at-a-time)) |
 | `-timeout DUR` | `timeout` | per request |
 | `-v` | none | verbose; also accepted after the command |
 | `-version` | none | print the version and exit |
@@ -310,6 +313,12 @@ $ docker run --rm -v borg-home:/home/nonroot/.borg \
     -e BORG_NETWORK=main \
     ghcr.io/lightwebinc/borg doctor
 ```
+
+A container made again has a new host name and no machine identity, so the
+home's lease would refuse it: set `BORG_HOST_ID` to a value that stays the
+same for this instance (`-e BORG_HOST_ID=org-1`), and run once with
+`-take-lease` when an existing home first gets one
+([usage.md](usage.md#one-host-at-a-time)).
 
 A bind mount keeps the host directory's owner: make it writable by uid
 65532, or run with `--user`. `ghcr.io/lightwebinc/borg-devchain` (the

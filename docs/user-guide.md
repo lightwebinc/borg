@@ -487,6 +487,11 @@ Exit 1, by message:
 
 Exit 2, by message:
 
+- `another borg command is using the home`: one command at a time uses a
+  home. Wait for the other to end.
+- `homelock: the home ... is leased to the host ...`: the home is used from
+  another host. If nothing there uses it any more, run one command with
+  `-take-lease` to move it here ([usage.md](usage.md#one-host-at-a-time)).
 - `fee input: ... no spendable output`: fund the home (send a payment to
   its fund address and `borg fund -txid <txid>` or `borg fund -beef FILE`). If it
   says coins are change not yet mined, wait for a block. If it says a

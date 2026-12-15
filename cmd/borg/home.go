@@ -23,6 +23,7 @@ import (
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/feepolicy"
 	"github.com/lightwebinc/bcommon/guard"
+	"github.com/lightwebinc/bcommon/homelock"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
@@ -56,13 +57,19 @@ func (g *global) openWallet() (*bwallet.Embedded, error) {
 }
 
 // lockHome takes the home's lock: one command that spends from the pool or
-// writes the state at a time.
+// writes the state at a time, on one host. The lease names the host that
+// uses the home; another host is refused until -take-lease.
 func (g *global) lockHome() (func(), error) {
-	unlock, err := state.Lock(filepath.Join(g.cfg.Home, "lock"))
-	if errors.Is(err, state.ErrLocked) {
+	unlock, err := homelock.Lock(context.Background(), g.cfg.Home, homelock.Options{TakeLease: g.takeLease, Override: "-take-lease", HostID: g.cfg.HostID})
+	switch {
+	case errors.Is(err, homelock.ErrInUse):
 		return nil, usage("another borg command is using the home %s (one at a time)", g.cfg.Home)
+	case errors.Is(err, homelock.ErrLeased):
+		return nil, usage("%v", err)
+	case err != nil:
+		return nil, fmt.Errorf("lock the home %s: %w", g.cfg.Home, err)
 	}
-	return unlock, err
+	return unlock, nil
 }
 
 // home is an open, locked home: its wallet and its state.

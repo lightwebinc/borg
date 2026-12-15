@@ -81,6 +81,10 @@ type Config struct {
 	HistoryHost string
 	// Home is the identity's directory: key, coin pool and state.
 	Home string
+	// HostID is this host's identity for the home's lease, for a host with
+	// no lasting identity of its own (a container): a value that stays the
+	// same across restarts. Empty uses what the system reports.
+	HostID string
 	// Hosts are the overlay hosts a reader asks. In mode unicast they are
 	// every host a publisher submits to; in mode plane mined objects also
 	// go to each of them directly.
@@ -203,7 +207,7 @@ func Defaults() Config {
 // setting at its default with no sign that the file was ever read.
 var Keys = []string{"arcade_key", "asset", "chain", "chain_tree_count", "delay", "entries", "facade", "fee_dust", "fee_floor",
 	"fee_max_rate", "fee_max_tx", "fee_min_rate", "fee_policy_urls", "fee_rate", "fee_source", "freshness", "fund_unmined", "hall",
-	"header_token", "header_url", "history_host", "home", "hosts", "mode", "network", "object_bound", "org", "originator", "quorum",
+	"header_token", "header_url", "history_host", "home", "host_id", "hosts", "mode", "network", "object_bound", "org", "originator", "quorum",
 	"rpc", "rpc_pass", "rpc_user", "settle", "signers", "timeout", "tree_count", "woc_key", "woc_rate"}
 
 // ErrUnknownKey reports a key the grammar does not define.
@@ -396,6 +400,8 @@ func (c Config) Apply(vals map[string]string) (Config, error) {
 			c.HistoryHost = v
 		case "home":
 			c.Home = v
+		case "host_id":
+			c.HostID = v
 		case "hosts":
 			c.Hosts = nil
 			for _, h := range strings.Split(v, ",") {

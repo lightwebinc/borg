@@ -1,7 +1,6 @@
 package state
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,21 +53,4 @@ func TestOutboxAndSweeps(t *testing.T) {
 	if s.InFlight().Txid != "z" {
 		t.Fatal("in flight")
 	}
-}
-
-func TestLock(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "lock")
-	unlock, err := Lock(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Lock(p); !errors.Is(err, ErrLocked) {
-		t.Fatalf("a second lock: %v", err)
-	}
-	unlock()
-	unlock2, err := Lock(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unlock2()
 }

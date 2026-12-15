@@ -146,6 +146,41 @@ is taken before the wallet is opened: the coin pool is read whole and
 written back whole, so a pool read before the lock could put back coins
 another command spent.
 
+### One host at a time
+
+A home holds coin and the record of what it spent, so it is used from one
+host at a time; two hosts would each spend what the other already spent.
+The lock (the file `lock`) excludes other commands on the same host only:
+it does not reach across hosts on a shared or synchronized file tree. So
+the first command that takes the lock also writes the file `lease`, naming
+this host, and the lease stays when the command ends. A command on another
+host is refused (exit 2) with the name of the host that holds the lease.
+Commands that only read the home (`doctor`, `org show`, `group list`) take
+neither.
+
+To move a home to another host:
+
+1. Stop every command that uses it on the old host.
+2. Bring the files across (wait for the synchronized folder, or copy the
+   whole directory).
+3. Run the next command that changes the home on the new host once with
+   `-take-lease`, for example `borg -take-lease org sync`. Later commands
+   need no flag.
+
+A host with no lasting identity of its own, above all a container (a new
+host name each time it is made), sets `host_id` (`-host-id`,
+`BORG_HOST_ID`) to a value that stays the same across restarts. A lease
+taken under a `host_id` is that identity's alone, so the first run with a
+new or changed `host_id` takes the lease with `-take-lease`.
+
+The lease is a record, not an arbiter: two hosts that start on a home with
+no lease in the same moment can both succeed, and on a tree that is copied
+rather than shared a host sees the other's lease only once it has been
+copied. Two homes of one organization on two hosts are two homes, each
+with its own coin ([several homes](#several-homes-of-one-organization));
+this is about one home. The rules are bcommon's
+[`homelock`](https://github.com/lightwebinc/bcommon/blob/main/docs/configuration.md#home-lock-homelock).
+
 A coin leaves `wallet.json` the moment it is taken, before the transaction
 that spends it is recorded in `state.json`. While a command that spends is
 running, the state records the pool as it stood (`taking`); a command that

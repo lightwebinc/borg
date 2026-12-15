@@ -26,7 +26,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/funding"
@@ -770,28 +769,4 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) (err error) {
 	}
 	defer func() { _ = d.Close() }()
 	return d.Sync()
-}
-
-// ErrLocked is a lock another process holds.
-var ErrLocked = errors.New("state: locked by another borg process")
-
-// Lock takes an exclusive lock on path (created at 0600), without waiting.
-// The lock is the kernel's and ends with the process, so a crash never
-// leaves it held. Release it with the returned function.
-func Lock(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the home's own file
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a file descriptor
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("%w: %s", ErrLocked, path)
-		}
-		return nil, err
-	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:gosec // a file descriptor
-		_ = f.Close()
-	}, nil
 }
