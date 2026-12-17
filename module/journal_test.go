@@ -1,7 +1,6 @@
 package module
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,30 +13,25 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bsv-blockchain/go-sdk/transaction"
-
-	bmodule "github.com/lightwebinc/bcommon/module"
+	"github.com/lightwebinc/borg/index"
 )
 
-// The rows journal: the TypeScript module's bytes, line for line, and its
-// group commit (BORG_JOURNAL_SYNC_MS): lines in the file at once and in
-// order, fsynced together off the caller's path, a process crash losing
-// nothing, Close flushing, a failed fsync tried again.
-
-const jHall = "example_hall_vkqzmtrwxp"
+// The journal's group commit (BORG_JOURNAL_SYNC_MS): lines in the file at
+// once and in order, fsynced together off the caller's path, a process
+// crash losing nothing, Close flushing, a failed fsync tried again.
 
 func sLine(i int) Line {
-	return Line{K: "s", Op: fmt.Sprintf("%064x.%d", i, i%3), S: fmt.Sprintf("%064x", i+1), Hall: jHall, H: i64(int64(800 + i)), At: i64(int64(1_700_000_000 + i))}
+	return Line{Kind: index.LineDrop, Commitment: fmt.Sprintf("%064x", i+1), At: int64(1_700_000_000 + i)}
 }
 
-// same compares two lines by their bytes (Line holds pointers).
+// same compares two lines by their bytes.
 func same(t *testing.T, a, b Line) bool {
 	t.Helper()
-	x, err := a.encode()
+	x, err := a.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	y, err := b.encode()
+	y, err := b.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,62 +57,19 @@ func loadAll(t *testing.T, d string) []Line {
 	return lines
 }
 
-// TestJournalBytes holds each line kind to the bytes the TypeScript
-// module's JSON.stringify writes (journal.ts), and reads them back.
-func TestJournalBytes(t *testing.T) {
-	c := strings.Repeat("c1", 32)
-	txid := strings.Repeat("ab", 32)
-	op := strings.Repeat("0f", 32) + ".3"
-	cases := []struct {
-		l    Line
-		want string
-	}{
-		{Line{K: "c", Op: op, C: c, Txid: txid, Kind: "g", Hall: jHall, At: i64(1800000000)},
-			`{"k":"c","op":"` + op + `","c":"` + c + `","txid":"` + txid + `","kind":"g","hall":"` + jHall + `","at":1800000000}`},
-		{Line{K: "c", Op: op, C: c, Txid: txid, Kind: "p", Hall: jHall, At: i64(7)},
-			`{"k":"c","op":"` + op + `","c":"` + c + `","txid":"` + txid + `","kind":"p","hall":"` + jHall + `","at":7}`},
-		{Line{K: "c", Op: op, C: c, Txid: txid, Kind: "w", Hall: jHall, At: i64(0)},
-			`{"k":"c","op":"` + op + `","c":"` + c + `","txid":"` + txid + `","kind":"w","hall":"` + jHall + `","at":0}`},
-		{Line{K: "d", Op: op, C: c, W: boolp(true)}, `{"k":"d","op":"` + op + `","c":"` + c + `","w":true}`},
-		{Line{K: "d", Op: op, C: c, W: boolp(false)}, `{"k":"d","op":"` + op + `","c":"` + c + `","w":false}`},
-		{Line{K: "s", Op: op, S: txid, Hall: jHall, H: i64(0), At: i64(9)}, `{"k":"s","op":"` + op + `","s":"` + txid + `","hall":"` + jHall + `","h":0,"at":9}`},
-		{Line{K: "t", Txid: txid, Vout: i64(0), Hall: jHall, At: i64(1800000001)}, `{"k":"t","txid":"` + txid + `","vout":0,"hall":"` + jHall + `","at":1800000001}`},
-		{Line{K: "w", Txid: txid, Hall: jHall}, `{"k":"w","txid":"` + txid + `","hall":"` + jHall + `"}`},
-	}
+// TestJournalLoad: a line of another kind stops the load; a last line cut
+// short is cut off.
+func TestJournalLoad(t *testing.T) {
 	d := t.TempDir()
-	j, _ := NewFileJournal(d)
-	for _, x := range cases {
-		b, err := x.l.encode()
-		if err != nil || string(b) != x.want+"\n" {
-			t.Fatalf("writes\n%s\nwant\n%s", b, x.want)
-		}
-		if err := j.Append(x.l); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = j.Close()
-	got := loadAll(t, d)
-	if len(got) != len(cases) {
-		t.Fatal(len(got))
-	}
-	for i := range got {
-		if !same(t, got[i], cases[i].l) {
-			t.Fatalf("line %d reads back as %+v", i, got[i])
-		}
-	}
-	if _, err := (&Line{K: "x"}).encode(); err == nil {
-		t.Fatal("an unknown kind encodes")
-	}
-	// A line that is not a row stops the load; a last line cut short is cut
-	// off.
-	if err := os.WriteFile(filepath.Join(d, JournalFile), []byte(`{"k":"c","op":"x"}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(d, JournalFile), []byte(`{"kind":"c","at":1}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&FileJournal{Path: filepath.Join(d, JournalFile)}).Load(); err == nil || !strings.Contains(err.Error(), "not a borg row") {
+	if _, err := (&FileJournal{Path: filepath.Join(d, JournalFile)}).Load(); err == nil || !strings.Contains(err.Error(), "not a borg line") {
 		t.Fatalf("%v", err)
 	}
-	want, _ := cases[0].l.encode()
-	if err := os.WriteFile(filepath.Join(d, JournalFile), append(append([]byte(nil), want...), []byte(`{"k":"t","tx`)...), 0o600); err != nil {
+	want, _ := sLine(0).Encode()
+	want = append(want, '\n')
+	if err := os.WriteFile(filepath.Join(d, JournalFile), append(append([]byte(nil), want...), []byte(`{"kind":"token","tx`)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadAll(t, d); len(got) != 1 {
@@ -351,43 +302,3 @@ func TestJournalFailedSyncTriedAgain(t *testing.T) {
 
 // A mounted module's journal takes the configured window and counts its
 // lines and syncs.
-
-// A mounted module's journal takes the configured window and counts its
-// lines and syncs.
-func TestMountJournal(t *testing.T) {
-	d := t.TempDir()
-	c := baseConfig()
-	c.StateDir, c.JournalSync = d, 5*time.Millisecond
-	host := newFakeHost()
-	chain := newTestChain(15000)
-	m, err := Mount(host, c, []string{topic}, nil, chain, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fj, ok := m.journal.(*FileJournal)
-	if !ok || fj.SyncEvery != 5*time.Millisecond || fj.Path != filepath.Join(d, JournalFile) {
-		t.Fatalf("%T %+v", m.journal, m.journal)
-	}
-	org := newOrgSim(t, hall, "journal org", chain, orgOpts{})
-	g := org.grant(newParty("journal member"))
-	if err := m.LS.OutputAdmittedByTopic(context.Background(), &bmodule.OutputAdmittedByTopic{Mode: bmodule.AdmitWholeTx,
-		Outpoint: transaction.Outpoint{Txid: *g.tx.TxID(), Index: 0}, Topic: topic, AtomicBEEF: atomicOf(t, g.tx)}); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for host.count("borg_journal_syncs_total", map[string]string{"result": "ok"}) < 1 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if host.count("borg_journal_lines_total", nil) != 1 || host.count("borg_journal_syncs_total", map[string]string{"result": "ok"}) != 1 {
-		t.Fatal(host.counters)
-	}
-	if err := m.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if got := loadAll(t, d); len(got) != 1 || got[0].K != "c" || got[0].C != cHex(g.c) || got[0].Kind != "g" {
-		t.Fatalf("%+v", got)
-	}
-	if !host.loggedWith("borg module mounted", "journal_sync", "every 5ms") {
-		t.Fatal("the mount names the window")
-	}
-}

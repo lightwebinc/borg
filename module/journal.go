@@ -3,154 +3,25 @@ package module
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/lightwebinc/borg/index"
 )
 
-// JournalFile is the journal's file name in the state directory: the
-// TypeScript module's, so one state directory reads under either.
-const JournalFile = "borg-rows.jsonl"
+// JournalFile is the journal's file in the state directory. Version 2
+// writes a file of its own: a version 1 journal is never read as one.
+const JournalFile = "borg-v2.jsonl"
 
-// Line is one journal line: what ls_borg keeps for the host's life beside
-// the engine's storage (spec sections 11.2 and 11.3), as an append-only
-// journal. The engine's storage holds the outputs a host still keeps; it
-// cannot hold what must outlive them: a dropped carrier, which carrier won
-// an outpoint, the sweeps that spent it, and when the host first saw each
-// token. One JSON object a line:
-//
-//	{"k":"c","op":"<txid>.<vout>","c":"<C>","txid":"<txid>","kind":"g","hall":"...","at":<s>}
-//	{"k":"d","op":"...","c":"<C>","w":true}
-//	{"k":"s","op":"...","s":"<sweep txid>","hall":"...","h":<height>,"at":<s>}
-//	{"k":"t","txid":"<txid>","vout":<n>,"hall":"...","at":<s>}
-//	{"k":"w","txid":"<sweep txid>","hall":"..."}
-//
-// c lines are every carrier any hall admitted that its row keeps (kind g a
-// grant, p a policy record, w a wrap) with the funding outpoint it spent;
-// d lines are drops, w when the dropped carrier was its outpoint's winner;
-// s lines are admitted sweeps' spends of outpoints a carrier spent (spends
-// of any other outpoint live only in the bounded table, never here); t
-// lines are chain tokens; a w line names a held sweep whose tombstone an
-// admitted transaction spent, which storage no longer hands a restore among
-// its unspent rows. Commitments are in hash byte order and txids in display
-// order, both lowercase hex; at is the host's time of first sight in Unix
-// seconds. The bytes are the TypeScript module's, key for key, so one
-// journal reads under either.
-type Line struct {
-	K    string `json:"k"`
-	Op   string `json:"op,omitempty"`
-	C    string `json:"c,omitempty"`
-	Txid string `json:"txid,omitempty"`
-	Kind string `json:"kind,omitempty"`
-	Hall string `json:"hall,omitempty"`
-	At   *int64 `json:"at,omitempty"`
-	W    *bool  `json:"w,omitempty"`
-	S    string `json:"s,omitempty"`
-	H    *int64 `json:"h,omitempty"`
-	Vout *int64 `json:"vout,omitempty"`
-}
+// Line is one journal line (index.Line): a token with its proof, a
+// carrier, or a carrier dropped.
+type Line = index.Line
 
-func i64(n int64) *int64 { return &n }
-func boolp(b bool) *bool { return &b }
-
-// at is a line's first sight, 0 when it has none.
-func (l *Line) at() int64 {
-	if l.At == nil {
-		return 0
-	}
-	return *l.At
-}
-
-// encode writes a line as JSON.stringify writes the TypeScript module's
-// object: the keys in the order the module sets them.
-func (l *Line) encode() ([]byte, error) {
-	var v any
-	switch l.K {
-	case "c":
-		v = struct {
-			K    string `json:"k"`
-			Op   string `json:"op"`
-			C    string `json:"c"`
-			Txid string `json:"txid"`
-			Kind string `json:"kind"`
-			Hall string `json:"hall"`
-			At   int64  `json:"at"`
-		}{"c", l.Op, l.C, l.Txid, l.Kind, l.Hall, l.at()}
-	case "d":
-		w := l.W != nil && *l.W
-		v = struct {
-			K  string `json:"k"`
-			Op string `json:"op"`
-			C  string `json:"c"`
-			W  bool   `json:"w"`
-		}{"d", l.Op, l.C, w}
-	case "s":
-		var h int64
-		if l.H != nil {
-			h = *l.H
-		}
-		v = struct {
-			K    string `json:"k"`
-			Op   string `json:"op"`
-			S    string `json:"s"`
-			Hall string `json:"hall"`
-			H    int64  `json:"h"`
-			At   int64  `json:"at"`
-		}{"s", l.Op, l.S, l.Hall, h, l.at()}
-	case "t":
-		var vout int64
-		if l.Vout != nil {
-			vout = *l.Vout
-		}
-		v = struct {
-			K    string `json:"k"`
-			Txid string `json:"txid"`
-			Vout int64  `json:"vout"`
-			Hall string `json:"hall"`
-			At   int64  `json:"at"`
-		}{"t", l.Txid, vout, l.Hall, l.at()}
-	case "w":
-		v = struct {
-			K    string `json:"k"`
-			Txid string `json:"txid"`
-			Hall string `json:"hall"`
-		}{"w", l.Txid, l.Hall}
-	default:
-		return nil, fmt.Errorf("journal: no line kind %q", l.K)
-	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
-}
-
-// valid is whether a decoded line has its kind's members, as the
-// TypeScript module's isLine reads one.
-func (l *Line) valid() bool {
-	nonneg := func(p *int64) bool { return p != nil && *p >= 0 }
-	switch l.K {
-	case "c":
-		return l.Op != "" && l.C != "" && l.Txid != "" && (l.Kind == "g" || l.Kind == "p" || l.Kind == "w") && l.Hall != "" && nonneg(l.At)
-	case "d":
-		return l.Op != "" && l.C != "" && l.W != nil
-	case "s":
-		return l.Op != "" && l.S != "" && l.Hall != "" && nonneg(l.H) && nonneg(l.At)
-	case "t":
-		return l.Txid != "" && nonneg(l.Vout) && l.Hall != "" && nonneg(l.At)
-	case "w":
-		return l.Txid != "" && l.Hall != ""
-	}
-	return false
-}
-
-// Journal is where the rows live. Append is durable when it returns or
+// Journal is where the lines live. Append is durable when it returns or
 // within the journal's sync window (FileJournal.SyncEvery).
 type Journal interface {
 	Load() ([]Line, error)
@@ -179,7 +50,7 @@ func (m *MemoryJournal) Append(l Line) error {
 	return nil
 }
 
-// FileJournal is the journal as a file, borg-rows.jsonl in a directory.
+// FileJournal is the journal as a file, borg-v2.jsonl in a directory.
 // Each line is written to the file before Append returns, so a process
 // that dies loses nothing (the line is in the page cache). When it reaches
 // the disk is SyncEvery: zero flushes each line before Append returns, as
@@ -188,8 +59,8 @@ func (m *MemoryJournal) Append(l Line) error {
 // power loss loses at most the window (the posture of the engine's store,
 // which syncs its write-ahead log on a timer). Close flushes. A last line
 // cut short by a crash is cut off on load; any other line that does not
-// parse stops the load, because a row silently skipped could let a swept
-// or superseded carrier be answered again.
+// parse stops the load, because a line silently skipped could let a dropped
+// carrier be answered again.
 type FileJournal struct {
 	Path string
 	// SyncEvery is the group commit window; zero syncs every line.
@@ -261,12 +132,12 @@ func (j *FileJournal) Load() ([]Line, error) {
 		if len(raw) == 0 {
 			continue
 		}
-		var l Line
-		if err := json.Unmarshal(raw, &l); err != nil {
+		l, err := index.DecodeLine(raw)
+		if err != nil {
 			return nil, fmt.Errorf("%s: line %d is not JSON", j.Path, n)
 		}
-		if !l.valid() {
-			return nil, fmt.Errorf("%s: line %d is not a borg row", j.Path, n)
+		if l.Kind != index.LineToken && l.Kind != index.LineCarrier && l.Kind != index.LineDrop {
+			return nil, fmt.Errorf("%s: line %d is not a borg line", j.Path, n)
 		}
 		out = append(out, l)
 	}
@@ -281,10 +152,11 @@ func (j *FileJournal) Load() ([]Line, error) {
 // there within SyncEvery. An error of an earlier timed fsync is returned
 // once, by the next Append, after its line is written.
 func (j *FileJournal) Append(l Line) error {
-	b, err := l.encode()
+	b, err := l.Encode()
 	if err != nil {
 		return err
 	}
+	b = append(b, '\n')
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.f == nil {
