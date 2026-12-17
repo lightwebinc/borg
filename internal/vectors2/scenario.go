@@ -423,6 +423,19 @@ func (g *gen) stepVectors() {
 	emit("remove-group-record-without-permission", "by a signer that holds none", swap(none, []borgrec.Entry{g0e}, []borgrec.Entry{g1e}), "authority")
 	emit("remove-group-record-without-a-higher-epoch", "a step that removes a group record and adds none: removing a rotation would make an earlier epoch and its receiving key current again", swap(all, []borgrec.Entry{g0e}, nil), "rotation")
 	emit("remove-group-record-adding-the-same-epoch", "", swap(all, []borgrec.Entry{g0e}, []borgrec.Entry{g1same}), "rotation")
+	g3e := entry(borgrec.SetGroups, "g3", borgrec.GroupQualifier(team, 3))
+	g2low := entry(borgrec.SetGroups, "g2", borgrec.GroupQualifier(team, 2))
+	emit("remove-group-record-adding-two-above", "removes epoch 1 and adds epoch 3: an added epoch is at most one above the highest removed", swap(all, []borgrec.Entry{g0e}, []borgrec.Entry{g3e}), "rotation")
+	emit("remove-two-records-adding-between", "removes epochs 1 and 3 and adds epoch 2: the added epoch is above the lowest removed and not the highest", swap(all, []borgrec.Entry{g0e, g3e}, []borgrec.Entry{g2low}), "rotation")
+	junk := entry(borgrec.SetGroups, "junk", borgrec.GroupQualifier(team, borgrec.MaxEpoch))
+	emit("junk-entry-at-the-highest-epoch", "a holder of the group's permission adds an entry at epoch 2^32 - 1 with no carrier behind it. It is admitted: an add is not held to the group's line. Readers then have no group (an entry without its record), and no step can remove the entry, since none can add an epoch above it. The group is dead until the root's token removes the entry (see junk-entry-removed-by-the-root)", swap(all, nil, []borgrec.Entry{junk}), "ok")
+	emit("junk-entry-removed-by-a-signer", "", swap(all, []borgrec.Entry{junk}, nil), "rotation")
+	mend := rootNext(parentTx, parent, parentTx, borgrec.ByRoot)
+	mend.Sets[borgrec.SetGroups].Remove = []borgrec.Entry{junk}
+	mendTx := g.reg(rootStep(Root, Root.Child(borgrec.KeyOrg), parentTx, parent, parentTx, mend))
+	_, _, err := borgrec.CheckRootTx(parentTx, parentTx, mendTx)
+	g.add("spine-v2", Case{Name: "junk-entry-removed-by-the-root", Note: "the root's token removes the junk group entry and adds nothing: rule 6 binds steps only, so retiring or mending a group is a root action",
+		Hex: map[string]string{"parent": TxHex(parentTx), "anchorTx": TxHex(parentTx), "tx": TxHex(mendTx)}, Expect: map[string]any{"verdict": g.want("root mends junk", err, "ok")}})
 	emit("remove-group-record-adding-another-group", "the higher epoch added is of another group", swap(all, []borgrec.Entry{g0e}, []borgrec.Entry{g1other}), "rotation")
 	mut := func(by Party, f func(o *borgrec.Org)) *transaction.Transaction {
 		o := next(parentTx, parent, by)

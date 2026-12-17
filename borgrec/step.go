@@ -173,9 +173,11 @@ func CheckStep(parent *Org, parentTxid [32]byte, step *Org) error {
 
 // checkEpochsRise is the rule that epochs only move forward: a step that
 // removes an entry of a group adds one of the same group whose epoch is
-// above every epoch it removes of that group. So removing a rotation never
-// makes an earlier epoch, and its receiving key, current again: it starts
-// a new epoch. Only the root's token is free of it.
+// above every epoch it removes of that group, and no added entry of that
+// group is more than one above the highest it removes. So removing a
+// rotation never makes an earlier epoch, and its receiving key, current
+// again, and a removal cannot jump an epoch. Only the root's token is free
+// of it.
 func checkEpochsRise(s *SetField) error {
 	removed, added := map[[GroupIDLen]byte]uint32{}, map[[GroupIDLen]byte]uint32{}
 	for _, e := range s.Remove {
@@ -191,8 +193,8 @@ func checkEpochsRise(s *SetField) error {
 		}
 	}
 	for g, r := range removed {
-		if a, ok := added[g]; !ok || a <= r {
-			return fmt.Errorf("%w: a step that removes a group record adds one of a higher epoch", ErrRotation)
+		if a, ok := added[g]; !ok || a <= r || uint64(a) > uint64(r)+1 {
+			return fmt.Errorf("%w: a step that removes a group record adds one of the next epoch above the highest it removes", ErrRotation)
 		}
 	}
 	return nil

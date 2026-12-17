@@ -285,17 +285,15 @@ func CheckGroupTransition(prev *Group, prevCommitment [32]byte, next *Group) err
 		return fmt.Errorf("%w: not the successor of the record given", ErrStep)
 	}
 	mustRotate := len(next.Remove) > 0 || (prev.RotateOnJoin && len(next.Add) > 0)
-	switch {
-	case next.Epoch == prev.Epoch:
+	switch next.Epoch {
+	case prev.Epoch:
 		if mustRotate {
 			return ErrRotation
 		}
 		if next.Commitment != prev.Commitment || next.EpochSeq != prev.EpochSeq || !bytes.Equal(next.Receive, prev.Receive) {
 			return fmt.Errorf("%w: the epoch's key changed without a new epoch", ErrRotation)
 		}
-	case next.Epoch > prev.Epoch:
-		// An epoch may rise by more than one: a step that removes a
-		// rotation adds a record above every epoch it removes.
+	case prev.Epoch + 1:
 		if next.Commitment == prev.Commitment || bytes.Equal(next.Receive, prev.Receive) {
 			return fmt.Errorf("%w: a new epoch reuses the key", ErrRotation)
 		}
@@ -303,7 +301,7 @@ func CheckGroupTransition(prev *Group, prevCommitment [32]byte, next *Group) err
 			return fmt.Errorf("%w: a new epoch begins at this gseq", ErrRotation)
 		}
 	default:
-		return fmt.Errorf("%w: epoch falls", ErrStep)
+		return fmt.Errorf("%w: epoch falls or skips", ErrStep)
 	}
 	if prev.Count+uint64(len(next.Add)) < uint64(len(next.Remove)) ||
 		prev.Count+uint64(len(next.Add))-uint64(len(next.Remove)) != next.Count {
