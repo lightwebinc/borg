@@ -47,8 +47,8 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
   `true` and `null`; tags, floats, indefinite lengths and nesting deeper than
   16 are refused. One value has exactly one encoding a reader accepts.
 - **Record keys.** A record's top-level keys are unsigned integers, at most
-  64 of them. A key this version defines is always present and is checked as
-  its table says. A key above the last defined one is unknown: a reader MUST
+  64 of them. A key this version defines is checked as its table says, and
+  is always present unless its row says optional. A key above the last defined one is unknown: a reader MUST
   preserve it verbatim when it re-encodes and MUST otherwise ignore it.
 - **Hashes.** SHA-256 unless stated. A txid or commitment inside a record is
   in hash byte order (the order SHA-256d produces).
@@ -114,7 +114,8 @@ Across fields, in this order:
    custody key (section 11.5);
 4. `chain`: `prev` is zero exactly at `seq` 0, and so is `base`;
 5. at `seq` 0: `signers` unless `by` is `[0]`; `count` unless every set's
-   `remove` is empty and its `count` is the length of its `add`;
+   `remove` is empty and its `count` is the length of its `add`; `set`
+   unless every set's `root` is the root of its `add` list;
 6. `chain`: a token whose `by` is neither `[0]` nor `[255]` has `base` equal
    to `prev`.
 
@@ -164,10 +165,17 @@ each entry of `add`. The fold **holds** when every removed entry was present
 with the same qualifier, no added commitment was present, and the result has
 exactly the field's `count` and `root`.
 
-- At `seq` 0 each set is its `add` list.
+- At `seq` 0 each set is its `add` list, and a first token whose `count`
+  or `root` says otherwise is refused (section 3).
 - **A step's lists must reproduce its root.** For each set, the state after
   a step is the fold onto the state after its parent when the fold holds.
   Otherwise the step changes nothing in that set. Each set is judged alone.
+  A step whose `count` or `root` is not what its lists produce is still a
+  well-formed step, with empty lists as much as with wrong ones: it is
+  mined, it is the tip, and it changes nothing in that set. An index MUST
+  mark such a token **inconsistent**, per set, wherever it lists the token,
+  so that a figure nobody can reach from the entries is never shown as the
+  set's.
 - **A root token's sets are what it says.** The state of a set after a root
   token is the entries that hash to the root and count it declares. The
   lists are how a host comes to hold those entries: the fold onto the state
@@ -177,6 +185,12 @@ exactly the field's `count` and `root`.
 - An unresolved set stays unresolved through steps. It is mended by a later
   root token whose `base` names a token after which the set is resolved and
   whose fold holds.
+- `base` names a token of this chain that the host admitted: one with the
+  same `hall` and `origin`, on the path or voided. A `base` that is not
+  such a token gives no state to fold onto: every set is unresolved after
+  that token, and after every token that folds from it, until a root token
+  names a `base` that is. A host never folds onto a transaction it has not
+  admitted as a token of the chain.
 
 A reader starts from the latest root token, takes the entries of the sets it
 needs from a host, checks that they hash to that token's roots and counts,
@@ -245,14 +259,24 @@ Tooling unlocks a token output with `<signature> OP_1` for the root (or
 for signers, signatures in the order of `by`.
 
 **A token's unlocking script is not held to one form.** A token is judged
-by its outputs, its record, and the fact that the input carries a valid
-signature of exactly the keys `by` names: the pushes of the unlocking script
-that parse as a signature are as many as those keys, each has sighash byte
-`0x41`, and each key has one (`unlock`). Any other sighash byte would not
-sign the outputs. A copy of a token mined with its unlock encoded another
-way has the same outputs and record and is the same transition under
-another txid; a successor built on the first txid is rebuilt. So re-encoding
-an unlock can neither halt a chain nor burn an anchor.
+by its outputs, its record, and one fact about the input: for each key `by`
+names, the unlocking script holds a push that is a signature of this spend
+under that key with sighash byte `0x41` (`unlock`). Any other sighash byte
+would not sign the outputs. **Every other push is ignored**, whatever it
+holds: a second copy of a signature, bytes shaped like a signature, a
+signature with another sighash byte, anything. The lock does not read such
+a push, the network mines the spend with it, and so it cannot make the
+spend any less the spend of the keys that signed. A rule that counted the
+pushes would let anyone who relays a token add one and turn a mined, valid
+step into a halt, or a root token into a burned anchor.
+
+A copy of a token mined with its unlock encoded another way, or with pushes
+added, has the same outputs and record and is the same transition under
+another txid; a successor built on the first txid is rebuilt. So changing
+an unlock can neither halt a chain nor burn an anchor. The script still
+decides which keys can spend: with quorum 1 the lock accepts any one
+signer, and the token is a step only when the signature is of the signer
+`by` names.
 
 ### 5.3 Token transactions
 
@@ -348,10 +372,17 @@ The spine is the chain of root tokens, linked by anchor spends.
   anchor it spends: the token keeps `hall` and `origin`, takes the parent's
   `seq` plus 1 and names the parent as `prev`; the anchor's transaction is a
   root token of the same hall and `origin` whose `org` is the parent's `org`,
-  at a `seq` no higher than the parent's (`step`); the anchor input, and the
-  token-output input in a root step, are signed by the parent's root key.
+  at a `seq` no higher than the parent's (`step`); a resume spends the
+  anchor of its parent itself, so the anchor's transaction is the parent's
+  (`step`); the anchor input, and the token-output input in a root step,
+  are signed by the parent's root key.
 - Whether that anchor is the chain's current one is a reader and index
   rule: a root token that spends any other anchor is not on the spine.
+- A root step is on the spine only when its parent follows the latest root
+  token through well-formed steps. One whose parent does not (a root step
+  on a token that is not a well-formed step) spends the anchor and is not
+  a token of the chain: the chain is halted at its tip with the anchor
+  spent, and it continues by a recovery token.
 
 ### 7.2 Root step, resume and handover
 
@@ -395,6 +426,14 @@ A reader needs a spend source that answers an outpoint with the mined
 transaction that spent it, or positively with "unspent", for the latest
 anchor, the tip's token output and the recovery anchors section 8 names. It
 judges the spending transaction itself. Only a mined spend counts.
+
+**A spend the reader cannot judge is no answer.** When the source says an
+anchor, a recovery anchor or the tip's token output is spent and the reader
+does not have the spending transaction, or does not have every transaction
+from a root token's parent back to the latest root token, the reader is
+unverified. It never reads "spent by something I cannot see" as "not moved":
+a host that withholds a resume, a handover or a recovery token would
+otherwise hold a reader on a tip the root has left.
 
 **Fresh.** "Unspent" is an answer as of a block. The reader accepts it only
 when that block is on its own header chain and at most **3 blocks** behind
@@ -470,7 +509,7 @@ transaction that is never mined.
 - one output of the same value: `<derive(issuer, "carrier")> OP_CHECKSIG
   <record> <signature> OP_2DROP`, the field signature a strict signature
   over SHA-256 of the record;
-- `nLockTime` at least 4102444800 and an input sequence below
+- `nLockTime` exactly 4102444800 and an input sequence below
   `0xffffffff`, so it is never mined.
 
 A carrier's **commitment** is its txid in hash byte order.
@@ -663,7 +702,11 @@ when it admits the carrier.
 ### 11.3 The line
 
 A group's records are the current entries of `groups` with its identifier.
-They must form exactly one line from `gseq` 0 by `prev`, each a transition
+A reader takes those entries from the chain's state, checked against the
+set's root and count, and needs the record of every one of them: with one
+record missing it has no group (`group-line`), since the missing record may
+be the latest rotation or removal. A record no current entry names is not
+part of the group. The records must form exactly one line from `gseq` 0 by `prev`, each a transition
 from the one before, and each record's member list must fold to its `count`
 and `members`. If they do not (two records at one `gseq`, a gap, a record
 whose `prev` is not the record before it, a record of another group or
@@ -937,13 +980,13 @@ conforming implementation reaches from them.
 | File | Pins |
 | --- | --- |
 | `org-v2.json` | the record and the locks for 0, 1 and 8 signers, quorum 1 and 2; near misses: 9 signers, unsorted keys, quorum 0 with signers, quorum on the no-signer form; the tagged scripts and the custody key |
-| `step-v2.json` | each row of the permission table admitted and refused; drops; changes only the root makes; a wrong `origin`; a sighash byte other than `0x41`; a re-encoded unlock; quorum 2 |
+| `step-v2.json` | each row of the permission table admitted and refused; drops; changes only the root makes; a wrong `origin`, `hall` or `opaque`; a sighash byte other than `0x41`; a re-encoded unlock; unlocks with pushes added; an input signed by a signer `by` does not name; a `by` position with no signer; quorum 2 |
 | `fold-v2.json` | a step that folds, one that does not, sets judged alone; a resolved and an unresolved root token and its mending; `base` on a voided token |
-| `spine-v2.json` | a root step, a resume, a halt and the resume past it, a handover, an anchor of another chain |
-| `recovery-v2.json` | the choice at 1,007, 1,008 and 1,009 blocks, under a one-block reorganization, a token that plainly loses, recovering to self with the dead key's losing token, descent for a reader on a voided root token |
-| `origin-v2.json` | two chains under one key; a step across them; an `origin` that is not the first input |
+| `spine-v2.json` | a root step, a resume, a halt and the resume past it, a handover; each clause of the root token rules refused from bytes; a spender or a parent the view lacks; a root step on a token that is not a well-formed step |
+| `recovery-v2.json` | each clause of the recovery token rules refused from bytes; a recovery token the view lacks; the choice at 1,007, 1,008 and 1,009 blocks, under a one-block reorganization, a token that plainly loses, recovering to self with the dead key's losing token, descent for a reader on a voided root token |
+| `origin-v2.json` | two chains under one key; a step across them; an `origin` that is not the first input; the chain funding script |
 | `grant-v2.json` | grants by the root and by a signer, an opaque grant, and each refusal |
 | `policy-v2.json` | each kind, each refusal, and effective permissions: kind 2, eight and nine kind 2 entries for one role, a role with a missing definition |
-| `group-v2.json` | the line, a fork, a gap, a removed rotation, wraps named and not named, the transitions, the epoch id |
+| `group-v2.json` | the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, the transitions, the epoch id |
 | `page-v2.json` | the sealing key, sealed pages, the packing, plaintexts a reader refuses |
 | `qualifier-v2.json` | a carrier against the entry that would commit it |

@@ -42,22 +42,22 @@ is seen. The registry rows belong in bcommon's registry
 | --- | --- | --- | --- |
 | Organization record | keys 0 to 17, their types, bounds and refusal order; the rules across fields | 3 | `org-v2` |
 | Set field | `[count, root, add, remove]`; the entry `[commitment, qualifier]`; the four qualifiers; the leaf datum `commitment \|\| qualifier`; the empty root | 4.1 | `fold-v2`, `qualifier-v2` |
-| State after a token | the fold; a step's lists reproduce its root, each set alone; a root token's sets are what it says; unresolved and its mending | 4.2 | `fold-v2` |
+| State after a token | the fold; a first token's roots are those of its add lists; a step's lists reproduce its root, each set alone, and an index marks one that does not as inconsistent; a root token's sets are what it says; unresolved and its mending | 4.2 | `fold-v2`, `org-v2` |
 | Locks | the two token forms, the anchor and the recovery anchor, byte for byte; signer keys in the record's order; output positions 0, 1, 2 | 5.1 | `org-v2` |
 | Funding scripts | carrier funding under `carrier`, chain funding under `chain` | 5.1 | `org-v2` |
 | Field signature | over SHA-256 of the tag and the record, by the first key `by` names | 5.1 | `spine-v2`, `recovery-v2` |
-| Token unlock | not held to one form; exactly the signatures of the keys `by` names, each with sighash byte `0x41` | 5.2 | `step-v2` |
+| Token unlock | not held to one form; one signature with sighash byte `0x41` under each key `by` names; every other push ignored | 5.2 | `step-v2`, `spine-v2` |
 | Input positions | per kind of token | 5.3 | `spine-v2` |
 | Step rules and the `borg/` permission table | the five rules; the seven rows | 6 | `step-v2` |
-| Spine, root step, resume, handover | the anchor check from bytes | 7.1, 7.2 | `spine-v2` |
-| Canonical tip, statuses, descent | live, halted, unverified | 7.3 | `spine-v2`, `recovery-v2` |
+| Spine, root step, resume, handover | the anchor check from bytes; a resume spends its parent's anchor | 7.1, 7.2 | `spine-v2` |
+| Canonical tip, statuses, descent | live, halted, unverified; a spend the reader cannot judge is unverified | 7.3 | `spine-v2`, `recovery-v2` |
 | Recovery | the token, the choice rule and its 1,008 blocks | 8 | `recovery-v2` |
 | Spend answers | at most 3 blocks behind the reader's header tip; 6 confirmations for a recovery token that wins or loses within 6 blocks of the boundary | 7.3, 8 | `recovery-v2` |
-| Carrier | the head (keys 0 to 3), the shape, the lock, the one form of its unlock, the eight admission rules in order | 9 | `grant-v2` |
+| Carrier | the head (keys 0 to 3), the shape, the lock time exactly 4102444800, the lock, the one form of its unlock, the eight admission rules in order | 9 | `grant-v2` |
 | What makes a carrier count | current by the tip's sets; no spend revokes | 9.3 | `qualifier-v2` |
 | Retention floors | 31 days after a carrier stops being current; 24 hours for one never committed; 8 uncommitted per funding outpoint | 9.3 | |
 | Grant | keys 4 to 10; the type string; the two fields; the content rules | 10 | `grant-v2` |
-| Group record | keys 4 to 18; the transitions; the line; the members root | 11 | `group-v2` |
+| Group record | keys 4 to 18; the transitions; the line, read from the set's entries with every record held; the members root | 11 | `group-v2` |
 | Epoch id | `SHA-256(hall \|\| origin \|\| group \|\| epoch \|\| commitment)` | 11.4 | `group-v2` |
 | Custody key | `derive(org, "custody")` | 11.5 | `org-v2` |
 | Epoch key, wrap, wrap record | BRC-369's sampling, symmetric key and commitment; the 182-byte wrap; keys 4 to 7; when a wrap is current | 12 | `group-v2` |
