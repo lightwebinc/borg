@@ -1064,7 +1064,7 @@ host.
 
 ## 17. Vectors
 
-`GOWORK=off go run ./cmd/vectors` writes the files; with `-check` it
+`GOWORK=off go run ./cmd/vectors` writes the files (`authz-v2.json` from `internal/authzvectors`, the rest from `internal/vectors2`); with `-check` it
 compares them byte for byte. Every case carries the bytes and what a
 conforming implementation reaches from them.
 
@@ -1081,3 +1081,4 @@ conforming implementation reaches from them.
 | `group-v2.json` | the receiving key and its refusals, an epoch that rises by two and one that falls, the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, the transitions, the epoch id |
 | `page-v2.json` | the sealing key, sealed pages, the packing, plaintexts a reader refuses |
 | `qualifier-v2.json` | a carrier against the entry that would commit it |
+| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question: bindings to a key, to a group and to another organization's group, a missing definition, an expired and an opaque grant, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |

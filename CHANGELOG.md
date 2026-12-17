@@ -17,9 +17,16 @@ until 1.0, a minor release may change the configuration.
   can seal to a group by `[hall, origin]` and its identifier. Epochs rise
   one at a time: a step that removes a group record adds one of the next
   epoch, so removing a rotation never makes an older receiving key current.
-- The version 1 contract moved to `internal/borgrec1`. The host module, the
-  reader, enforcement and the `borg` command still build on it until each
-  is replaced.
+- `reader` and `enforce` read version 2 ([docs/packages.md](docs/packages.md)).
+  A read walks the spine and the steps by spends its spend source answers,
+  holds every transaction to the caller's headers, refuses an answer that
+  does not descend from the one it held, and keeps the highest gseq and
+  epoch it has seen per group. A verdict's receipt names the latest root
+  token and its height. Verdicts are pinned in `authz-v2.json`.
+- The version 1 contract moved to `internal/borgrec1`, and its reader and
+  enforcement to `internal/reader1` and `internal/enforce1`. The host
+  module and the `borg` command still build on them until each is
+  replaced.
 
 ### Fixed
 

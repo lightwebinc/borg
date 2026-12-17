@@ -34,8 +34,8 @@ import (
 	"github.com/lightwebinc/borg/internal/config"
 	"github.com/lightwebinc/borg/internal/engine"
 	"github.com/lightwebinc/borg/internal/limits"
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 // httpClient is the client for everything but submissions, which

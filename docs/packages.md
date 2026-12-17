@@ -12,8 +12,8 @@ as `borg`. Everything else stays under
 | Package | What it is |
 | --- | --- |
 | `github.com/lightwebinc/borg/borgrec` | The byte-level contract, version 2 ([spec.md](spec.md)): records, scripts, the step rules, the fold, the walk, the registry values and the bounds. No network. |
-| `github.com/lightwebinc/borg/reader` | A client that asks overlay hosts the `ls_borg` questions and verifies every answer against the caller's own headers. |
-| `github.com/lightwebinc/borg/enforce` | The decision procedure of [spec.md](spec.md) section 13 behind one call: `Enforcer` for a service deciding on a requester's behalf, fail-closed, with the signed receipt returned; `Decider` for a service that decides for itself, with no wallet and no receipt, for any organization. |
+| `github.com/lightwebinc/borg/reader` | Reads an organization of version 2 to its canonical tip ([spec.md](spec.md) sections 7 and 8) and its state, trusting no host: every transaction is held to the caller's headers, every move of the walk is a spend the caller's spend source answers. |
+| `github.com/lightwebinc/borg/enforce` | Effective permissions ([spec.md](spec.md) section 13.4) behind one call: `Enforcer` for one organization, with a receipt naming the root token the verdict rested on; `Decider` for any organization, with no receipt. Both fail closed. |
 | `github.com/lightwebinc/borg/module` | The host module in Go, on bcommon's engine-neutral module contract: `tm_borg_` managers, `ls_borg` (also an ordered replayer), the terms route. A host calls `New` with its environment and runs `Mounted.Start`. |
 
 ## Supported surface
@@ -24,9 +24,10 @@ any tag.
 
 **`borgrec`**
 
-`borgrec` is version 2 of the contract. The other packages in this table
-still build on version 1 (`internal/borgrec1`) until each is replaced, so
-today nothing in `reader`, `enforce` or `module` takes a `borgrec` value.
+`borgrec` is version 2 of the contract, and `reader` and `enforce` build on
+it. `module` and the `borg` command still build on version 1
+(`internal/borgrec1`, with its reader and enforcement in
+`internal/reader1` and `internal/enforce1`) until each is replaced.
 
 - The organization record: `Org`, `Signer`, `DecodeOrg`, `Org.Encode`,
   `Org.IsRoot`, `Org.IsRecovery`.
@@ -64,139 +65,88 @@ today nothing in `reader`, `enforce` or `module` takes a `borgrec` value.
 
 **`reader`**
 
-- `Client`, with `Client.Chain`, `Client.Group`, `Client.Open`,
-  `Client.Wraps`, `Client.Recipients`, `Client.GroupsAll` and `Client.Ask`
-  (one question to one host, the answer bounded by `Client.MaxAnswer`).
-- `Client.Token`, `Client.Carrier` and `Client.Sweep`: the three checks
-  below against the client's headers, with a proof a host stored that no
-  longer verifies replaced by the transaction's current proof from
-  `Client.Source` (a `ChainSource`; bcommon's `nodeapi.Asset` is one).
-- `ChainView` (with `Beyond`: the verified tokens above the chain read),
-  `GroupView`, `NewGroupView`.
-- `MemFloor`: a `Floor` kept in memory for as long as the process runs.
-- `QuietSpends`: a node's or an index's spend answer as a `Spends`, its
-  errors through `QuietSpend` and the spender in lower case.
-  `ProofFunc`: a function answering a mined transaction's proof as a
-  `ChainSource`.
-- The policy set: `Client.PolicySet` (every host, all pages, each answer
-  held to the root the latest token commits to), `Client.RoleOf`,
-  `Client.BoundTo`, `OrgView.PolicyPathHolds`.
-- The decision a service makes: `Client.Effective` and `Client.Allows`, the
-  procedure of spec section 13 for one subject, and `Decision`, which
-  carries the verdict, the permissions held, and the token, grants, policy
-  records and groups it rested on. Both fail closed: a read that could not
-  be completed is `incomplete` and denies, and a group a host names counts
-  only where that group's own chain, folded here from verified tokens,
-  holds the subject. `Decision.Faults` are the refusals that are a host's
-  fault (a grant or a policy record that does not verify, an answer cut
-  short), each naming its host: the decision rests on what verified, and
-  a caller names each host and treats the read as incomplete. A record
-  left out by rule (retracted) is in `Decision.Refused` only.
-- `Latest`, `Fresh`, `Spends`. `Latest` takes unspent only on a spend
-  source's `""` with a nil error; with bcommon's `nodeapi.Asset` that is
-  the node's status `OK`, and every other answer is an error wrapping
-  `nodeapi.ErrSpendUnknown`, which is no evidence.
-- `QuietSpend`: a spend source's error with the names the node chose left
-  out of its text (a short status word kept), for printing; `errors.Is`
-  still holds.
-- `VerifyToken`, `VerifyCarrier`, `VerifySweep`.
-- `Floor` and `RollbackError`: see below.
-- `NoChainError`: a chain whose answered tokens none verified, with each
-  refusal naming its host. `errors.Is(err, ErrNoChain)` holds for it, and
-  a caller tells it apart from an empty answer with `errors.As`.
-- `SubjectID`, `ParseGroup`, `GroupHex`.
-- What those return: `Tok`, `Car`, `Opened`, `Refusal`.
+- `Reader`: `Hosts`, `Spends`, `Headers`, `Memory` and `Now`. Make one and
+  keep it: its memory is what lets it refuse an older answer.
+- What it asks of the outside, as interfaces the caller fills:
+  - `Host`: `Transactions` (mined transactions by txid, each with its
+    Merkle path), `Chain` (the transactions a host holds of an
+    organization, a hint) and `Carrier` (a carrier by commitment, with its
+    funding tree). An `ls_borg` client fills it; a host is trusted for
+    nothing.
+  - `Spends`: an outpoint's `Spend`: spent by a mined transaction (its
+    txid, and its bytes when the source has them), or unspent as of a named
+    block, with `Pending` when the source has seen an unmined spend.
+  - `Headers`: the caller's own chain (`chaintracker.ChainTracker` and
+    `HashAt`).
+  - `Memory`: the walk last accepted per organization and the highest
+    gseq and epoch seen per group. `MemMemory` keeps them for the life of
+    the process; an implementation that persists stores what it is handed
+    before it returns.
+- `Reader.Read(ctx, hall, origin)`: the `Org`. Its `Walk`
+  (`borgrec.Walked`), `Status` (live or halted; a nil error is never
+  anything else), `Pending`, `Sets` (the state after the tip),
+  `TipHeight`, `Root()` (the latest root token and its height) and
+  `Faults` (answers that did not verify, each naming what it was).
+- On an `Org`: `Member`, `Policy`, `GroupIDs`, `Group`, `GroupsOf`,
+  `Effective`, `Carrier`.
+- Errors: `ErrNoOrg` (the origin is unspent), `ErrUnverified`,
+  `ErrRollback`, `ErrUnresolved`, `ErrBehind`, `ErrNoReader`.
 
-`Client.Open` asks every host for the member's wrap and checks every wrap
-each answers, after one has opened the key. A wrap a host answered that
-does not verify, or that is not of the epoch asked, is in
-`Opened.Refused`, naming the host, whether or not the key opened; a host
-that could not be asked is in `Opened.HostErr`. A caller names each and
-treats the read as incomplete. When the key did not open, `Opened.Label`
-says why, as before: `entry` (no wrap to this key that verifies) and
-`token` (only wraps of another epoch) are absences when the caller's key
-was a member of the epoch by the group's chain (`GroupView.EpochsOf`).
+What a read does, and what it refuses:
 
-An answer to one unpaged question that holds more outputs than a page
-(128), or more than 16 tokens to one seq, is a host fault: only the bound
-is read, and a `Refusal` names the host (`ErrOverfull`), in
-`Opened.Refused`, the refusals of `GrantsOf` and `ChainView.Refused`. A
-paged walk cut at the reader's bound is a `Refusal` of `Wraps` and an
-error of `GroupsOf` and `GroupsAll` (`ErrTruncated`). The same BEEF bytes
-answered again in one call are not verified again.
-
-
-### What `reader` does not do
-
-`reader` keeps no state between calls: it reads no file, and remembers
-nothing it verified. Every token it returns is verified against the
-caller's headers and linked from seq 0, so what it returns is a true
-chain; it may not be the whole chain. Hosts that all withhold the latest
-tokens answer an older state, every token of which verifies.
-
-- `ChainView.Beyond` reports verified tokens the hosts answered above the
-  end of the chain read. That catches a token withheld in the middle. It
-  does not catch hosts that withhold everything from some seq on.
-- Only the caller's own memory catches that. A caller that has somewhere
-  to keep it sets `Client.Floor`: `Chain` then asks it for the seq and
-  txid of the latest token the caller verified of the chain, refuses with
-  a `*RollbackError` a chain that ends below that seq, sets
-  `ChainView.Replaced` when the token at that seq is another one (a
-  reorganization, or a fork: the caller decides), and hands it the latest
-  token read. The implementation must persist what it is handed before the
-  caller acts on the chain, and must not lower a seq on its own.
-- A caller with no `Floor` has no rollback memory for a group's chain. It
-  should name more than one host, treat `Beyond` as incomplete, and where
-  it keys new content on the chain's latest token, hold that token to a
-  spend source first (`Latest`).
-
-`Chain` walks seq by seq and stops at the first seq nothing links to, so
-its work is bounded by the chain and by `Client.MaxPages`, never by a seq
-a host names. An answer is at most `Client.MaxAnswer` bytes (16 MiB by
-default), and at most 16 tokens are taken from one answer to a seq.
+- The seq 0 token is whatever the spend source says spends the origin;
+  `borgrec.Walk` then follows the spine and the steps, each move a spend
+  the source answers and a transaction judged here. A spender the source
+  names and no host answers is no answer: unverified, never the older
+  state.
+- "Unspent" counts only as of a block on the caller's chain at most 3
+  blocks behind its tip. Only a mined spend moves anything; an unmined
+  spend of the tip's token output is `Org.Pending`.
+- A recovery anchor's answer is kept once it is final: unspent as of a
+  block 1,008 above its root token's successor, or spent. Every other
+  answer is asked again.
+- Descent: a walk that does not descend from the one held is
+  `ErrRollback`, and under the same latest root token so is one that ends
+  before the held tip. The reader keeps what it held.
+- A carrier counts only when it verifies from its bytes and its own fields
+  give the entry that commits it; a host that answers another carrier is
+  passed over, and the next asked. A carrier no host answers only narrows:
+  a role whose definition is missing carries nothing, a binding missing
+  gives nothing, a group missing a record fails closed.
+- A member's grant is in the roll after the tip, grants `member`, and has
+  not expired (300 seconds of skew); an opaque grant is current until it
+  leaves the roll.
+- A group read below the highest gseq or epoch the reader has seen of it
+  is `ErrBehind` and keys nothing.
+- Kind 2: `Effective` reads the other organization for membership (and the
+  group named) only; its own bindings give nothing.
 
 **`enforce`**
 
-- `Enforcer`, made once per organization a service answers for, with a
-  `reader.Client` (its `Headers` are the service's own), a `reader.Spends`,
-  the service's `wallet.Interface` and originator, the hall and the
-  organization key, and a `Freshness` (zero is `DefaultFreshness`).
-- `Enforcer.Allow(ctx, subject, permission)`: the whole of section 13 for
-  one subject and one permission asked in full (a wildcard is refused), and
-  a `Verdict` with the `reader.Decision` and the signed receipt
-  (bcommon `authz.Signed`), which a checker verifies alone under the
-  service's identity key. A read that cannot be completed is a deny with a
-  reason; the error says why. Without a spend source nothing is current and
-  every call denies.
-- An allow is reused for the same subject and permission at the same seq
-  within `Freshness`; a deny never is. `Enforcer.Forget` drops every reused
-  allow and reads the organization afresh. The organization's view is read
-  again once it is older than `Freshness`, so the seq a receipt names is at
-  most that stale, which is the staleness the service states.
-- The cache holds at most `MaxCached` allows and is cleared past that.
+- `Enforcer`: `Reader`, `Hall`, `Origin` (the governor), `Strict`, `Now`.
+  `Enforcer.Allow(ctx, subject, permission)` is a `Verdict` (`Allow`,
+  `Reason`, `Receipt`) and, when a read could not be completed, the error;
+  the verdict is then a deny.
+- `Receipt`: the organization, subject and permission, the verdict and
+  reason, the chain's status, the latest root token and its height (the
+  verdict is as final as that token is old), the tip, the caller's header
+  height, and the time. Its encoding is not fixed yet: keep the fields.
+- `Decider`: `Reader`, `Strict`, `AllowFor`, `DenyFor`, `Now`.
+  `Decider.Allows(ctx, hall, origin, subject, permission)` for any
+  organization. An allow is reused for `AllowFor` (zero is
+  `DefaultAllowFor`), a deny for `DenyFor` (zero is `DefaultDenyFor`); a
+  verdict reached on an error is never reused. `Forget` drops them; past
+  `MaxCached` the cache is cleared.
+- Reasons: `allowed`, `not-held`, `ask` (a wildcard or a malformed
+  permission), `no-org`, `unverified`, `rollback`, `unresolved` (the
+  policy set), `halted` and `pending` (strict only), `no-reader`.
+- Strict denies while the chain is halted, and while the spend source
+  shows an unmined spend of the tip's token output: for a service that
+  moves value or releases a key. Without it a halted chain is read as its
+  state after the tip.
 
-- `Decider`, made once and kept, for a service that decides for itself
-  and keeps no receipt (a DNS renderer admitting writers by a permission,
-  say): a `reader.Client` (give it a `Floor`), a `reader.Spends`, and
-  `AllowFor`, `DenyFor`, `StaleFor`. `Decider.Allows(ctx, hall, org,
-  subject, permission)` answers for any organization named.
-- An allow is reused for `AllowFor` (zero is `DefaultFreshness`) and a deny
-  for `DenyFor` (zero is `DefaultDenyFor`, held to `AllowFor`), each only
-  at the seq it was read at. The organization's latest token is read again
-  at `AllowFor`, and at `DenyFor` while the subject asked about is denied,
-  so a subject just granted waits `DenyFor` once the hosts hold the token.
-- It fails closed. A read it cannot complete is an error and a deny. A
-  failed read of an organization is reused for `DenyFor`, unless the
-  caller's own context ended it. A policy set that cannot be read whole
-  (`reader.Decision.Reason` `incomplete`) is a failed read, not a deny, and
-  so is a subject's grants answered by no host. An allow read before a
-  failure stands for `StaleFor` from that read, only while no later token
-  of the organization is verified, and is answered true with an error that
-  wraps `ErrStale`; zero keeps none. A view never goes back to an earlier
-  seq. A
-  grant the spend source cannot show unspent is not current: a deny at
-  once, as for a revoked one.
-- `Decider.Forget` drops everything reused.
+`testdata/vectors/authz-v2.json` carries whole chains and the verdicts on
+them, for an implementation in another language.
 
 A service keeps an interface of its own in front of `Enforcer` or
 `Decider`, so that this package, and with it borg, is a dependency of one

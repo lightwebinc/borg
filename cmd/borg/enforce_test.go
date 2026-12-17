@@ -11,9 +11,9 @@ import (
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/nodeapi"
 
-	"github.com/lightwebinc/borg/enforce"
+	"github.com/lightwebinc/borg/internal/enforce1"
 	"github.com/lightwebinc/borg/internal/engine"
-	"github.com/lightwebinc/borg/reader"
+	"github.com/lightwebinc/borg/internal/reader1"
 )
 
 // enforcer is what a service holds: a reader over the lab's two hosts with

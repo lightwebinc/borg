@@ -32,8 +32,8 @@ import (
 	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 	"github.com/lightwebinc/borg/internal/engine"
 	"github.com/lightwebinc/borg/internal/limits"
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 // target is what a reading command reads: a hall, an organization, and the

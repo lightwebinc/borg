@@ -1,0 +1,194 @@
+package reader
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/transaction"
+
+	"github.com/lightwebinc/borg/borgrec"
+)
+
+type mined struct {
+	tx     *transaction.Transaction
+	height uint32
+}
+
+type spendAnswer struct {
+	by       [32]byte
+	spent    bool
+	answered bool
+	pending  bool
+	asOf     uint32
+}
+
+// finalAnswer is a recovery anchor's answer that no later block changes
+// (spec section 8): unspent as of a block 1,008 above its root token's
+// successor, or spent by a token the choice voids.
+type finalAnswer struct {
+	by    [32]byte
+	spent bool
+}
+
+// view is the borgrec.View a read builds: transactions verified against
+// the reader's headers, and spend answers from its spend source.
+type view struct {
+	ctx    context.Context
+	r      *Reader
+	tip    uint32
+	txs    map[[32]byte]mined
+	spends map[[borgrec.OriginLen]byte]spendAnswer
+	faults []error
+}
+
+// admit verifies tx's Merkle path against the reader's headers and keeps
+// it. A transaction without a path, or whose path does not verify, or that
+// the headers do not hold at its height, is not kept.
+func (v *view) admit(tx *transaction.Transaction) ([32]byte, bool) {
+	if tx == nil {
+		return [32]byte{}, false
+	}
+	id := borgrec.Txid(tx)
+	if _, ok := v.txs[id]; ok {
+		return id, true
+	}
+	mp := tx.MerklePath
+	if mp == nil {
+		return id, false
+	}
+	h := chainhash.Hash(id)
+	root, err := mp.ComputeRoot(&h)
+	if err != nil {
+		v.faults = append(v.faults, fmt.Errorf("reader: %s: %v", h, err))
+		return id, false
+	}
+	ok, err := v.r.Headers.IsValidRootForHeight(v.ctx, root, mp.BlockHeight)
+	if err != nil || !ok {
+		v.faults = append(v.faults, fmt.Errorf("reader: %s: the proof does not verify against the headers", h))
+		return id, false
+	}
+	v.txs[id] = mined{tx: tx, height: mp.BlockHeight}
+	return id, true
+}
+
+// Tx implements borgrec.View. A transaction not yet held is asked of every
+// host by txid.
+func (v *view) Tx(txid [32]byte) (*transaction.Transaction, uint32, bool) {
+	if m, ok := v.txs[txid]; ok {
+		return m.tx, m.height, true
+	}
+	for _, h := range v.r.Hosts {
+		txs, err := h.Transactions(v.ctx, [][32]byte{txid})
+		if err != nil {
+			v.faults = append(v.faults, err)
+			continue
+		}
+		for _, tx := range txs {
+			if borgrec.Txid(tx) == txid {
+				if _, ok := v.admit(tx); ok {
+					m := v.txs[txid]
+					return m.tx, m.height, true
+				}
+			}
+		}
+	}
+	return nil, 0, false
+}
+
+// freshUnspent is spec 7.3's "Fresh": the block an "unspent" is as of is
+// on the reader's chain and at most 3 blocks behind its tip.
+func (v *view) freshUnspent(s Spend) bool {
+	if s.AsOfHeight > v.tip || !borgrec.Fresh(s.AsOfHeight, v.tip) {
+		return false
+	}
+	h, err := v.r.Headers.HashAt(v.ctx, s.AsOfHeight)
+	return err == nil && h == s.AsOf
+}
+
+// Spender implements borgrec.View from the spend source. A spend counts
+// only when its transaction is mined and its proof verifies here; an
+// "unspent" only when it is fresh. Anything else is no answer.
+func (v *view) Spender(o [borgrec.OriginLen]byte) ([32]byte, bool, bool) {
+	if a, ok := v.spends[o]; ok {
+		return a.by, a.spent, a.answered
+	}
+	a := v.ask(o)
+	v.spends[o] = a
+	return a.by, a.spent, a.answered
+}
+
+func (v *view) ask(o [borgrec.OriginLen]byte) spendAnswer {
+	v.r.mu.Lock()
+	f, ok := v.r.final[o]
+	v.r.mu.Unlock()
+	if ok {
+		if f.spent {
+			// The spender is needed again to judge it: a final answer
+			// saves the spend source, not the bytes.
+			if _, _, held := v.Tx(f.by); !held {
+				return spendAnswer{}
+			}
+		}
+		return spendAnswer{by: f.by, spent: f.spent, answered: true}
+	}
+	s, err := v.r.Spends.Spend(v.ctx, o)
+	if err != nil {
+		v.faults = append(v.faults, err)
+		return spendAnswer{}
+	}
+	if s.Spent {
+		id, ok := v.spender(s)
+		if !ok {
+			// A spend the reader cannot verify is no answer.
+			return spendAnswer{}
+		}
+		return spendAnswer{by: id, spent: true, answered: true}
+	}
+	if !v.freshUnspent(s) {
+		return spendAnswer{pending: s.Pending}
+	}
+	return spendAnswer{answered: true, pending: s.Pending, asOf: s.AsOfHeight}
+}
+
+// spender is the verified spending transaction of a spend answer: the
+// one the source gave, or the one the hosts answer for its txid.
+func (v *view) spender(s Spend) ([32]byte, bool) {
+	if s.By != nil {
+		id, ok := v.admit(s.By)
+		return id, ok && id == s.Txid
+	}
+	_, _, ok := v.Tx(s.Txid)
+	return s.Txid, ok
+}
+
+// settle keeps the recovery anchor answers of the walk w that are final
+// (spec section 8): the anchor of a spine token was seen unspent as of a
+// block at least 1,008 above that token's successor, or was spent. Every
+// other answer is asked again at the next read.
+func (r *Reader) settle(v *view, w *borgrec.Walked) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := 0; i+1 < len(w.Spine); i++ {
+		o := borgrec.Outpoint(w.Spine[i], borgrec.VoutRecovery)
+		a, ok := v.spends[o]
+		if !ok || !a.answered {
+			continue
+		}
+		next := v.txs[w.Spine[i+1]]
+		switch {
+		case !a.spent && borgrec.Final(next.height, a.asOf):
+			r.final[o] = finalAnswer{}
+		case a.spent:
+			// A mined spend the walk acted on: by a recovery token the
+			// choice voided, or by the one it took, which no later token
+			// displaces (borgrec.Settled held the walk until it was deep).
+			r.final[o] = finalAnswer{by: a.by, spent: true}
+		}
+	}
+}
+
+var _ borgrec.View = (*view)(nil)
+
+// Tip implements borgrec.View.
+func (v *view) Tip() uint32 { return v.tip }

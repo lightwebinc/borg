@@ -25,8 +25,8 @@ import (
 	"github.com/lightwebinc/bcommon/unicast"
 	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 	"github.com/lightwebinc/borg/internal/limits"
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 // ErrNoOrg is a home that runs no organization yet.
