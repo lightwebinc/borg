@@ -161,6 +161,21 @@ voided tokens, carriers no entry names, an organization the host knows
 nothing of, and an entry whose carrier the sibling does not hold either
 (it stays `missing`, and is asked again on the next walk).
 
+## Frozen with version 2
+
+These are fixed by the vectors and do not change within version 2:
+
+- the submission shapes in the table under "Admission", the group
+  record's predecessor and its tree, and a root step's anchor carried only
+  when it is not the parent;
+- the question forms and fields, `set` and `origins` answering freeform,
+  `path` starting at the first token by default, and the page limits 256
+  (`path`) and 1024 (`set`);
+- the cap of 8 uncommitted carriers per funding outpoint, a lower
+  commitment evicting the highest, a higher one refused `cap`;
+- retention counting a `mismatch` entry as committed;
+- the status and report names under "The index".
+
 ## Metrics
 
 | Metric | What |
