@@ -10,53 +10,131 @@ import (
 
 // Organization record keys.
 const (
-	OKMagic       = 0
-	OKHall        = 1
-	OKOrg         = 2
-	OKSeq         = 3
-	OKPrev        = 4
-	OKName        = 5
-	OKAdmit       = 6
-	OKRevoke      = 7
-	OKCount       = 8
-	OKRoll        = 9
-	OKOpaque      = 10
-	OKCreated     = 11
-	OKDefine      = 12
-	OKRetire      = 13
-	OKPolicyCount = 14
-	OKPolicy      = 15
-	OKSuccessor   = 16
-	okLast        = OKSuccessor
+	OKMagic    = 0
+	OKHall     = 1
+	OKOrg      = 2
+	OKSeq      = 3
+	OKPrev     = 4
+	OKBase     = 5
+	OKName     = 6
+	OKOpaque   = 7
+	OKCreated  = 8
+	OKSigners  = 9
+	OKQuorum   = 10
+	OKBy       = 11
+	OKRecovery = 12
+	OKRoll     = 13
+	OKPolicy   = 14
+	OKGroups   = 15
+	OKIndex    = 16
+	OKOrigin   = 17
+	okLast     = OKOrigin
 )
 
-// Org is one organization record: the second field of an organization chain
-// token. Each token is one transition of the organization's roll.
+// Signer is one signer of an organization: its key and the borg/
+// permissions the root gave it.
+type Signer struct {
+	Key         []byte
+	Permissions []string
+}
+
+// Org is one organization record: the second field of a token.
 type Org struct {
-	Hall    string     // key 1
-	Org     []byte     // key 2, the organization's identity key
-	Seq     uint64     // key 3, 0 for the first token
-	Prev    [32]byte   // key 4, txid (hash byte order) of the token at seq-1; zero at seq 0
-	Name    string     // key 5, display name
-	Admit   [][32]byte // key 6, grant commitments entering the roll, ascending
-	Revoke  [][32]byte // key 7, grant commitments leaving the roll, ascending
-	Count   uint64     // key 8, grants in the roll after this transition
-	Roll    [32]byte   // key 9, RollRoot of the roll after this transition
-	Opaque  bool       // key 10, grants carry no public reveal
-	Created uint64     // key 11, Unix seconds, a claim
-	// The policy set, beside the roll and on the same chain, so that one
-	// order covers a change of membership and a change of policy.
-	Define      [][32]byte // key 12, policy commitments entering the set, ascending
-	Retire      [][32]byte // key 13, policy commitments leaving it, ascending
-	PolicyCount uint64     // key 14, policy records in the set after this transition
-	Policy      [32]byte   // key 15, PolicyRoot of the set after this transition
-	Successor   []byte     // key 16, the key that may carry the chain on; nil is CBOR null
-	// Extra holds integer keys above 16, preserved verbatim and ignored.
+	Hall     string          // key 1
+	Org      []byte          // key 2, the root key
+	Seq      uint64          // key 3
+	Prev     [32]byte        // key 4, the parent token's txid; zero at seq 0
+	Base     [32]byte        // key 5, the token whose state the lists apply to; zero at seq 0
+	Name     string          // key 6
+	Opaque   bool            // key 7
+	Created  uint64          // key 8, Unix seconds, a claim
+	Signers  []Signer        // key 9, ascending by key
+	Quorum   uint64          // key 10
+	By       []uint64        // key 11, who signed
+	Recovery []byte          // key 12, the recovery key; nil is CBOR null
+	Sets     [4]SetField     // keys 13 to 16: roll, policy, groups, index
+	Origin   [OriginLen]byte // key 17, the outpoint the seq 0 token's first input spends
+	// Extra holds integer keys above 17, preserved verbatim and ignored.
 	Extra cbor.Map
 }
 
+// IsRoot reports a root token: one signed by the root ([0]) or by the
+// recovery key ([255]). Every other token is a step.
+func (o *Org) IsRoot() bool {
+	return len(o.By) == 1 && (o.By[0] == ByRoot || o.By[0] == ByRecovery)
+}
+
+// IsRecovery reports a recovery token.
+func (o *Org) IsRecovery() bool { return len(o.By) == 1 && o.By[0] == ByRecovery }
+
+// SignerKeys is the signers' keys in record order.
+func (o *Org) SignerKeys() [][]byte {
+	out := make([][]byte, len(o.Signers))
+	for i, s := range o.Signers {
+		out[i] = s.Key
+	}
+	return out
+}
+
+// CheckSignerPermission holds one signer permission to the grammar, to the
+// service borg and to 80 bytes.
+func CheckSignerPermission(s string) (Permission, error) {
+	if len(s) > MaxSignerPermission {
+		return Permission{}, fmt.Errorf("%w: a signer permission over %d bytes", ErrPermission, MaxSignerPermission)
+	}
+	p, err := ParsePermission(s)
+	if err != nil {
+		return Permission{}, err
+	}
+	if p.Service != PermissionService {
+		return Permission{}, fmt.Errorf("%w: a signer permission outside the service %s", ErrPermission, PermissionService)
+	}
+	return p, nil
+}
+
+func checkSigners(a []Signer) error {
+	if len(a) > MaxSigners {
+		return fmt.Errorf("%w: more than %d signers", ErrSigners, MaxSigners)
+	}
+	for i, s := range a {
+		if err := checkOrgKey(s.Key); err != nil {
+			return err
+		}
+		if i > 0 && bytes.Compare(a[i-1].Key, s.Key) >= 0 {
+			return fmt.Errorf("%w: signers are not ascending by key", ErrSigners)
+		}
+		if len(s.Permissions) > MaxSignerPermissions {
+			return fmt.Errorf("%w: more than %d permissions for one signer", ErrSigners, MaxSignerPermissions)
+		}
+		for j, p := range s.Permissions {
+			if _, err := CheckSignerPermission(p); err != nil {
+				return err
+			}
+			if j > 0 && s.Permissions[j-1] >= p {
+				return fmt.Errorf("%w: a signer's permissions are not ascending", ErrSigners)
+			}
+		}
+	}
+	return nil
+}
+
+func checkBy(by []uint64) error {
+	switch {
+	case len(by) == 1 && (by[0] == ByRoot || by[0] == ByRecovery):
+		return nil
+	case len(by) == 0 || len(by) > MaxSigners:
+		return fmt.Errorf("%w: by", ErrSigners)
+	}
+	for i, p := range by {
+		if p < 1 || p > MaxSigners || (i > 0 && by[i-1] >= p) {
+			return fmt.Errorf("%w: by", ErrSigners)
+		}
+	}
+	return nil
+}
+
 // Validate applies every rule that needs only the record itself, in the
-// refusal order of spec section 3.1.
+// refusal order of the spec.
 func (o *Org) Validate() error {
 	if err := record.CheckExtra(o.Extra, okLast, okLast+1); err != nil {
 		return err
@@ -73,75 +151,82 @@ func (o *Org) Validate() error {
 	if err := checkName(o.Name); err != nil {
 		return err
 	}
-	if len(o.Admit) > MaxDelta || record.Ascending32(o.Admit) != nil {
-		return fmt.Errorf("%w: admit", ErrList)
-	}
-	if len(o.Revoke) > MaxDelta || record.Ascending32(o.Revoke) != nil {
-		return fmt.Errorf("%w: revoke", ErrList)
-	}
-	if err := record.InRange(o.Count, 0, MaxRoll, "count"); err != nil {
-		return err
-	}
 	if err := record.InRange(o.Created, 1, MaxTime, "created"); err != nil {
 		return err
 	}
-	if len(o.Define) > MaxDelta || record.Ascending32(o.Define) != nil {
-		return fmt.Errorf("%w: define", ErrList)
-	}
-	if len(o.Retire) > MaxDelta || record.Ascending32(o.Retire) != nil {
-		return fmt.Errorf("%w: retire", ErrList)
-	}
-	if err := record.InRange(o.PolicyCount, 0, MaxPolicySet, "policyCount"); err != nil {
+	if err := checkSigners(o.Signers); err != nil {
 		return err
 	}
-	if err := checkSuccessor(o.Successor, o.Org); err != nil {
+	if err := checkBy(o.By); err != nil {
 		return err
+	}
+	if len(o.Recovery) != 0 {
+		if err := checkOrgKey(o.Recovery); err != nil {
+			return err
+		}
+	}
+	for k := SetRoll; k <= SetIndex; k++ {
+		if err := o.Sets[k].Validate(k); err != nil {
+			return err
+		}
 	}
 	return o.cross()
 }
 
-// cross is refusal step 7: the rules across fields.
+// cross is the rules across fields.
 func (o *Org) cross() error {
-	for _, a := range o.Admit {
-		for _, r := range o.Revoke {
-			if a == r {
-				return fmt.Errorf("%w: a grant both admitted and revoked", ErrList)
-			}
+	n := uint64(len(o.Signers))
+	if (n == 0 && o.Quorum != 0) || (n > 0 && (o.Quorum < 1 || o.Quorum > n)) {
+		return fmt.Errorf("%w: quorum is 0 with no signers, else 1 to their number", ErrSigners)
+	}
+	custody, err := CustodyKey(o.Org)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(o.Recovery, o.Org) || bytes.Equal(o.Recovery, custody) {
+		return fmt.Errorf("%w: the recovery key is the root key or its custody key", ErrIdentity)
+	}
+	for _, s := range o.Signers {
+		if bytes.Equal(s.Key, o.Org) || bytes.Equal(s.Key, o.Recovery) || bytes.Equal(s.Key, custody) {
+			return fmt.Errorf("%w: a signer is the root, the recovery key or the custody key", ErrSigners)
 		}
 	}
 	if (o.Seq == 0) != zero32(o.Prev[:]) {
 		return fmt.Errorf("%w: prev is zero exactly at seq 0", ErrChain)
 	}
-	for _, d := range o.Define {
-		for _, r := range o.Retire {
-			if d == r {
-				return fmt.Errorf("%w: a policy record both defined and retired", ErrList)
+	if (o.Seq == 0) != zero32(o.Base[:]) {
+		return fmt.Errorf("%w: base is zero exactly at seq 0", ErrChain)
+	}
+	if o.Seq == 0 {
+		if len(o.By) != 1 || o.By[0] != ByRoot {
+			return fmt.Errorf("%w: the first token is the root's", ErrSigners)
+		}
+		for k := SetRoll; k <= SetIndex; k++ {
+			s := &o.Sets[k]
+			if len(s.Remove) != 0 || s.Count != uint64(len(s.Add)) {
+				return fmt.Errorf("%w: the first token's %s is its add list", ErrCount, k)
+			}
+			if s.Root != SetRoot(s.Add) {
+				return fmt.Errorf("%w: the first token's %s root is not the root of its add list", ErrSet, k)
 			}
 		}
 	}
-	if o.Seq == 0 && (len(o.Revoke) != 0 || o.Count != uint64(len(o.Admit))) {
-		return fmt.Errorf("%w: the first token admits its whole roll", ErrCount)
-	}
-	if o.Seq == 0 && (len(o.Retire) != 0 || o.PolicyCount != uint64(len(o.Define))) {
-		return fmt.Errorf("%w: the first token defines its whole policy set", ErrCount)
+	if !o.IsRoot() && o.Base != o.Prev {
+		return fmt.Errorf("%w: a step's base is its prev", ErrChain)
 	}
 	return nil
 }
 
-// checkSuccessor is the rule of key 16 of an organization record and key 17
-// of a group record: CBOR null, or an identity key that is neither the
-// anyone key nor the key it would succeed.
-func checkSuccessor(successor, own []byte) error {
-	if len(successor) == 0 {
-		return nil
+func (o *Org) signerValues() []cbor.Value {
+	out := make([]cbor.Value, len(o.Signers))
+	for i, s := range o.Signers {
+		perms := make([]cbor.Value, len(s.Permissions))
+		for j, p := range s.Permissions {
+			perms[j] = p
+		}
+		out[i] = []cbor.Value{append([]byte(nil), s.Key...), perms}
 	}
-	if err := CheckIdentity(successor); err != nil {
-		return err
-	}
-	if IsAnyone(successor) || bytes.Equal(successor, own) {
-		return fmt.Errorf("%w: a successor that is the anyone key or the key it succeeds", ErrIdentity)
-	}
-	return nil
+	return out
 }
 
 // Encode writes the organization record in canonical CBOR.
@@ -149,26 +234,60 @@ func (o *Org) Encode() ([]byte, error) {
 	if err := o.Validate(); err != nil {
 		return nil, err
 	}
+	by := make([]cbor.Value, len(o.By))
+	for i, p := range o.By {
+		by[i] = p
+	}
 	m := cbor.Map{
 		{Key: uint64(OKMagic), Val: MagicOrg},
 		{Key: uint64(OKHall), Val: o.Hall},
 		{Key: uint64(OKOrg), Val: o.Org},
 		{Key: uint64(OKSeq), Val: o.Seq},
 		{Key: uint64(OKPrev), Val: append([]byte(nil), o.Prev[:]...)},
+		{Key: uint64(OKBase), Val: append([]byte(nil), o.Base[:]...)},
 		{Key: uint64(OKName), Val: o.Name},
-		{Key: uint64(OKAdmit), Val: record.Values32(o.Admit)},
-		{Key: uint64(OKRevoke), Val: record.Values32(o.Revoke)},
-		{Key: uint64(OKCount), Val: o.Count},
-		{Key: uint64(OKRoll), Val: append([]byte(nil), o.Roll[:]...)},
 		{Key: uint64(OKOpaque), Val: o.Opaque},
 		{Key: uint64(OKCreated), Val: o.Created},
-		{Key: uint64(OKDefine), Val: record.Values32(o.Define)},
-		{Key: uint64(OKRetire), Val: record.Values32(o.Retire)},
-		{Key: uint64(OKPolicyCount), Val: o.PolicyCount},
-		{Key: uint64(OKPolicy), Val: append([]byte(nil), o.Policy[:]...)},
-		{Key: uint64(OKSuccessor), Val: nullableBytes(o.Successor)},
+		{Key: uint64(OKSigners), Val: o.signerValues()},
+		{Key: uint64(OKQuorum), Val: o.Quorum},
+		{Key: uint64(OKBy), Val: by},
+		{Key: uint64(OKRecovery), Val: nullableBytes(o.Recovery)},
+		{Key: uint64(OKRoll), Val: o.Sets[SetRoll].value()},
+		{Key: uint64(OKPolicy), Val: o.Sets[SetPolicy].value()},
+		{Key: uint64(OKGroups), Val: o.Sets[SetGroups].value()},
+		{Key: uint64(OKIndex), Val: o.Sets[SetIndex].value()},
+		{Key: uint64(OKOrigin), Val: append([]byte(nil), o.Origin[:]...)},
 	}
 	return record.Encode(m, o.Extra, MaxOrgRecord)
+}
+
+func (f *fields) signers(k uint64) ([]Signer, error) {
+	a, err := f.Array(k, MaxSigners)
+	if err != nil {
+		return nil, fmt.Errorf("%w: key %d", ErrSigners, k)
+	}
+	out := make([]Signer, len(a))
+	for i, x := range a {
+		p, ok := x.([]cbor.Value)
+		if !ok || len(p) != 2 {
+			return nil, fmt.Errorf("%w: a signer is [key, permissions]", ErrSigners)
+		}
+		key, ok1 := p[0].([]byte)
+		perms, ok2 := p[1].([]cbor.Value)
+		if !ok1 || !ok2 || len(perms) > MaxSignerPermissions {
+			return nil, fmt.Errorf("%w: a signer is [key, permissions]", ErrSigners)
+		}
+		out[i].Key = key
+		out[i].Permissions = make([]string, len(perms))
+		for j, v := range perms {
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: a signer permission is text", ErrSigners)
+			}
+			out[i].Permissions[j] = s
+		}
+	}
+	return out, checkSigners(out)
 }
 
 // DecodeOrg parses an organization record in the refusal order.
@@ -198,97 +317,68 @@ func DecodeOrg(p []byte) (*Org, error) {
 		return nil, err
 	}
 	copy(o.Prev[:], b)
+	if b, err = f.BytesN(OKBase, 32); err != nil {
+		return nil, err
+	}
+	copy(o.Base[:], b)
 	if o.Name, err = f.Text(OKName); err != nil {
 		return nil, err
 	}
 	if err := checkName(o.Name); err != nil {
 		return nil, err
 	}
-	if o.Admit, err = f.List32(OKAdmit, MaxDelta); err != nil {
-		return nil, err
-	}
-	if o.Revoke, err = f.List32(OKRevoke, MaxDelta); err != nil {
-		return nil, err
-	}
-	if o.Count, err = f.Uint(OKCount, 0, MaxRoll); err != nil {
-		return nil, err
-	}
-	if b, err = f.BytesN(OKRoll, 32); err != nil {
-		return nil, err
-	}
-	copy(o.Roll[:], b)
 	if o.Opaque, err = f.Bool(OKOpaque); err != nil {
 		return nil, err
 	}
 	if o.Created, err = f.Uint(OKCreated, 1, MaxTime); err != nil {
 		return nil, err
 	}
-	if o.Define, err = f.List32(OKDefine, MaxDelta); err != nil {
+	if o.Signers, err = f.signers(OKSigners); err != nil {
 		return nil, err
 	}
-	if o.Retire, err = f.List32(OKRetire, MaxDelta); err != nil {
+	if o.Quorum, err = f.Uint(OKQuorum, 0, MaxSigners); err != nil {
 		return nil, err
 	}
-	if o.PolicyCount, err = f.Uint(OKPolicyCount, 0, MaxPolicySet); err != nil {
+	by, err := f.Array(OKBy, MaxSigners)
+	if err != nil {
+		return nil, fmt.Errorf("%w: by", ErrSigners)
+	}
+	o.By = make([]uint64, len(by))
+	for i, v := range by {
+		n, ok := v.(uint64)
+		if !ok {
+			return nil, fmt.Errorf("%w: by", ErrSigners)
+		}
+		o.By[i] = n
+	}
+	if err := checkBy(o.By); err != nil {
 		return nil, err
 	}
-	if b, err = f.BytesN(OKPolicy, 32); err != nil {
+	if o.Recovery, err = f.nullableBytes(OKRecovery); err != nil {
 		return nil, err
 	}
-	copy(o.Policy[:], b)
-	if o.Successor, err = f.nullableBytes(OKSuccessor); err != nil {
+	if len(o.Recovery) != 0 {
+		if err := checkOrgKey(o.Recovery); err != nil {
+			return nil, err
+		}
+	} else if v, _ := f.Get(OKRecovery); v != nil {
+		return nil, fmt.Errorf("%w: recovery is a key or null", ErrIdentity)
+	}
+	for k := SetRoll; k <= SetIndex; k++ {
+		v, err := f.Need(uint64(OKRoll + int(k)))
+		if err != nil {
+			return nil, err
+		}
+		if o.Sets[k], err = decodeSetField(v, k); err != nil {
+			return nil, err
+		}
+	}
+	if b, err = f.BytesN(OKOrigin, OriginLen); err != nil {
 		return nil, err
 	}
-	if err := checkSuccessor(o.Successor, o.Org); err != nil {
-		return nil, err
-	}
+	copy(o.Origin[:], b)
 	if err := o.cross(); err != nil {
 		return nil, err
 	}
 	return o, nil
-}
-
-// CheckOrgTransition is the admission rule an organization token meets
-// against the token it spends (read from the topic's previous coins): same
-// hall and organization, the next seq, prev naming the predecessor's
-// transaction, and a count that follows from the predecessor's and the
-// change lists.
-func CheckOrgTransition(prev *Org, prevTxid [32]byte, next *Org) error {
-	if next.Seq == 0 {
-		return fmt.Errorf("%w: seq 0 spends no token", ErrTransition)
-	}
-	if next.Hall != prev.Hall || next.Seq != prev.Seq+1 || next.Prev != prevTxid {
-		return fmt.Errorf("%w: not the successor of the token spent", ErrTransition)
-	}
-	if err := checkHandover(prev.Org, prev.Successor, next.Org); err != nil {
-		return err
-	}
-	if next.Opaque != prev.Opaque {
-		return fmt.Errorf("%w: opaque is fixed at the first token", ErrTransition)
-	}
-	if prev.Count+uint64(len(next.Admit)) < uint64(len(next.Revoke)) ||
-		prev.Count+uint64(len(next.Admit))-uint64(len(next.Revoke)) != next.Count {
-		return ErrCount
-	}
-	if prev.PolicyCount+uint64(len(next.Define)) < uint64(len(next.Retire)) ||
-		prev.PolicyCount+uint64(len(next.Define))-uint64(len(next.Retire)) != next.PolicyCount {
-		return ErrCount
-	}
-	return nil
-}
-
-// checkHandover is the succession rule both chains follow (spec section
-// 3.4): a token carries its predecessor's organization key, or the key that
-// predecessor named as its successor and no other. The handover's own
-// signatures are checked by the carrier and token rules: only the
-// predecessor's key can spend the announcing token's output, and only the
-// successor's can sign the claiming record's field.
-func checkHandover(prevOrg, prevSuccessor, nextOrg []byte) error {
-	if bytes.Equal(nextOrg, prevOrg) {
-		return nil
-	}
-	if len(prevSuccessor) != 0 && bytes.Equal(nextOrg, prevSuccessor) {
-		return nil
-	}
-	return fmt.Errorf("%w: the organization key changed without the predecessor naming it", ErrTransition)
 }

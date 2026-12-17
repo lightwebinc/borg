@@ -7,7 +7,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/devkit/paidhost"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // Paid is a stand-in for a host's terms route (spec section 10.3): devkit's

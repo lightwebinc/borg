@@ -1,7 +1,6 @@
 package borgrec
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -19,18 +18,15 @@ import (
 	"github.com/lightwebinc/bcommon/record"
 )
 
-// Grant record keys.
+// Grant record keys, after the head.
 const (
-	MKMagic      = 0
-	MKHall       = 1
-	MKOrg        = 2
-	MKSubject    = 3
-	MKSerial     = 4
-	MKRevocation = 5
-	MKFields     = 6
-	MKSignature  = 7
-	MKKeyring    = 8
-	MKReveal     = 9
+	MKSubject    = 4
+	MKSerial     = 5
+	MKRevocation = 6
+	MKFields     = 7
+	MKSignature  = 8
+	MKKeyring    = 9
+	MKReveal     = 10
 	mkLast       = MKReveal
 )
 
@@ -38,31 +34,25 @@ const (
 // whose own bound is the field's rule.
 var fieldCipherBounds = map[string][2]int{
 	"expiry": {48 + len(ExpiryLayout), 48 + len(ExpiryLayout)},
-	"role":   {49, 48 + MaxRole},
 	"scope":  {49, 48 + MaxScope},
 }
 
-// Grant is one membership grant record: the payload of one grant carrier. It
-// is a BRC-52 certificate (certifier the organization, subject the member)
-// laid out as CBOR, with the subject's master keyring and, unless the
-// organization is opaque, a public reveal of every field.
+// Grant is one membership grant: a BRC-52 certificate whose certifier is
+// the issuer (the root or a signer) and whose subject is the member, laid
+// out as CBOR, with the subject's master keyring and, unless the
+// organization is opaque, a public reveal of every field. It carries an
+// expiry and a scope and no role: roles come from bindings only.
 type Grant struct {
-	Hall      string            // key 1
-	Org       []byte            // key 2, the certifier and the carrier's owner
-	Subject   []byte            // key 3, the member's identity key
-	Serial    [32]byte          // key 4, the certificate serial number
-	RevTxid   [32]byte          // key 5 [0], hash byte order
-	RevVout   uint32            // key 5 [1]
-	Fields    map[string][]byte // key 6, each field's BRC-2 ciphertext
-	Signature []byte            // key 7, the certifier's DER signature
-	Keyring   map[string][]byte // key 8, each field revelation key encrypted to the subject
-	Reveal    map[string][]byte // key 9, each field revelation key in the clear; nil when absent
-	Extra     cbor.Map          // integer keys above 9, preserved and ignored
+	Head                         // keys 1 to 3; the issuer is the certifier
+	Subject    []byte            // key 4, the member's identity key
+	Serial     [32]byte          // key 5, the certificate serial number
+	Revocation [OriginLen]byte   // key 6, [txid, vout]: the carrier's funding outpoint
+	Fields     map[string][]byte // key 7, each field's BRC-2 ciphertext
+	Signature  []byte            // key 8, the certifier's DER signature
+	Keyring    map[string][]byte // key 9, each field revelation key encrypted to the subject
+	Reveal     map[string][]byte // key 10, each field revelation key in the clear; nil when absent
+	Extra      cbor.Map          // integer keys above 10, preserved and ignored
 }
-
-// checkDER refuses a signature that is not the one strict, low-S DER
-// encoding of its (r, s) (bcommon chaintoken.checkDER).
-func checkDER(sig []byte) error { return chaintoken.CheckDER(sig) }
 
 func checkNames(m map[string][]byte, what string) error {
 	if len(m) != len(GrantFieldNames) {
@@ -76,8 +66,6 @@ func checkNames(m map[string][]byte, what string) error {
 	return nil
 }
 
-// checkFields is the rule of key 6: exactly the three names, each
-// ciphertext within its field's bound.
 func checkFields(m map[string][]byte) error {
 	if err := checkNames(m, "fields"); err != nil {
 		return err
@@ -91,8 +79,6 @@ func checkFields(m map[string][]byte) error {
 	return nil
 }
 
-// checkSized is the rule of keys 8 and 9: exactly the three names, each
-// value exactly size bytes.
 func checkSized(m map[string][]byte, size int, what string) error {
 	if err := checkNames(m, what); err != nil {
 		return err
@@ -114,10 +100,7 @@ func (g *Grant) Validate() error {
 	if err := record.CheckExtra(g.Extra, mkLast, defined); err != nil {
 		return err
 	}
-	if err := CheckHall(g.Hall); err != nil {
-		return err
-	}
-	if err := checkOrgKey(g.Org); err != nil {
+	if err := g.check(); err != nil {
 		return err
 	}
 	if err := CheckIdentity(g.Subject); err != nil {
@@ -126,7 +109,7 @@ func (g *Grant) Validate() error {
 	if err := checkFields(g.Fields); err != nil {
 		return err
 	}
-	if err := checkDER(g.Signature); err != nil {
+	if err := chaintoken.CheckDER(g.Signature); err != nil {
 		return err
 	}
 	if err := checkSized(g.Keyring, KeyringEntryLen, "keyring"); err != nil {
@@ -141,8 +124,8 @@ func (g *Grant) Validate() error {
 }
 
 func (g *Grant) cross() error {
-	if bytes.Equal(g.Subject, g.Org) || IsAnyone(g.Subject) {
-		return fmt.Errorf("%w: subject is the organization or the anyone key", ErrMembers)
+	if IsAnyone(g.Subject) {
+		return fmt.Errorf("%w: the subject is the anyone key", ErrMembers)
 	}
 	return nil
 }
@@ -155,48 +138,39 @@ func textMap(m map[string][]byte) cbor.Map {
 	return out
 }
 
+func outpointValue(o [OriginLen]byte) cbor.Value {
+	return []cbor.Value{append([]byte(nil), o[:32]...), uint64(uint32(o[32]) | uint32(o[33])<<8 | uint32(o[34])<<16 | uint32(o[35])<<24)}
+}
+
 // Encode writes the grant record in canonical CBOR.
 func (g *Grant) Encode() ([]byte, error) {
 	if err := g.Validate(); err != nil {
 		return nil, err
 	}
-	m := cbor.Map{
-		{Key: uint64(MKMagic), Val: MagicGrant},
-		{Key: uint64(MKHall), Val: g.Hall},
-		{Key: uint64(MKOrg), Val: g.Org},
-		{Key: uint64(MKSubject), Val: g.Subject},
-		{Key: uint64(MKSerial), Val: append([]byte(nil), g.Serial[:]...)},
-		{Key: uint64(MKRevocation), Val: []cbor.Value{append([]byte(nil), g.RevTxid[:]...), uint64(g.RevVout)}},
-		{Key: uint64(MKFields), Val: textMap(g.Fields)},
-		{Key: uint64(MKSignature), Val: g.Signature},
-		{Key: uint64(MKKeyring), Val: textMap(g.Keyring)},
-	}
+	m := append(g.pairs(MagicGrant),
+		cbor.Pair{Key: uint64(MKSubject), Val: g.Subject},
+		cbor.Pair{Key: uint64(MKSerial), Val: append([]byte(nil), g.Serial[:]...)},
+		cbor.Pair{Key: uint64(MKRevocation), Val: outpointValue(g.Revocation)},
+		cbor.Pair{Key: uint64(MKFields), Val: textMap(g.Fields)},
+		cbor.Pair{Key: uint64(MKSignature), Val: g.Signature},
+		cbor.Pair{Key: uint64(MKKeyring), Val: textMap(g.Keyring)},
+	)
 	if g.Reveal != nil {
 		m = append(m, cbor.Pair{Key: uint64(MKReveal), Val: textMap(g.Reveal)})
 	}
-	return record.Encode(m, g.Extra, MaxGrantRecord)
+	return record.Encode(m, g.Extra, MaxCarrierRecord)
 }
 
-// DecodeGrant parses a grant record in the refusal order. It checks the
-// record's own rules; the certificate's signature, the revocation outpoint
-// and the reveal are content rules (CheckCertificate, CheckRevocation,
-// CheckReveal), applied after the carrier's.
+// DecodeGrant parses a grant record in the refusal order. The certificate's
+// signature, the revocation outpoint and the reveal are content rules
+// (CheckCarrierTx), applied after the carrier's.
 func DecodeGrant(p []byte) (*Grant, error) {
-	f, err := decodeRecord(p, MaxGrantRecord, mkLast, MagicGrant)
+	f, err := decodeRecord(p, MaxCarrierRecord, mkLast, MagicGrant)
 	if err != nil {
 		return nil, err
 	}
 	g := &Grant{Extra: f.Extra}
-	if g.Hall, err = f.Text(MKHall); err != nil {
-		return nil, err
-	}
-	if err := CheckHall(g.Hall); err != nil {
-		return nil, err
-	}
-	if g.Org, err = f.BytesN(MKOrg, -1); err != nil {
-		return nil, err
-	}
-	if err := checkOrgKey(g.Org); err != nil {
+	if g.Head, err = f.head(); err != nil {
 		return nil, err
 	}
 	if g.Subject, err = f.BytesN(MKSubject, -1); err != nil {
@@ -210,10 +184,7 @@ func DecodeGrant(p []byte) (*Grant, error) {
 		return nil, err
 	}
 	copy(g.Serial[:], b)
-	if _, err := f.Need(MKRevocation); err != nil {
-		return nil, err
-	}
-	rv, err := f.Array(MKRevocation, MaxKeys)
+	rv, err := f.Array(MKRevocation, 2)
 	if err != nil || len(rv) != 2 {
 		return nil, fmt.Errorf("%w: key %d", ErrType, MKRevocation)
 	}
@@ -225,8 +196,7 @@ func DecodeGrant(p []byte) (*Grant, error) {
 	if len(txid) != 32 || vout > MaxEpoch {
 		return nil, fmt.Errorf("%w: key %d", ErrRange, MKRevocation)
 	}
-	copy(g.RevTxid[:], txid)
-	g.RevVout = uint32(vout)
+	g.Revocation = Outpoint([32]byte(txid), uint32(vout))
 	if g.Fields, err = f.textMap(MKFields); err != nil {
 		return nil, err
 	}
@@ -236,7 +206,7 @@ func DecodeGrant(p []byte) (*Grant, error) {
 	if g.Signature, err = f.BytesN(MKSignature, -1); err != nil {
 		return nil, err
 	}
-	if err := checkDER(g.Signature); err != nil {
+	if err := chaintoken.CheckDER(g.Signature); err != nil {
 		return nil, err
 	}
 	if g.Keyring, err = f.textMap(MKKeyring); err != nil {
@@ -259,16 +229,15 @@ func DecodeGrant(p []byte) (*Grant, error) {
 	return g, nil
 }
 
-// Certificate is the grant as a go-sdk BRC-52 certificate: the type this
-// version defines, the serial, subject, certifier (the organization),
-// revocation outpoint, each field's ciphertext in standard padded base64
-// (the spelling BRC-52's binary form signs), and the signature.
+// Certificate is the grant as a go-sdk BRC-52 certificate: this version's
+// type, the serial, subject, certifier (the issuer), revocation outpoint,
+// each field's ciphertext in standard padded base64, and the signature.
 func (g *Grant) Certificate() (*certificates.Certificate, error) {
 	subject, err := ec.PublicKeyFromBytes(g.Subject)
 	if err != nil {
 		return nil, ErrIdentity
 	}
-	org, err := ec.PublicKeyFromBytes(g.Org)
+	issuer, err := ec.PublicKeyFromBytes(g.Issuer)
 	if err != nil {
 		return nil, ErrIdentity
 	}
@@ -276,18 +245,18 @@ func (g *Grant) Certificate() (*certificates.Certificate, error) {
 	for n, c := range g.Fields {
 		fields[wallet.CertificateFieldNameUnder50Bytes(n)] = wallet.StringBase64(base64.StdEncoding.EncodeToString(c))
 	}
-	h := chainhash.Hash(g.RevTxid)
+	rv := outpointValue(g.Revocation).([]cbor.Value)
 	return certificates.NewCertificate(
 		wallet.StringBase64(GrantTypeBase64()),
 		wallet.StringBase64(base64.StdEncoding.EncodeToString(g.Serial[:])),
-		*subject, *org,
-		&transaction.Outpoint{Txid: h, Index: g.RevVout},
+		*subject, *issuer,
+		&transaction.Outpoint{Txid: chainhash.Hash(g.Revocation[:32]), Index: uint32(rv[1].(uint64))},
 		fields, append([]byte(nil), g.Signature...),
 	), nil
 }
 
 // Preimage is the BRC-52 binary form without the signature: the bytes the
-// organization signs.
+// issuer signs.
 func (g *Grant) Preimage() ([]byte, error) {
 	c, err := g.Certificate()
 	if err != nil {
@@ -297,7 +266,7 @@ func (g *Grant) Preimage() ([]byte, error) {
 }
 
 // CheckCertificate is the content rule grant-signature: the certificate's
-// signature verifies under BRC-52 against the organization as certifier.
+// signature verifies under BRC-52 against the issuer as certifier.
 func (g *Grant) CheckCertificate(ctx context.Context) error {
 	c, err := g.Certificate()
 	if err != nil {
@@ -305,17 +274,6 @@ func (g *Grant) CheckCertificate(ctx context.Context) error {
 	}
 	if err := c.Verify(ctx); err != nil {
 		return fmt.Errorf("%w: %v", ErrCert, err)
-	}
-	return nil
-}
-
-// CheckRevocation is the content rule grant-revocation: the certificate's
-// revocation outpoint is the outpoint the carrier's one input spends, so
-// sweeping the carrier's funding output revokes the certificate for every
-// BRC-52 verifier.
-func (g *Grant) CheckRevocation(inputTxid [32]byte, inputVout uint32) error {
-	if g.RevTxid != inputTxid || g.RevVout != inputVout {
-		return ErrRevocation
 	}
 	return nil
 }
@@ -346,28 +304,28 @@ func (g *Grant) CheckReveal() (map[string]string, error) {
 // client draws them from a CSPRNG.
 type GrantSpec struct {
 	Hall       string
+	Origin     [OriginLen]byte
 	Subject    *ec.PublicKey
 	Serial     [32]byte
-	RevTxid    [32]byte
-	RevVout    uint32
-	Values     map[string]string   // expiry, role, scope in the clear
+	Revocation [OriginLen]byte
+	Values     map[string]string   // expiry and scope in the clear
 	FieldKeys  map[string][32]byte // each field's revelation key
 	FieldIVs   map[string][32]byte // each field ciphertext's IV
 	KeyringIVs map[string][32]byte // each keyring entry's IV
 	Reveal     bool                // publish the revelation keys
 }
 
-// BuildGrant issues a grant under the organization's private key: each field
+// BuildGrant issues a grant under the issuer's private key: each field
 // encrypted under its revelation key (BRC-52), each revelation key encrypted
 // to the subject under [2, "certificate field encryption"] with the field
 // name as key id (the master keyring), and the certificate signed by the
-// organization under [2, "certificate signature"] (go-sdk's Sign). A client
-// with only a BRC-100 wallet builds the same record through Encrypt and
+// issuer under [2, "certificate signature"] (go-sdk's Sign). A client with
+// only a BRC-100 wallet builds the same record through Encrypt and
 // CreateSignature.
-func BuildGrant(ctx context.Context, orgKey *ec.PrivateKey, s GrantSpec) (*Grant, error) {
+func BuildGrant(ctx context.Context, issuerKey *ec.PrivateKey, s GrantSpec) (*Grant, error) {
 	g := &Grant{
-		Hall: s.Hall, Org: orgKey.PubKey().Compressed(), Subject: s.Subject.Compressed(),
-		Serial: s.Serial, RevTxid: s.RevTxid, RevVout: s.RevVout,
+		Head:    Head{Hall: s.Hall, Origin: s.Origin, Issuer: issuerKey.PubKey().Compressed()},
+		Subject: s.Subject.Compressed(), Serial: s.Serial, Revocation: s.Revocation,
 		Fields: map[string][]byte{}, Keyring: map[string][]byte{},
 	}
 	if s.Reveal {
@@ -375,7 +333,7 @@ func BuildGrant(ctx context.Context, orgKey *ec.PrivateKey, s GrantSpec) (*Grant
 	}
 	names := append([]string(nil), GrantFieldNames...)
 	sort.Strings(names)
-	kd := wallet.NewKeyDeriver(orgKey)
+	kd := wallet.NewKeyDeriver(issuerKey)
 	for _, n := range names {
 		v, ok := s.Values[n]
 		if !ok {
@@ -402,14 +360,12 @@ func BuildGrant(ctx context.Context, orgKey *ec.PrivateKey, s GrantSpec) (*Grant
 			g.Reveal[n] = append([]byte(nil), fk[:]...)
 		}
 	}
-	// A placeholder satisfies the record rules while the preimage is built;
-	// the signature is not part of the preimage.
 	c, err := g.Certificate()
 	if err != nil {
 		return nil, err
 	}
 	c.Signature = nil
-	pw, err := wallet.NewCompletedProtoWallet(orgKey)
+	pw, err := wallet.NewCompletedProtoWallet(issuerKey)
 	if err != nil {
 		return nil, err
 	}
@@ -424,27 +380,23 @@ func BuildGrant(ctx context.Context, orgKey *ec.PrivateKey, s GrantSpec) (*Grant
 }
 
 // OpenFields is the subject's side: it decrypts its master keyring through
-// its own wallet (counterparty the organization) and every field with it, as
-// go-sdk's certificates.DecryptFields does for a stored certificate.
+// its own wallet (counterparty the issuer) and every field with it.
 func (g *Grant) OpenFields(ctx context.Context, subject wallet.Interface) (map[string]string, error) {
-	org, err := ec.PublicKeyFromBytes(g.Org)
+	issuer, err := ec.PublicKeyFromBytes(g.Issuer)
 	if err != nil {
 		return nil, ErrIdentity
 	}
-	return g.openFields(ctx, subject, org)
+	return g.openFields(ctx, subject, issuer)
 }
 
-// OpenFieldsAsOrg is the organization's side of the same keyring: the
-// BRC-2 key a keyring entry is encrypted under is shared by the two ends,
-// so the organization's wallet opens it with the subject as counterparty.
-// It is how the organization reads back the fields of a grant it issued
-// when the grant carries no reveal.
-func (g *Grant) OpenFieldsAsOrg(ctx context.Context, org wallet.Interface) (map[string]string, error) {
+// OpenFieldsAsIssuer is the issuer's side of the same keyring: how an
+// issuer reads back the fields of a grant it issued without a reveal.
+func (g *Grant) OpenFieldsAsIssuer(ctx context.Context, issuer wallet.Interface) (map[string]string, error) {
 	subject, err := ec.PublicKeyFromBytes(g.Subject)
 	if err != nil {
 		return nil, ErrIdentity
 	}
-	return g.openFields(ctx, org, subject)
+	return g.openFields(ctx, issuer, subject)
 }
 
 func (g *Grant) openFields(ctx context.Context, w wallet.Interface, other *ec.PublicKey) (map[string]string, error) {

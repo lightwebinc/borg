@@ -9,7 +9,7 @@ import (
 
 	bmodule "github.com/lightwebinc/bcommon/module"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 type restoreRow struct {

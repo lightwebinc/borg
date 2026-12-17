@@ -121,8 +121,6 @@ func CheckFieldValue(name, value string) error {
 	case "expiry":
 		_, err := ParseExpiry(value)
 		return err
-	case "role":
-		return CheckRole(value)
 	case "scope":
 		_, err := ParseScope(value)
 		return err

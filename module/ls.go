@@ -22,7 +22,7 @@ import (
 	"github.com/lightwebinc/bcommon/pushdrop"
 	"github.com/lightwebinc/bcommon/replay"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // ls_borg: one lookup service for every hall a host carries (spec sections

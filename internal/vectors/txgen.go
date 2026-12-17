@@ -7,7 +7,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/carrier"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // genTransaction writes transaction-v1.json, every case admitted or refused

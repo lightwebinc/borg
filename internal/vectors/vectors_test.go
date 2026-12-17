@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 const dir = "../../testdata/vectors"
@@ -36,6 +36,11 @@ func TestVectorsMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
+		// The -v2 files are the version 2 generator's (internal/vectors2),
+		// whose own test holds them to it.
+		if strings.HasSuffix(e.Name(), "-v2.json") {
+			continue
+		}
 		if _, ok := files[e.Name()]; !ok {
 			t.Errorf("%s is checked in but nothing generates it", e.Name())
 		}

@@ -14,7 +14,7 @@ import (
 
 	bmodule "github.com/lightwebinc/bcommon/module"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // Reasons are every label a host counts a refused submission by: the

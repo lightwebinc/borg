@@ -1,4 +1,4 @@
-package borgrec
+package borgrec1
 
 import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"

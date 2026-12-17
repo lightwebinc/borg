@@ -12,7 +12,7 @@ import (
 	"github.com/lightwebinc/bcommon/guard"
 	bmodule "github.com/lightwebinc/bcommon/module"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // ls_borg through the engine's admission path (ls_borg.test.ts): every

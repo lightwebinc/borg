@@ -1,8 +1,38 @@
 # Limits
 
 What an organization publishes, how fast, and what a host answers are bounded
-twice. The record bounds every reader accepts ([spec.md](spec.md) section 14)
-are protocol and sit above everything here. The limits below are policy:
+twice. The record bounds every reader accepts ([spec.md](spec.md) section 16)
+are protocol and sit above everything here.
+
+## Record bounds of version 2
+
+These are the contract's, repeated here so that the policy rows below can be
+read against them. They are frozen with the contract
+([frozen.md](frozen.md)).
+
+| Bound | Value | Why |
+| --- | --- | --- |
+| Organization record | 16,384 bytes | a token carries its signers and four sets' changes; a change that does not fit takes a second token |
+| Carrier record | 8,192 bytes | holds a full index page (3,856 bytes sealed) and a wrap record of 16 wraps |
+| Entries per list of a set | 64 | bounds what one token adds or removes, and so what one signer token can do |
+| Entries of a set | 65,536; the index 4,096 | a set is listed by a host and hashed by a reader |
+| Signers | 8, each with 8 permissions of at most 80 bytes | the lock holds every signer key; `OP_CHECKMULTISIG` and the record size bound it |
+| Members of a group | 1,024; 64 added and 64 removed per record | every removal wraps the new key to every remaining member |
+| Wraps a group record names | 64 | 64 wrap records of 16 wraps reach 1,024 members |
+| Kind 2 bindings per role | 8 | each is a second organization a reader must walk |
+| Recovery window | 1,008 blocks | about a week to notice a stolen root key |
+| Freshness of "unspent" | 3 blocks | a lagging source cannot keep a revoked member current longer |
+| Uncommitted carriers kept per funding outpoint | 8 | publishing carriers nobody committed fills nothing a reader reads |
+
+The byte bound and the list bounds are separate rules: one list of 64
+entries of the widest qualifier fits beside the largest signer list (about
+12,500 bytes), and every list of every set at 64 does not.
+
+## Policy limits
+
+The rows below are those of the `borg` command and the host as they are
+built in this module today, which still run version 1 of the contract. They
+are rewritten with the version 2 tooling and host. The limits below are policy:
 recommended defaults and caps for the organization's tooling, members'
 clients and hosts, none of them a wire format or a frozen bound
 ([frozen.md](frozen.md)), and a later version may change any of them without

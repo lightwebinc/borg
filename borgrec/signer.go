@@ -3,41 +3,44 @@ package borgrec
 import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/wallet"
-)
 
-// KeySigner derives the organization's signer key: the key every instance
-// of the organization's tooling holds, because each holds the
-// organization's identity key, and that is a member of the organization's
-// groups like any other member (spec section 7.4). An epoch key wrapped to
-// it is what a second instance, or a home rebuilt on a new machine, opens
-// to hold the key another instance sampled.
-const KeySigner = "signer"
+	"github.com/lightwebinc/bcommon/pushdrop"
+)
 
 var anyone = wallet.Counterparty{Type: wallet.CounterpartyTypeAnyone}
 
-// SignerKey is the signer key of the organization org, compressed: the
-// BRC-42 child of org under [1, "borg organisation"], key id signer,
-// counterparty anyone. Anyone derives it from the organization's public
-// key, so a reader can tell that a member is the organization's own signer
-// key; only the organization derives its private key.
-func SignerKey(org []byte) ([]byte, error) {
-	pub, err := ec.PublicKeyFromBytes(org)
-	if err != nil || checkOrgKey(org) != nil {
+// derive is the BRC-42 child of identity under d with counterparty anyone:
+// the key a lock holds for that identity. Anyone derives it from the public
+// key; only the identity's holder derives its private key.
+func derive(d pushdrop.Derivation, identity []byte) (*ec.PublicKey, error) {
+	if checkOrgKey(identity) != nil {
 		return nil, ErrIdentity
 	}
-	one := make([]byte, 32)
-	one[31] = 1
-	k, _ := ec.PrivateKeyFromBytes(one)
-	child, err := wallet.NewKeyDeriver(k).DerivePublicKey(Protocol, KeySigner,
-		wallet.Counterparty{Type: wallet.CounterpartyTypeOther, Counterparty: pub}, false)
+	pub, err := ec.PublicKeyFromBytes(identity)
+	if err != nil {
+		return nil, ErrIdentity
+	}
+	k, err := d.ExpectedLockingKey(pub)
+	if err != nil {
+		return nil, ErrIdentity
+	}
+	return k, nil
+}
+
+// CustodyKey is the custody key of the root key org, compressed: the BRC-42
+// child of org under [1, "borg organisation"], key id custody, counterparty
+// anyone. The tooling keeps it a member of every group, so the root's wallet
+// opens every epoch whoever began it. No signer is the custody key.
+func CustodyKey(org []byte) ([]byte, error) {
+	k, err := derive(pushdrop.Derivation{Protocol: Protocol, KeyID: KeyCustody}, org)
 	if err != nil {
 		return nil, err
 	}
-	return child.Compressed(), nil
+	return k.Compressed(), nil
 }
 
-// SignerPrivate is the private key of the organization's signer key,
-// derived from the organization's identity key.
-func SignerPrivate(orgKey *ec.PrivateKey) (*ec.PrivateKey, error) {
-	return wallet.NewKeyDeriver(orgKey).DerivePrivateKey(Protocol, KeySigner, anyone)
+// CustodyPrivate is the private key of the custody key, derived from the
+// root key.
+func CustodyPrivate(root *ec.PrivateKey) (*ec.PrivateKey, error) {
+	return wallet.NewKeyDeriver(root).DerivePrivateKey(Protocol, KeyCustody, anyone)
 }

@@ -1,4 +1,4 @@
-package borgrec
+package borgrec1
 
 import (
 	"encoding/hex"
@@ -15,7 +15,7 @@ import (
 
 func golden(t *testing.T, name string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "testdata", "vectors", name))
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "vectors", name))
 	if err != nil {
 		t.Fatal(err)
 	}
