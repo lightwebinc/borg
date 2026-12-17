@@ -92,6 +92,9 @@ func TestOrgVectors(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			s, ok := c.Hex["script"]
 			if !ok {
+				if _, enc := c.Expect["encode"]; !enc && c.Name != "scripts-and-keys" {
+					t.Fatal("a case this test does not read")
+				}
 				return
 			}
 			tok, err := borgrec.ReadTokenScript(raw(t, s))
@@ -204,6 +207,16 @@ func TestOriginVectors(t *testing.T) {
 				if verdict(err) != c.Expect["verdict"] {
 					t.Fatalf("%v", err)
 				}
+			case "chain-funding":
+				tok, err := borgrec.CheckFirstTx(txOf(t, c.Hex["tx"]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, k := range []string{"funding", "fundingOfAnotherKey", "carrierFunding"} {
+					if got := verdict(borgrec.CheckChainFunding(tok, raw(t, c.Hex[k]))); got != c.Expect[k] {
+						t.Errorf("%s: %s, want %v", k, got, c.Expect[k])
+					}
+				}
 			default:
 				t.Fatal("a case this test does not read")
 			}
@@ -215,8 +228,9 @@ func TestOriginVectors(t *testing.T) {
 func mined(t *testing.T, hexes map[string]string) *vectors2.Mem {
 	t.Helper()
 	type at struct {
-		h  uint32
-		tx *transaction.Transaction
+		h        uint32
+		tx       *transaction.Transaction
+		withheld bool
 	}
 	var all []at
 	for k, v := range hexes {
@@ -228,13 +242,20 @@ func mined(t *testing.T, hexes map[string]string) *vectors2.Mem {
 		if err != nil {
 			t.Fatal(err)
 		}
-		all = append(all, at{uint32(h), txOf(t, v)})
+		all = append(all, at{uint32(h), txOf(t, v), strings.HasPrefix(k, "withheld:")})
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].h < all[j].h })
 	m := vectors2.NewMem()
 	for _, a := range all {
 		m.Mine(a.tx, a.h)
 		m.TipAt = a.h
+	}
+	// A withheld transaction is mined, so the view names it as a spender,
+	// and the view does not have it.
+	for _, a := range all {
+		if a.withheld {
+			m.Hide(borgrec.Txid(a.tx))
+		}
 	}
 	return m
 }
@@ -272,25 +293,37 @@ func sameWalk(t *testing.T, w *borgrec.Walked, e map[string]any) {
 
 func TestSpineVectors(t *testing.T) {
 	seen := map[string]bool{}
+	admitted, refused, unverified := 0, 0, 0
 	for _, c := range load(t, "spine-v2") {
 		seen[c.Name] = true
 		t.Run(c.Name, func(t *testing.T) {
-			if c.Name == "anchor-of-another-chain" {
+			if c.Hex["parent"] != "" {
 				_, _, err := borgrec.CheckRootTx(txOf(t, c.Hex["parent"]), txOf(t, c.Hex["anchorTx"]), txOf(t, c.Hex["tx"]))
-				if verdict(err) != c.Expect["verdict"] {
-					t.Fatalf("%v", err)
+				if got := verdict(err); got != c.Expect["verdict"] {
+					t.Fatalf("verdict %s (%v), want %v", got, err, c.Expect["verdict"])
+				}
+				if err == nil {
+					admitted++
+				} else {
+					refused++
 				}
 				return
+			}
+			if c.Expect["status"] == "unverified" {
+				unverified++
 			}
 			var first [32]byte
 			copy(first[:], raw(t, c.Expect["first"].(string)))
 			sameWalk(t, borgrec.Walk(mined(t, c.Hex), first), c.Expect)
 		})
 	}
-	for _, n := range []string{"root-step", "resume", "handover", "anchor-of-another-chain", "halted"} {
+	for _, n := range []string{"root-step", "resume", "handover", "anchor-of-another-chain", "halted", "root-step-on-a-malformed-step"} {
 		if !seen[n] {
 			t.Errorf("no %s case", n)
 		}
+	}
+	if admitted < 3 || refused < 12 || unverified < 2 {
+		t.Fatalf("%d admitted, %d refused, %d unverified: the family lost cases", admitted, refused, unverified)
 	}
 }
 
@@ -322,11 +355,12 @@ func at(t *testing.T, hexes map[string]string, hs map[string]uint32) *vectors2.M
 
 func TestRecoveryVectors(t *testing.T) {
 	seen := map[string]bool{}
+	bytesCases := 0
 	for _, c := range load(t, "recovery-v2") {
 		seen[c.Name] = true
 		t.Run(c.Name, func(t *testing.T) {
-			switch c.Name {
-			case "descent-from-a-voided-root-token":
+			switch {
+			case c.Name == "descent-from-a-voided-root-token":
 				first := borgrec.Txid(txOf(t, c.Hex["first"]))
 				held := borgrec.Walk(at(t, c.Hex, heights(t, c.Expect["heldHeights"])), first)
 				rec := borgrec.Walk(at(t, c.Hex, heights(t, c.Expect["recoveredHeights"])), first)
@@ -336,17 +370,33 @@ func TestRecoveryVectors(t *testing.T) {
 				if !borgrec.Descends(held, rec) || borgrec.Descends(held, other) {
 					t.Fatal("descent")
 				}
-			case "recover-to-self":
+			case c.Name == "recover-to-self":
 				m := mined(t, c.Hex)
 				m.TipAt = heights(t, c.Expect["heights"])["tip"]
 				sameWalk(t, borgrec.Walk(m, borgrec.Txid(txOf(t, c.Hex["first@101"]))), c.Expect["walk"].(map[string]any))
+			case c.Hex["p"] != "":
+				_, err := borgrec.CheckRecoveryTx(txOf(t, c.Hex["p"]), txOf(t, c.Hex["tx"]))
+				if got := verdict(err); got != c.Expect["verdict"] {
+					t.Fatalf("verdict %s (%v), want %v", got, err, c.Expect["verdict"])
+				}
+				bytesCases++
+			case c.Name == "withheld-recovery-token":
+				var first [32]byte
+				copy(first[:], raw(t, c.Expect["first"].(string)))
+				sameWalk(t, borgrec.Walk(mined(t, c.Hex), first), c.Expect)
+				if c.Expect["status"] != "unverified" {
+					t.Fatal("status")
+				}
 			default:
 				m := at(t, c.Hex, heights(t, c.Expect["heights"]))
 				sameWalk(t, borgrec.Walk(m, borgrec.Txid(txOf(t, c.Hex["first"]))), c.Expect["walk"].(map[string]any))
 			}
 		})
 	}
-	for _, n := range []string{"window-1007", "window-1008", "window-1009", "reorganized-over-the-boundary", "recover-to-self", "descent-from-a-voided-root-token"} {
+	if bytesCases < 6 {
+		t.Fatalf("%d recovery tokens judged from bytes: the family lost cases", bytesCases)
+	}
+	for _, n := range []string{"withheld-recovery-token", "window-1007", "window-1008", "window-1009", "reorganized-over-the-boundary", "recover-to-self", "descent-from-a-voided-root-token"} {
 		if !seen[n] {
 			t.Errorf("no %s case", n)
 		}

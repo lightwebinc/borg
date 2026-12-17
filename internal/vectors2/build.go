@@ -206,6 +206,12 @@ func FieldSig(key *ec.PrivateKey, rec []byte) []byte {
 // for a root token its anchor and, when o names a recovery key, its
 // recovery anchor. fieldKey signs the fields.
 func Token(o *borgrec.Org, fieldKey *ec.PrivateKey, ins ...In) *transaction.Transaction {
+	return TokenWith(o, fieldKey, nil, ins...)
+}
+
+// TokenWith is Token with the outputs bent by mut before the inputs sign
+// them, for near misses.
+func TokenWith(o *borgrec.Org, fieldKey *ec.PrivateKey, mut func(tx *transaction.Transaction), ins ...In) *transaction.Transaction {
 	rec, err := o.Encode()
 	if err != nil {
 		panic(fmt.Sprintf("vectors2: %v", err))
@@ -217,6 +223,9 @@ func Token(o *borgrec.Org, fieldKey *ec.PrivateKey, ins ...In) *transaction.Tran
 		if len(o.Recovery) != 0 {
 			tx.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: mustScript(borgrec.RecoveryScript(o.Recovery))})
 		}
+	}
+	if mut != nil {
+		mut(tx)
 	}
 	return finish(tx, ins)
 }
@@ -349,4 +358,23 @@ func Keep(st *borgrec.Sets) [4]borgrec.SetField {
 		out[k] = borgrec.SetField{Count: uint64(len(st.State[k])), Root: st.State[k].Root()}
 	}
 	return out
+}
+
+// Hide withholds a mined transaction: the view still answers which
+// transaction spent an outpoint, and no longer has that transaction.
+func (m *Mem) Hide(txid [32]byte) { delete(m.txs, txid) }
+
+// Before is the unlock u after one more push made from the signatures: a
+// push the lock never reads.
+func Before(extra func(sigs [][]byte) []byte, u Unlock) Unlock {
+	return func(sigs [][]byte) []byte { return append(push(extra(sigs)), u(sigs)...) }
+}
+
+// SameSig is the first signature again.
+func SameSig(sigs [][]byte) []byte { return sigs[0] }
+
+// OtherSigHash is the first signature with sighash byte 0x01 in place of
+// its own: a push shaped like a signature that signs nothing here.
+func OtherSigHash(sigs [][]byte) []byte {
+	return append(append([]byte(nil), sigs[0][:len(sigs[0])-1]...), 0x01)
 }

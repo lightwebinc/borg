@@ -206,6 +206,9 @@ func (o *Org) cross() error {
 			if len(s.Remove) != 0 || s.Count != uint64(len(s.Add)) {
 				return fmt.Errorf("%w: the first token's %s is its add list", ErrCount, k)
 			}
+			if s.Root != SetRoot(s.Add) {
+				return fmt.Errorf("%w: the first token's %s root is not the root of its add list", ErrSet, k)
+			}
 		}
 	}
 	if !o.IsRoot() && o.Base != o.Prev {

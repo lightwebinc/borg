@@ -241,12 +241,12 @@ func build() (*gen, error) {
 		"org-v2":       "The organization record and the four locking scripts. expect.read is ReadTokenScript's verdict on hex.script: ok, or the refusal.",
 		"step-v2":      "A step against its parent. expect.verdict is the verdict on hex.step given hex.parent: ok, or the refusal. A refused step is not a token: the chain is halted at the parent.",
 		"fold-v2":      "The state after each token of one chain, in the order the tokens were mined, void tokens included. A set whose resolved is false is unresolved.",
-		"spine-v2":     "The canonical walk. Each hex key is a mined transaction and, after the @, the height of its block; expect is the walk from the first token expect.first, with the header tip at the greatest height.",
+		"spine-v2":     "The canonical walk. Each hex key is a mined transaction and, after the @, the height of its block; a key that begins withheld: is a mined transaction the view names as a spender and does not have. expect is the walk from the first token expect.first, with the header tip at the greatest height. A case with hex.parent is a root token judged from bytes: expect.verdict from hex.tx, its parent hex.parent and the transaction hex.anchorTx of the anchor it spends.",
 		"recovery-v2":  "The recovery choice by mined heights, and the walk it gives. Heights are in expect.heights, or after the @ of a hex key.",
 		"origin-v2":    "Two chains under one key are two organizations.",
 		"grant-v2":     "Grant carriers. expect.verdict is the verdict on hex.carrier given hex.tree, the funding tree it spends: ok, or the refusal.",
 		"policy-v2":    "Policy records and effective permissions. In an effective case, input.entries are the current entries of the policy set, each with its record or null where the reader has not got the carrier; expect.permissions is the subject's effective set.",
-		"group-v2":     "Group records. In a line case, input.records are the current records of one group by commitment; expect is the group read from them, or the refusal group-line.",
+		"group-v2":     "Group records. In a line case, input.entries are the current entries of the groups set under the group's identifier, each with its record or null where the reader has not got the carrier; expect is the group read from them, or the refusal group-line.",
 		"page-v2":      "Index pages: the sealing key, a sealed page, and the canonical packing.",
 		"qualifier-v2": "A carrier against the entry that would commit it. expect.counts is false when the carrier's own fields do not give the entry's set, qualifier or organization.",
 	} {
@@ -259,6 +259,7 @@ func build() (*gen, error) {
 	g.recoveryVectors()
 	g.originVectors()
 	g.carrierVectors()
+	g.clauseVectors()
 	return g, g.err
 }
 

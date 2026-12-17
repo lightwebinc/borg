@@ -68,10 +68,10 @@ func spends(tx *transaction.Transaction, vin int, parent *transaction.Transactio
 
 // VerifyInput checks that input vin of tx, which spends an output with the
 // locking script prev and prevSats satoshis, carries a valid signature of
-// each of keys with sighash byte 0x41, and no other signature push. The
-// unlocking script is not held to one form: the pushes are read wherever
-// they are, so a copy of the token with its unlock encoded another way
-// passes exactly when the original does.
+// each of keys with sighash byte 0x41. The unlocking script is not held to
+// one form: the pushes are read wherever they are and every other push is
+// ignored, so a copy of the token with its unlock encoded another way, or
+// with pushes added, passes exactly when the original does.
 func VerifyInput(tx *transaction.Transaction, vin int, prev []byte, prevSats uint64, keys []*ec.PublicKey) error {
 	if vin >= len(tx.Inputs) || tx.Inputs[vin].UnlockingScript == nil {
 		return ErrUnlock
@@ -86,30 +86,26 @@ func VerifyInput(tx *transaction.Transaction, vin int, prev []byte, prevSats uin
 	if err != nil {
 		return ErrUnlock
 	}
+	// Every push that parses as a signature with sighash byte 0x41 is a
+	// candidate, and each key needs one that verifies under it. Every other
+	// push is ignored, whatever it looks like: the lock does not read it,
+	// so it cannot make a mined spend any less the spend of the keys that
+	// signed.
 	var sigs []*ec.Signature
 	for _, c := range chunks {
 		d := c.Data
-		if len(d) < 9 || d[0] != 0x30 {
+		if len(d) < 9 || d[len(d)-1] != SigHashType {
 			continue
 		}
-		sig, err := ec.ParseDERSignature(d[:len(d)-1])
-		if err != nil {
-			continue
+		if sig, err := ec.ParseDERSignature(d[:len(d)-1]); err == nil {
+			sigs = append(sigs, sig)
 		}
-		if d[len(d)-1] != SigHashType {
-			return fmt.Errorf("%w: a signature with sighash byte %#x", ErrUnlock, d[len(d)-1])
-		}
-		sigs = append(sigs, sig)
 	}
-	if len(sigs) != len(keys) {
-		return fmt.Errorf("%w: %d signatures for %d keys", ErrUnlock, len(sigs), len(keys))
-	}
-	used := make([]bool, len(sigs))
 	for _, k := range keys {
 		found := false
-		for i, s := range sigs {
-			if !used[i] && s.Verify(digest, k) {
-				used[i], found = true, true
+		for _, s := range sigs {
+			if s.Verify(digest, k) {
+				found = true
 				break
 			}
 		}
@@ -190,8 +186,11 @@ func checkRootOutputs(tx *transaction.Transaction, o *Org) error {
 	if err != nil {
 		return err
 	}
-	if anchors != 1 || len(tx.Outputs) <= VoutAnchor || tx.Outputs[VoutAnchor].Satoshis != 1 ||
-		!bytes.Equal(*tx.Outputs[VoutAnchor].LockingScript, want) {
+	at := func(vout int, script []byte) bool {
+		return len(tx.Outputs) > vout && tx.Outputs[vout].LockingScript != nil && tx.Outputs[vout].Satoshis == 1 &&
+			bytes.Equal(*tx.Outputs[vout].LockingScript, script)
+	}
+	if anchors != 1 || !at(VoutAnchor, want) {
 		return fmt.Errorf("%w: a root token's second output is its one anchor", ErrLock)
 	}
 	if len(o.Recovery) == 0 {
@@ -203,8 +202,7 @@ func checkRootOutputs(tx *transaction.Transaction, o *Org) error {
 	if want, err = RecoveryScript(o.Recovery); err != nil {
 		return err
 	}
-	if recoveries != 1 || len(tx.Outputs) <= VoutRecovery || tx.Outputs[VoutRecovery].Satoshis != 1 ||
-		!bytes.Equal(*tx.Outputs[VoutRecovery].LockingScript, want) {
+	if recoveries != 1 || !at(VoutRecovery, want) {
 		return fmt.Errorf("%w: a root token's third output is its one recovery anchor", ErrLock)
 	}
 	return nil
@@ -248,7 +246,8 @@ func CheckChainFunding(first *TokenOutput, funding []byte) error {
 // CheckRootTx is a root token of the root's own (`by` [0]) from its bytes,
 // its parent's transaction and the transaction of the anchor it spends.
 // A root step spends the parent's token output (first input) and an anchor
-// (second input); a resume spends an anchor only (first input). resume
+// (second input); a resume spends the anchor of its parent, which is
+// therefore a root token, and nothing else of the chain (first input). resume
 // reports which it is. The inputs are signed by the parent's root key (the
 // old key in a handover); the field by the token's own.
 //
@@ -282,8 +281,8 @@ func CheckRootTx(parentTx, anchorTx, tx *transaction.Transaction) (tok *TokenOut
 	if !spends(tx, anchorIn, anchorTx, VoutAnchor) {
 		return nil, false, fmt.Errorf("%w: a root token spends an anchor", ErrShape)
 	}
-	if resume && !parent.Org.IsRoot() {
-		return nil, false, fmt.Errorf("%w: a resume's parent is a root token", ErrStep)
+	if resume && Txid(anchorTx) != Txid(parentTx) {
+		return nil, false, fmt.Errorf("%w: a resume spends the anchor of its parent, the latest root token", ErrStep)
 	}
 	anchorKey, err := derive(AnchorDerivation, parent.Org.Org)
 	if err != nil {

@@ -49,30 +49,31 @@ type Walked struct {
 func (w *Walked) Root() [32]byte { return w.Spine[len(w.Spine)-1] }
 
 // reaches reports whether the token at txid is root, or follows it through
-// well-formed steps only, each spending its parent's token output.
-func reaches(v View, txid, root [32]byte) bool {
+// well-formed steps only, each spending its parent's token output. held is
+// false when the view lacks a transaction the answer needs.
+func reaches(v View, txid, root [32]byte) (reached, held bool) {
 	for i := 0; i < MaxSafe; i++ {
 		if txid == root {
-			return true
+			return true, true
 		}
 		tx, _, ok := v.Tx(txid)
 		if !ok {
-			return false
+			return false, false
 		}
 		t, err := ReadToken(tx)
 		if err != nil || t.Org.IsRoot() {
-			return false
+			return false, true
 		}
 		parentTx, _, ok := v.Tx(t.Org.Prev)
 		if !ok {
-			return false
+			return false, false
 		}
 		if _, err := CheckStepTx(parentTx, tx); err != nil {
-			return false
+			return false, true
 		}
 		txid = t.Org.Prev
 	}
-	return false
+	return false, true
 }
 
 // Walk follows an organization from the transaction of its seq 0 token to
@@ -107,12 +108,22 @@ func Walk(v View, first [32]byte) *Walked {
 			return w
 		}
 		if spent {
-			if cand, h, ok := v.Tx(nID); ok {
-				if t, err := ReadToken(cand); err == nil && t.Org.IsRoot() && !t.Org.IsRecovery() {
-					if parentTx, _, ok := v.Tx(t.Org.Prev); ok && reaches(v, t.Org.Prev, p) {
-						if _, _, err := CheckRootTx(parentTx, tx, cand); err == nil {
-							nTx, nHeight = cand, h
-						}
+			// A spend the view names and cannot show is no answer: the
+			// spender may be the root token that moves the spine.
+			cand, h, ok := v.Tx(nID)
+			if !ok {
+				return w
+			}
+			if t, err := ReadToken(cand); err == nil && t.Org.IsRoot() && !t.Org.IsRecovery() {
+				// Without every transaction from its parent back to P there
+				// is no telling whether it is on the spine.
+				reached, held := reaches(v, t.Org.Prev, p)
+				if !held {
+					return w
+				}
+				if parentTx, _, ok := v.Tx(t.Org.Prev); reached && ok {
+					if _, _, err := CheckRootTx(parentTx, tx, cand); err == nil {
+						nTx, nHeight = cand, h
 					}
 				}
 			}
@@ -126,10 +137,12 @@ func Walk(v View, first [32]byte) *Walked {
 				return w
 			}
 			if spent {
-				if cand, h, ok := v.Tx(xID); ok {
-					if _, err := CheckRecoveryTx(tx, cand); err == nil {
-						xTx, xHeight = cand, h
-					}
+				cand, h, ok := v.Tx(xID)
+				if !ok {
+					return w
+				}
+				if _, err := CheckRecoveryTx(tx, cand); err == nil {
+					xTx, xHeight = cand, h
 				}
 			}
 		}
@@ -218,7 +231,9 @@ type Folder struct {
 func NewFolder(v View) *Folder { return &Folder{v: v, memo: map[[32]byte]*Sets{}} }
 
 // After is the state after the token at txid, or ok false when the view
-// does not hold the token or one it depends on.
+// does not hold the token or one it depends on, or when a base on the way
+// names a token of another organization: there is then no state to fold
+// onto, and a reader fails closed.
 //
 //   - At seq 0 each set is its add list.
 //   - After a step, each set is the parent's, folded with the step's lists
@@ -229,6 +244,7 @@ func NewFolder(v View) *Folder { return &Folder{v: v, memo: map[[32]byte]*Sets{}
 func (f *Folder) After(txid [32]byte) (*Sets, bool) {
 	// Collect the tokens to fold, oldest dependency last, without recursion.
 	var stack [][32]byte
+	var of *Org
 	next := txid
 	for {
 		if _, done := f.memo[next]; done {
@@ -240,6 +256,12 @@ func (f *Folder) After(txid [32]byte) (*Sets, bool) {
 		}
 		t, err := ReadToken(tx)
 		if err != nil {
+			return nil, false
+		}
+		if of == nil {
+			of = t.Org
+		}
+		if t.Org.Hall != of.Hall || t.Org.Origin != of.Origin {
 			return nil, false
 		}
 		stack = append(stack, next)

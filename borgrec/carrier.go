@@ -144,7 +144,7 @@ func decodeCarrierRecord(k Kind, rec []byte) (*Carrier, error) {
 //  1. shape: one input, which spends an output of tree; one output of the
 //     same value;
 //  2. the record's own rules, for the record its magic claims;
-//  3. never mined: nLockTime at least 4102444800 and a non-final input;
+//  3. never mined: nLockTime exactly 4102444800 and a non-final input;
 //  4. the unlock: one minimal push of one strict signature with sighash
 //     byte 0x41;
 //  5. the lock: the script is, byte for byte, the PushDrop of the record
@@ -181,7 +181,7 @@ func CheckCarrierTx(tx, tree *transaction.Transaction) (*Carrier, error) {
 	}
 	c.Commitment = carrier.Commitment(tx)
 	c.Funding = inputOutpoint(in)
-	if tx.LockTime < CarrierLockTime || in.SequenceNumber == transaction.MaxTxInSequenceNum {
+	if tx.LockTime != CarrierLockTime || in.SequenceNumber == transaction.MaxTxInSequenceNum {
 		return nil, ErrMineable
 	}
 	if err := carrier.CheckUnlocking(tx); err != nil {

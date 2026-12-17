@@ -209,17 +209,22 @@ func TestGroupVectors(t *testing.T) {
 				if borgrec.Commitment(id32(t, str(c.Input["epochKey"]))) != id32(t, str(c.Input["commitment"])) {
 					t.Fatal("the commitment is not the epoch key's")
 				}
-			case c.Input["records"] != nil:
+			case c.Input["entries"] != nil:
 				var rs []borgrec.GroupRecord
-				for _, r := range anyList(c.Input["records"]) {
+				var es []borgrec.Entry
+				for _, r := range anyList(c.Input["entries"]) {
 					rm := r.(map[string]any)
+					es = append(es, borgrec.Entry{Commitment: id32(t, str(rm["commitment"])), Qualifier: raw(t, str(rm["qualifier"]))})
+					if rm["record"] == nil {
+						continue
+					}
 					g, err := borgrec.DecodeGroup(raw(t, str(rm["record"])))
 					if err != nil {
 						t.Fatal(err)
 					}
 					rs = append(rs, borgrec.GroupRecord{Commitment: id32(t, str(rm["commitment"])), Record: g})
 				}
-				st, err := borgrec.ReadGroup(str(c.Input["hall"]), origin36(t, str(c.Input["origin"])), group16(t, str(c.Input["group"])), rs)
+				st, err := borgrec.ReadGroup(str(c.Input["hall"]), origin36(t, str(c.Input["origin"])), group16(t, str(c.Input["group"])), es, rs)
 				if v := verdict(err); v != c.Expect["verdict"] {
 					t.Fatalf("verdict %s (%v), want %v", v, err, c.Expect["verdict"])
 				}
@@ -504,11 +509,16 @@ func TestCarrierRecordRefusals(t *testing.T) {
 	if _, err := lone.Encode(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := borgrec.ReadGroup(head.Hall, head.Origin, lone.Group, []borgrec.GroupRecord{{Record: lone}}); verdict(err) != "group-line" {
+	loneEntry := []borgrec.Entry{{Qualifier: borgrec.GroupQualifier(lone.Group)}}
+	if _, err := borgrec.ReadGroup(head.Hall, head.Origin, lone.Group, loneEntry, []borgrec.GroupRecord{{Record: lone}}); verdict(err) != "group-line" {
 		t.Fatalf("a group with no first record was read: %v", err)
 	}
-	if _, err := borgrec.ReadGroup(head.Hall, head.Origin, lone.Group, nil); verdict(err) != "group-line" {
-		t.Fatal("a group with no record was read")
+	if _, err := borgrec.ReadGroup(head.Hall, head.Origin, lone.Group, nil, nil); verdict(err) != "group-line" {
+		t.Fatal("a group with no entry was read")
+	}
+	// A record no entry of the set names is not part of the group.
+	if _, err := borgrec.ReadGroup(head.Hall, head.Origin, lone.Group, nil, []borgrec.GroupRecord{{Record: lone}}); verdict(err) != "group-line" {
+		t.Fatal("a record outside the set was read")
 	}
 	// Wrap entries.
 	eid := borgrec.EpochID(vectors2.Hall, head.Origin, [16]byte{}, 0, [32]byte{7})

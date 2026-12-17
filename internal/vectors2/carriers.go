@@ -149,6 +149,8 @@ func (g *gen) carrierVectors() {
 	emit("grant-v2", "locked-to-another-key", "the output is locked to, and its fields signed by, a key that is not the record's issuer",
 		CarrierTx(Root, enc(grant(Root, rootTree, 6, Alice, true, nil)), rootTree, 6, CarrierOpts{Lock: &dev}), rootTree, "lock")
 	zero := uint32(0)
+	above := uint32(borgrec.CarrierLockTime + 1)
+	emit("grant-v2", "lock-time-above", "nLockTime 4102444801: the lock time is exactly 4102444800", CarrierTx(Root, enc(grant(Root, rootTree, 8, Alice, true, nil)), rootTree, 8, CarrierOpts{LockTime: &above}), rootTree, "mineable")
 	emit("grant-v2", "mineable", "nLockTime 0", CarrierTx(Root, enc(grant(Root, rootTree, 7, Alice, true, nil)), rootTree, 7, CarrierOpts{LockTime: &zero}), rootTree, "mineable")
 	withRole := *gA
 	withRole.Fields = map[string][]byte{"expiry": gA.Fields["expiry"], "scope": gA.Fields["scope"], "role": gA.Fields["scope"]}
@@ -337,14 +339,22 @@ func (g *gen) carrierVectors() {
 	g.check("epoch id of the record", g2.EpochID() == e1 && g0.EpochID() == e0 && e0 != e1 &&
 		borgrec.EpochID(Hall, elsewhere, team, 1, c1) != e1)
 
+	withheld := map[*borgrec.Carrier]bool{}
 	line := func(name, note string, reason string, wantMembers [][]byte, wantEpoch uint64, cs ...*borgrec.Carrier) *borgrec.GroupState {
 		var rs []borgrec.GroupRecord
-		var in []map[string]string
+		var es []borgrec.Entry
+		var in []map[string]any
 		for _, c := range cs {
-			rs = append(rs, borgrec.GroupRecord{Commitment: c.Commitment, Record: c.Group})
-			in = append(in, map[string]string{"commitment": hx(c.Commitment[:]), "record": hx(c.Record)})
+			_, e, _ := c.Entry()
+			es = append(es, e)
+			row := map[string]any{"commitment": hx(c.Commitment[:]), "qualifier": hx(e.Qualifier), "record": nil}
+			if !withheld[c] {
+				rs = append(rs, borgrec.GroupRecord{Commitment: c.Commitment, Record: c.Group})
+				row["record"] = hx(c.Record)
+			}
+			in = append(in, row)
 		}
-		st, err := borgrec.ReadGroup(Hall, origin, team, rs)
+		st, err := borgrec.ReadGroup(Hall, origin, team, es, rs)
 		e := map[string]any{"verdict": g.want("group "+name, err, reason)}
 		if err == nil {
 			ms := make([]string, len(st.Members))
@@ -355,7 +365,7 @@ func (g *gen) carrierVectors() {
 			e["members"], e["epoch"], e["gseq"], e["epochId"], e["commitment"] = ms, st.Tip.Epoch, st.Tip.Seq, hx(id[:]), hx(st.Tip.Commitment[:])
 			g.check("group "+name+" members", fmt.Sprint(st.Members) == fmt.Sprint(keysOf(wantMembers...)) && st.Tip.Epoch == wantEpoch)
 		}
-		g.add("group-v2", Case{Name: name, Note: note, Input: map[string]any{"hall": Hall, "origin": hx(origin[:]), "group": hx(team[:]), "records": in}, Expect: e})
+		g.add("group-v2", Case{Name: name, Note: note, Input: map[string]any{"hall": Hall, "origin": hx(origin[:]), "group": hx(team[:]), "entries": in}, Expect: e})
 		return st
 	}
 	full := line("line", "three records form one line: the removed member is out and epoch 1 is current", "ok", [][]byte{custody, Alice.Pub()}, 1, g2c, g0c, g1c)
@@ -365,6 +375,9 @@ func (g *gen) carrierVectors() {
 	line("gap", "gseq 0 and gseq 2 with nothing between", "group-line", nil, 0, g0c, g2c)
 	line("prev-is-not-the-record-before", "the record at gseq 2 follows the other gseq 1", "group-line", nil, 0, g0c, g1xc, g2c)
 	line("no-first-record", "", "group-line", nil, 0, g1c, g2c)
+	withheld[g2c] = true
+	line("entry-without-its-record", "the groups set holds three entries of the group and the reader has the records of two: a host that withholds the record that rotated would otherwise leave a shorter line that reads well", "group-line", nil, 0, g0c, g1c, g2c)
+	withheld[g2c] = false
 	if full != nil && short != nil {
 		named := func(st *borgrec.GroupState, c *borgrec.Carrier) bool {
 			return borgrec.CheckEpochRecord(st.Line[c.Wrap.Epoch*2].Record, c.Wrap) == nil && st.Names(c.Commitment, c.Wrap.Epoch, c.Head.Issuer)

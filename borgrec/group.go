@@ -333,18 +333,36 @@ func (s *GroupState) Names(commitment [32]byte, epoch uint64, issuer []byte) boo
 }
 
 // ReadGroup reads one group of the organization [hall, origin] from the
-// records its current entries of the groups set name. The records must form
+// current entries of the groups set and the records a reader holds, by
+// commitment. Every entry under the group's identifier needs its record: a
+// host that withholds one would otherwise leave a shorter line that reads
+// well, with a removed member back and an old epoch current. A record no
+// entry names is not current and is ignored. The records must form
 // exactly one line from gseq 0 by prev, each the successor of the one
 // before (CheckGroupTransition), and each member list must fold to the
 // count and root its record declares. If they do not (two records at one
 // gseq, a gap, a record whose prev is not the record before it, a record of
 // another group or organization), the whole group fails closed: the error is
 // ErrLine, the group has no members and keys nothing.
-func ReadGroup(hall string, origin [OriginLen]byte, group [GroupIDLen]byte, records []GroupRecord) (*GroupState, error) {
-	if len(records) == 0 {
+func ReadGroup(hall string, origin [OriginLen]byte, group [GroupIDLen]byte, entries []Entry, records []GroupRecord) (*GroupState, error) {
+	have := map[[32]byte]*Group{}
+	for _, r := range records {
+		have[r.Commitment] = r.Record
+	}
+	var line []GroupRecord
+	for _, e := range entries {
+		if !bytes.Equal(e.Qualifier, group[:]) {
+			continue
+		}
+		g := have[e.Commitment]
+		if g == nil {
+			return nil, fmt.Errorf("%w: an entry of the group whose record is not held", ErrLine)
+		}
+		line = append(line, GroupRecord{Commitment: e.Commitment, Record: g})
+	}
+	if len(line) == 0 {
 		return nil, fmt.Errorf("%w: no record", ErrLine)
 	}
-	line := append([]GroupRecord(nil), records...)
 	sort.SliceStable(line, func(i, j int) bool { return line[i].Record.Seq < line[j].Record.Seq })
 	set := map[string]bool{}
 	for i, r := range line {

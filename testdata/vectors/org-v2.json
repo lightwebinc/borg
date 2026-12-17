@@ -145,6 +145,13 @@
       "expect": {
         "encode": "permission"
       }
+    },
+    {
+      "name": "first-token-root-not-its-add-list",
+      "note": "at seq 0 each set is its add list, so its root is that list's",
+      "expect": {
+        "encode": "set"
+      }
     }
   ]
 }
