@@ -1020,8 +1020,10 @@ A hall's topic is `tm_borg_<name>_<suffix>` and its **hall identifier** is
 
 - `<name>` is 1 to 31 bytes of lowercase ASCII letters and single
   underscores, starting and ending with a letter;
-- `<suffix>` is exactly 10 lowercase ASCII letters, drawn uniformly at
-  random once by whoever creates the hall.
+- `<suffix>` is exactly 10 lowercase ASCII letters, either drawn uniformly
+  at random once by whoever creates the hall, or derived by a principal's
+  wallet (bcommon `principal`, hall `org_<suffix>`). Hosts and readers see
+  10 letters either way and treat both alike.
 
 The identifier is 12 to 42 bytes and splits at its last underscore. It is
 what every record's `hall` carries.
