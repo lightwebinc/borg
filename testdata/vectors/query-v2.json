@@ -1,0 +1,740 @@
+{
+  "vectors": "query-v2",
+  "note": "ls_borg's questions, asked of the host after every index-v2 case, at the last case's tip. expect.verdict is ok or the refusal question; expect.answer an output list (each output's txid, index and context) or a freeform result. Token transactions carry no funding input and no change.",
+  "cases": [
+    {
+      "name": "org",
+      "note": "the latest root token and the tip",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 107,
+                "role": "root-tip",
+                "seq": 5,
+                "status": "live"
+              },
+              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "org-b",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337601000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 108,
+                "role": "root-tip",
+                "seq": 0,
+                "status": "live"
+              },
+              "txid": "b3b6326f8aebfbf99cc92372aa3a190f97e16196d215032bfc2580702f85f6f6",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "org-unknown",
+      "note": "an origin the host holds nothing of: no outputs",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "000000000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "path",
+      "note": "from the first token",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 101,
+                "seq": 0,
+                "status": "live"
+              },
+              "txid": "2d6f3e3d466f17e5aaa68838908fedee4ec8b64bee333337d50e4aeb093a8a9e",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 102,
+                "seq": 1,
+                "status": "live"
+              },
+              "txid": "4ba83e7a2e0b5ceb35e1651ce437e6ec927920d95cc32d91977c79c2df3be51e",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 103,
+                "seq": 2,
+                "status": "live"
+              },
+              "txid": "636576f9efad699d152f8b818c0501a80d75ad9134418aa3b9ec768de9a2001d",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 104,
+                "seq": 3,
+                "status": "live"
+              },
+              "txid": "2474d3d126293ed403c379ebd45fe441a985ac0a0bbe2c045776248f9df0406b",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 106,
+                "seq": 4,
+                "status": "live"
+              },
+              "txid": "1eeed65a74f2e2575cce50bd641e81c854943745cd5cef8ca5156e44c13ea5b7",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 107,
+                "seq": 5,
+                "status": "live"
+              },
+              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "path-from-the-latest-root-token",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 107,
+                "seq": 5,
+                "status": "live"
+              },
+              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "path-from-a-step",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "token": "636576f9efad699d152f8b818c0501a80d75ad9134418aa3b9ec768de9a2001d"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 103,
+                "seq": 2,
+                "status": "live"
+              },
+              "txid": "636576f9efad699d152f8b818c0501a80d75ad9134418aa3b9ec768de9a2001d",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 104,
+                "seq": 3,
+                "status": "live"
+              },
+              "txid": "2474d3d126293ed403c379ebd45fe441a985ac0a0bbe2c045776248f9df0406b",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 106,
+                "seq": 4,
+                "status": "live"
+              },
+              "txid": "1eeed65a74f2e2575cce50bd641e81c854943745cd5cef8ca5156e44c13ea5b7",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 107,
+                "seq": 5,
+                "status": "live"
+              },
+              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "path-page",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "limit": 2,
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 101,
+                "seq": 0,
+                "status": "live"
+              },
+              "txid": "2d6f3e3d466f17e5aaa68838908fedee4ec8b64bee333337d50e4aeb093a8a9e",
+              "vout": 0
+            },
+            {
+              "context": {
+                "height": 102,
+                "more": true,
+                "seq": 1,
+                "status": "live"
+              },
+              "txid": "4ba83e7a2e0b5ceb35e1651ce437e6ec927920d95cc32d91977c79c2df3be51e",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "path-from-voided",
+      "note": "a voided token is on no path: no outputs",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "set-roll",
+      "input": {
+        "query": {
+          "class": "set",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "set": "roll"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "count": 3,
+            "entries": [
+              {
+                "commitment": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
+                "qualifier": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
+                "status": "current"
+              },
+              {
+                "commitment": "dbcb424cfeedc330b9b55b4559a8c028547a1a2897b82fad73ba62bb72642fad",
+                "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                "status": "missing"
+              },
+              {
+                "commitment": "f0cde54ecdde6d56abf84ebb4bd5260e758d3a1061999206a421dc3b093b2ebc",
+                "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                "status": "mismatch"
+              }
+            ],
+            "resolved": true,
+            "root": "596237f854afaff570b107f3f33c436b1af93f66aed8294e5941a9a8e4bdbd1c",
+            "set": "roll",
+            "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "set-roll-page",
+      "input": {
+        "query": {
+          "class": "set",
+          "hall": "example_hall_vkqzmtrwxp",
+          "limit": 1,
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "set": "roll"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "count": 3,
+            "entries": [
+              {
+                "commitment": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
+                "qualifier": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
+                "status": "current"
+              }
+            ],
+            "next": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
+            "resolved": true,
+            "root": "596237f854afaff570b107f3f33c436b1af93f66aed8294e5941a9a8e4bdbd1c",
+            "set": "roll",
+            "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "set-roll-at-voided",
+      "note": "the state after a voided token",
+      "input": {
+        "query": {
+          "class": "set",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "set": "roll",
+          "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "count": 2,
+            "entries": [
+              {
+                "commitment": "dbcb424cfeedc330b9b55b4559a8c028547a1a2897b82fad73ba62bb72642fad",
+                "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                "status": "missing"
+              },
+              {
+                "commitment": "f0cde54ecdde6d56abf84ebb4bd5260e758d3a1061999206a421dc3b093b2ebc",
+                "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                "status": "mismatch"
+              }
+            ],
+            "resolved": true,
+            "root": "e2ec753cff49d287c60625ac05cfcc96f65229e8f936bf6bd291a78b9d3082aa",
+            "set": "roll",
+            "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "set-roll-at-resume",
+      "note": "the unresolved roll of the resume",
+      "input": {
+        "query": {
+          "class": "set",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "set": "roll",
+          "token": "1eeed65a74f2e2575cce50bd641e81c854943745cd5cef8ca5156e44c13ea5b7"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "count": 3,
+            "entries": [],
+            "resolved": false,
+            "root": "af75dfc98e0a5278831c6724eee62d9579ff181f5ebbcb14fc3dedf7cb44f8a2",
+            "set": "roll",
+            "token": "1eeed65a74f2e2575cce50bd641e81c854943745cd5cef8ca5156e44c13ea5b7"
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "set-groups",
+      "input": {
+        "query": {
+          "class": "set",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "set": "groups"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "count": 2,
+            "entries": [
+              {
+                "commitment": "1ff1a676244c7f83e875958ffa61ab58c8f78229dd3e7d1e158d60da5edee977",
+                "qualifier": "bd1f3e574fa279362425628b8820c94400000000",
+                "status": "current"
+              },
+              {
+                "commitment": "ff645a3a9634bfe80d49f870f7ffe0ead809f5e898f3bb2a4e36f0037a61081f",
+                "qualifier": "bd1f3e574fa279362425628b8820c94400000000",
+                "status": "current"
+              }
+            ],
+            "resolved": true,
+            "root": "96a3a6d1a95a4c5448e28d9b94e5e54a115eb406f5059d3cbb466d1b99df6939",
+            "set": "groups",
+            "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "carrier-committed",
+      "input": {
+        "query": {
+          "class": "carrier",
+          "commitment": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "kind": "grant",
+                "status": "current"
+              },
+              "txid": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "carrier-uncommitted",
+      "input": {
+        "query": {
+          "class": "carrier",
+          "commitment": "11e7423cb9e1305f6e48ceda594c4249ff9a79321a13683e84816791128b2a6e",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "kind": "grant",
+                "status": "uncommitted"
+              },
+              "txid": "11e7423cb9e1305f6e48ceda594c4249ff9a79321a13683e84816791128b2a6e",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "carrier-of-another-organization",
+      "input": {
+        "query": {
+          "class": "carrier",
+          "commitment": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337601000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "group",
+      "input": {
+        "query": {
+          "class": "group",
+          "group": "bd1f3e574fa279362425628b8820c944",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "epoch": 0,
+                "gseq": 0,
+                "kind": "record",
+                "reports": [
+                  "custody-missing",
+                  "custody-stale"
+                ],
+                "status": "ok"
+              },
+              "txid": "1ff1a676244c7f83e875958ffa61ab58c8f78229dd3e7d1e158d60da5edee977",
+              "vout": 0
+            },
+            {
+              "context": {
+                "epoch": 0,
+                "gseq": 1,
+                "kind": "record",
+                "reports": [
+                  "custody-missing",
+                  "custody-stale"
+                ],
+                "status": "ok"
+              },
+              "txid": "ff645a3a9634bfe80d49f870f7ffe0ead809f5e898f3bb2a4e36f0037a61081f",
+              "vout": 0
+            },
+            {
+              "context": {
+                "kind": "wrap",
+                "status": "ok"
+              },
+              "txid": "c892537831341d9b868450f3f585b65f82f758a7eddf58e1aee166b0486f9aba",
+              "vout": 0
+            },
+            {
+              "context": {
+                "kind": "wrap",
+                "status": "ok"
+              },
+              "txid": "22668cc5fb66ab156ccbff487becb8b0772e9257cd2c5b2bc54d8dabeb0262a0",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "origins-root",
+      "input": {
+        "query": {
+          "class": "origins",
+          "hall": "example_hall_vkqzmtrwxp",
+          "key": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "origins": [
+              "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+              "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337601000000"
+            ]
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "origins-new-root",
+      "input": {
+        "query": {
+          "class": "origins",
+          "hall": "example_hall_vkqzmtrwxp",
+          "key": "03cb144659ef300200912762786a173663150592d78f4408390c47e9956d9a6c31"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "origins": [
+              "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+            ]
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "unknown-class",
+      "input": {
+        "query": {
+          "class": "history",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "field-the-class-does-not-take",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "set": "roll"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "upper-case-hex",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b83376000000AB"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "unknown-field",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "history": true,
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "limit-above-the-bound",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "limit": 257,
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "origin-missing",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "bad-hall",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "Not_A_Hall",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    }
+  ]
+}
