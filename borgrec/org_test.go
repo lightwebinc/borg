@@ -227,7 +227,7 @@ func TestOrgSize(t *testing.T) {
 	role := string(bytes.Repeat([]byte("r"), 64))
 	widest := map[borgrec.SetKind][]byte{
 		borgrec.SetRoll: vectors2.Root.Pub(), borgrec.SetPolicy: borgrec.PolicyQualifier(borgrec.KindBinding, role),
-		borgrec.SetGroups: make([]byte, 16), borgrec.SetIndex: nil,
+		borgrec.SetGroups: make([]byte, 20), borgrec.SetIndex: nil,
 	}
 	all := full()
 	for k := borgrec.SetRoll; k <= borgrec.SetIndex; k++ {

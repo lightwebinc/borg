@@ -232,7 +232,7 @@ func (c *Carrier) Entry() (SetKind, Entry, bool) {
 		e.Qualifier = PolicyQualifier(byte(c.Policy.Kind), c.Policy.Role)
 		return SetPolicy, e, true
 	case KindGroup:
-		e.Qualifier = GroupQualifier(c.Group.Group)
+		e.Qualifier = GroupQualifier(c.Group.Group, uint32(c.Group.Epoch))
 		return SetGroups, e, true
 	case KindPage:
 		return SetIndex, e, true

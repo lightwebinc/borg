@@ -179,12 +179,12 @@ func (o *Org) cross() error {
 	if (n == 0 && o.Quorum != 0) || (n > 0 && (o.Quorum < 1 || o.Quorum > n)) {
 		return fmt.Errorf("%w: quorum is 0 with no signers, else 1 to their number", ErrSigners)
 	}
-	if bytes.Equal(o.Recovery, o.Org) {
-		return fmt.Errorf("%w: the recovery key is the root key", ErrIdentity)
-	}
 	custody, err := CustodyKey(o.Org)
 	if err != nil {
 		return err
+	}
+	if bytes.Equal(o.Recovery, o.Org) || bytes.Equal(o.Recovery, custody) {
+		return fmt.Errorf("%w: the recovery key is the root key or its custody key", ErrIdentity)
 	}
 	for _, s := range o.Signers {
 		if bytes.Equal(s.Key, o.Org) || bytes.Equal(s.Key, o.Recovery) || bytes.Equal(s.Key, custody) {

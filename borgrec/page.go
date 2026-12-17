@@ -295,8 +295,13 @@ func ParsePlain(b []byte) ([]IndexEntry, error) {
 	return out, nil
 }
 
+// aad is a page's additional data: hall || origin. A page opens only as a
+// page of its own organization.
+func (p *Page) aad() []byte { return append([]byte(p.Hall), p.Origin[:]...) }
+
 // Seal seals entries into p.Sealed under the sealing key of the page's
-// group and epoch, with the page's nonce and no additional data.
+// group and epoch, with the page's nonce and additional data hall ||
+// origin.
 func (p *Page) Seal(epochKey [32]byte, entries []IndexEntry) error {
 	plain, err := PagePlain(entries)
 	if err != nil {
@@ -310,7 +315,7 @@ func (p *Page) Seal(epochKey [32]byte, entries []IndexEntry) error {
 	if err != nil {
 		return err
 	}
-	p.Sealed = a.Seal(nil, p.Nonce[:], plain, nil)
+	p.Sealed = a.Seal(nil, p.Nonce[:], plain, p.aad())
 	return nil
 }
 
@@ -324,7 +329,7 @@ func (p *Page) Open(epochKey [32]byte) ([]IndexEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := a.Open(nil, p.Nonce[:], p.Sealed, nil)
+	plain, err := a.Open(nil, p.Nonce[:], p.Sealed, p.aad())
 	if err != nil {
 		return nil, fmt.Errorf("%w: the page does not open under this epoch key", ErrPage)
 	}

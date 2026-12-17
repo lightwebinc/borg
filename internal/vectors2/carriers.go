@@ -296,6 +296,9 @@ func (g *gen) carrierVectors() {
 	c0, c1 := borgrec.Commitment(k0), borgrec.Commitment(k1)
 	e0 := borgrec.EpochID(Hall, origin, team, 0, c0)
 	e1 := borgrec.EpochID(Hall, origin, team, 1, c1)
+	r0 := must(borgrec.ReceivingKey(k0, Hall, origin, team, 0)).PubKey().Compressed()
+	r1 := must(borgrec.ReceivingKey(k1, Hall, origin, team, 1)).PubKey().Compressed()
+	r2 := must(borgrec.ReceivingKey(Label("epoch-key/2"), Hall, origin, team, 2)).PubKey().Compressed()
 	keysOf := func(ks ...[]byte) [][]byte {
 		out := append([][]byte(nil), ks...)
 		sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i], out[j]) < 0 })
@@ -313,17 +316,17 @@ func (g *gen) carrierVectors() {
 	w0 := wrapRec(Root, 0, e0, k0, custody, Alice.Pub())
 	w0c := emit("group-v2", "wrap-epoch-0", "the epoch 0 key to both first members", CarrierTx(Root, enc(w0), gTree, 0, CarrierOpts{}), gTree, "ok")
 	g0 := &borgrec.Group{Head: head(Root), Group: team, Name: "Team", Commitment: c0, Add: keysOf(custody, Alice.Pub()), Count: 2,
-		Members: borgrec.MembersRoot(keysOf(custody, Alice.Pub())), Wraps: [][32]byte{w0c.Commitment}, Created: Created}
+		Members: borgrec.MembersRoot(keysOf(custody, Alice.Pub())), Wraps: [][32]byte{w0c.Commitment}, Created: Created, Receive: r0}
 	g0c := emit("group-v2", "record-gseq-0", "the group's first record: epoch 0, the custody key and one member", CarrierTx(Root, enc(g0), gTree, 1, CarrierOpts{}), gTree, "ok")
 	w1 := wrapRec(dev, 0, e0, k0, Bob.Pub())
 	w1c := emit("group-v2", "wrap-to-an-added-member", "a signer that holds the group's permission releases the epoch 0 key to the member it adds", CarrierTx(dev, enc(w1), dTree, 0, CarrierOpts{}), dTree, "ok")
 	g1 := &borgrec.Group{Head: head(dev), Group: team, Seq: 1, Prev: g0c.Commitment, Name: "Team", Commitment: c0, Add: keysOf(Bob.Pub()), Count: 3,
-		Members: borgrec.MembersRoot(keysOf(custody, Alice.Pub(), Bob.Pub())), Wraps: [][32]byte{w1c.Commitment}, Created: Created + 60}
+		Members: borgrec.MembersRoot(keysOf(custody, Alice.Pub(), Bob.Pub())), Wraps: [][32]byte{w1c.Commitment}, Created: Created + 60, Receive: r0}
 	g1c := emit("group-v2", "record-gseq-1-adds", "a member joins in the same epoch", CarrierTx(dev, enc(g1), dTree, 1, CarrierOpts{}), dTree, "ok")
 	w2 := wrapRec(Root, 1, e1, k1, custody, Alice.Pub())
 	w2c := emit("group-v2", "wrap-epoch-1", "", CarrierTx(Root, enc(w2), gTree, 2, CarrierOpts{}), gTree, "ok")
 	g2 := &borgrec.Group{Head: head(Root), Group: team, Seq: 2, Prev: g1c.Commitment, Name: "Team", Epoch: 1, EpochSeq: 2, Commitment: c1, Remove: keysOf(Bob.Pub()), Count: 2,
-		Members: borgrec.MembersRoot(keysOf(custody, Alice.Pub())), Wraps: [][32]byte{w2c.Commitment}, Created: Created + 120}
+		Members: borgrec.MembersRoot(keysOf(custody, Alice.Pub())), Wraps: [][32]byte{w2c.Commitment}, Created: Created + 120, Receive: r1}
 	g2c := emit("group-v2", "record-gseq-2-removes", "a removal begins epoch 1 with a new commitment", CarrierTx(Root, enc(g2), gTree, 3, CarrierOpts{}), gTree, "ok")
 	// A second record at gseq 1, and a wrap of epoch 1 nobody names.
 	g1x := *g1
@@ -336,16 +339,34 @@ func (g *gen) carrierVectors() {
 	g.add("group-v2", Case{Name: "epoch-id", Note: "SHA-256(hall || origin || group || epoch as 4 bytes big endian || commitment)",
 		Input:  map[string]any{"hall": Hall, "origin": hx(origin[:]), "group": hx(team[:]), "epoch": 1, "commitment": hx(c1[:]), "epochKey": hx(k1[:])},
 		Expect: map[string]any{"epochId": hx(e1[:]), "releaseKeyId": hx(func() []byte { id := borgrec.ReleaseKeyID(e1, 1); return id[:] }()), "invoice": borgrec.ReleaseInvoice(e1, 1)}})
+	g.add("group-v2", Case{Name: "receiving-key", Note: "HKDF-SHA-256(ikm = epoch key, salt = hall || origin || group || epoch as 4 bytes big endian, info \"borg group receiving v2\"), 32 bytes mod n: the private half; expect.receive is its public key, which the epoch's group records carry",
+		Input:  map[string]any{"hall": Hall, "origin": hx(origin[:]), "group": hx(team[:]), "epoch": 1, "epochKey": hx(k1[:])},
+		Expect: map[string]any{"receive": hx(r1)}})
+	anyoneRecv := *g0
+	anyoneRecv.Receive = borgrec.AnyoneKey()
+	_, err = anyoneRecv.Encode()
+	g.want("anyone receive", err, "identity")
+	// The bytes of g0 with its receiving key swapped for the anyone key, as
+	// a writer that skips the check would send them.
+	g0b := enc(g0)
+	anyBytes := bytes.Replace(g0b, r0, borgrec.AnyoneKey(), 1)
+	g.check("anyone receive bytes", !bytes.Equal(anyBytes, g0b))
+	_, err = borgrec.DecodeGroup(anyBytes)
+	g.add("group-v2", Case{Name: "record-receive-is-the-anyone-key", Hex: map[string]string{"record": hx(anyBytes)}, Expect: map[string]any{"decode": g.want("anyone receive decode", err, "identity")}})
 	g.check("epoch id of the record", g2.EpochID() == e1 && g0.EpochID() == e0 && e0 != e1 &&
 		borgrec.EpochID(Hall, elsewhere, team, 1, c1) != e1)
 
 	withheld := map[*borgrec.Carrier]bool{}
+	requalified := map[*borgrec.Carrier][]byte{}
 	line := func(name, note string, reason string, wantMembers [][]byte, wantEpoch uint64, cs ...*borgrec.Carrier) *borgrec.GroupState {
 		var rs []borgrec.GroupRecord
 		var es []borgrec.Entry
 		var in []map[string]any
 		for _, c := range cs {
 			_, e, _ := c.Entry()
+			if q, ok := requalified[c]; ok {
+				e.Qualifier = q
+			}
 			es = append(es, e)
 			row := map[string]any{"commitment": hx(c.Commitment[:]), "qualifier": hx(e.Qualifier), "record": nil}
 			if !withheld[c] {
@@ -369,7 +390,7 @@ func (g *gen) carrierVectors() {
 		return st
 	}
 	full := line("line", "three records form one line: the removed member is out and epoch 1 is current", "ok", [][]byte{custody, Alice.Pub()}, 1, g2c, g0c, g1c)
-	short := line("line-with-the-rotation-removed", "the entry of the record that rotated is removed from the groups set: the earlier epoch is current again, and the member it removed is back", "ok",
+	short := line("line-with-the-rotation-removed", "the groups set without the entry of the record that rotated. Only a root token can leave this state, since a step that removes a group record adds one of a higher epoch; read from the entries, the earlier epoch is current and the member it removed is back. Members and senders who saw epoch 1 refuse it", "ok",
 		[][]byte{custody, Alice.Pub(), Bob.Pub()}, 0, g0c, g1c)
 	line("fork", "two records at gseq 1: the whole group fails closed", "group-line", nil, 0, g0c, g1c, g1xc)
 	line("gap", "gseq 0 and gseq 2 with nothing between", "group-line", nil, 0, g0c, g2c)
@@ -378,6 +399,9 @@ func (g *gen) carrierVectors() {
 	withheld[g2c] = true
 	line("entry-without-its-record", "the groups set holds three entries of the group and the reader has the records of two: a host that withholds the record that rotated would otherwise leave a shorter line that reads well", "group-line", nil, 0, g0c, g1c, g2c)
 	withheld[g2c] = false
+	requalified[g2c] = borgrec.GroupQualifier(team, 7)
+	line("entry-epoch-not-its-records", "the entry that commits the gseq 2 record says epoch 7 and the record says 1: a step judged by the entry's epoch would not be the step the record makes", "group-line", nil, 0, g0c, g1c, g2c)
+	delete(requalified, g2c)
 	if full != nil && short != nil {
 		named := func(st *borgrec.GroupState, c *borgrec.Carrier) bool {
 			return borgrec.CheckEpochRecord(st.Line[c.Wrap.Epoch*2].Record, c.Wrap) == nil && st.Names(c.Commitment, c.Wrap.Epoch, c.Head.Issuer)
@@ -401,7 +425,12 @@ func (g *gen) carrierVectors() {
 			n.Remove, n.Add, n.Count, n.Epoch, n.EpochSeq = nil, keysOf(Carol.Pub()), 4, 0, 0
 		}},
 		{"transition-wrong-prev", "", "step", func(n *borgrec.Group) { n.Prev = g0c.Commitment }},
-		{"transition-epoch-skips", "", "step", func(n *borgrec.Group) { n.Epoch = 2 }},
+		{"transition-epoch-rises-by-two", "a step that removes a rotation adds a record above every epoch it removes, so an epoch may rise by more than one", "ok", func(n *borgrec.Group) { n.Epoch = 2; n.Receive = r2 }},
+		{"transition-new-epoch-with-the-old-receiving-key", "", "rotation", func(n *borgrec.Group) { n.Receive = r0 }},
+		{"transition-same-epoch-another-receiving-key", "", "rotation", func(n *borgrec.Group) {
+			n.Remove, n.Add, n.Count, n.Epoch, n.EpochSeq, n.Commitment = nil, keysOf(Carol.Pub()), 4, 0, 0, c0
+			n.Members = borgrec.MembersRoot(keysOf(custody, Alice.Pub(), Bob.Pub(), Carol.Pub()))
+		}},
 		{"transition-count", "", "count", func(n *borgrec.Group) { n.Count = 3 }},
 		{"transition-another-organization", "", "step", func(n *borgrec.Group) { n.Origin = elsewhere }},
 	} {
@@ -411,6 +440,10 @@ func (g *gen) carrierVectors() {
 		g.add("group-v2", Case{Name: c.name, Note: c.note, Hex: map[string]string{"prev": hx(g1c.Record), "prevCommitment": hx(g1c.Commitment[:]), "next": hx(enc(&n))},
 			Expect: map[string]any{"verdict": g.want(c.name, err, c.reason)}})
 	}
+	fall := *g2
+	fall.Seq, fall.Prev, fall.Epoch, fall.EpochSeq, fall.Commitment, fall.Receive, fall.Remove, fall.Add = 3, g2c.Commitment, 0, 3, c0, r0, nil, nil
+	g.add("group-v2", Case{Name: "transition-epoch-falls", Hex: map[string]string{"prev": hx(g2c.Record), "prevCommitment": hx(g2c.Commitment[:]), "next": hx(enc(&fall))},
+		Expect: map[string]any{"verdict": g.want("epoch falls", borgrec.CheckGroupTransition(g2, g2c.Commitment, &fall), "step")}})
 	g.add("group-v2", Case{Name: "transition-ok", Hex: map[string]string{"prev": hx(g1c.Record), "prevCommitment": hx(g1c.Commitment[:]), "next": hx(g2c.Record)},
 		Expect: map[string]any{"verdict": g.want("transition", borgrec.CheckGroupTransition(g1, g1c.Commitment, g2), "ok")}})
 
@@ -454,8 +487,8 @@ func (g *gen) carrierVectors() {
 	for _, e := range entries {
 		all = append(all, map[string]any{"app": e.App, "unit": e.Unit, "key": hx(e.Key), "label": e.Label, "added": e.Added})
 	}
-	g.add("page-v2", Case{Name: "sealing-and-packing", Note: "the sealing key is HKDF-SHA-256 of the epoch key, no salt, info \"borg index v2\" || group || epoch (4 bytes big endian). Entries sorted by (app, unit) as bytes fill pages in order, each taking entries until the next would not fit in 3,840 bytes; each plaintext is the CBOR map {0: entries} padded with zero bytes, sealed by AES-256-GCM with no additional data",
-		Input:  map[string]any{"epochKey": hx(ik[:]), "group": hx(idx[:]), "epoch": 3, "entries": all},
+	g.add("page-v2", Case{Name: "sealing-and-packing", Note: "the sealing key is HKDF-SHA-256 of the epoch key, no salt, info \"borg index v2\" || group || epoch (4 bytes big endian). Entries sorted by (app, unit) as bytes fill pages in order, each taking entries until the next would not fit in 3,840 bytes; each plaintext is the CBOR map {0: entries} padded with zero bytes, sealed by AES-256-GCM with no additional data Each page is sealed with AES-256-GCM, additional data hall || origin",
+		Input:  map[string]any{"epochKey": hx(ik[:]), "hall": Hall, "origin": hx(origin[:]), "group": hx(idx[:]), "epoch": 3, "entries": all},
 		Expect: map[string]any{"sealingKey": hx(sk[:]), "pages": packed}})
 	// The largest entry is at most 330 bytes, and 11 of them fit a page.
 	big := borgrec.IndexEntry{App: string(bytes.Repeat([]byte("a"), 16)), Key: Root.Pub(), Label: string(bytes.Repeat([]byte("l"), 128)), Added: borgrec.MaxSafe}
@@ -508,13 +541,13 @@ func (g *gen) carrierVectors() {
 		{"definition-under-another-role", "", cPol, borgrec.SetPolicy, borgrec.PolicyQualifier(borgrec.KindDefinition, "archivist"), origin, false},
 		{"definition-entered-as-a-binding", "", cPol, borgrec.SetPolicy, borgrec.PolicyQualifier(borgrec.KindBinding, "moderator"), origin, false},
 		{"binding-entered-as-a-definition", "", cBindGroup, borgrec.SetPolicy, borgrec.PolicyQualifier(borgrec.KindDefinition, "moderator"), origin, false},
-		{"group-record-under-its-group", "", g0c, borgrec.SetGroups, borgrec.GroupQualifier(team), origin, true},
-		{"group-record-under-another-group", "", g0c, borgrec.SetGroups, borgrec.GroupQualifier(otherGroup), origin, false},
+		{"group-record-under-its-group", "", g0c, borgrec.SetGroups, borgrec.GroupQualifier(team, 0), origin, true},
+		{"group-record-under-another-group", "", g0c, borgrec.SetGroups, borgrec.GroupQualifier(otherGroup, 0), origin, false},
 		{"page-in-the-index", "", pageC, borgrec.SetIndex, nil, origin, true},
-		{"page-in-the-groups-set", "", pageC, borgrec.SetGroups, borgrec.GroupQualifier(idx), origin, false},
+		{"page-in-the-groups-set", "", pageC, borgrec.SetGroups, borgrec.GroupQualifier(idx, 0), origin, false},
 		{"policy-record-in-the-roll", "", cPol, borgrec.SetRoll, borgrec.RollQualifier(Root.Pub()), origin, false},
 		{"carrier-of-another-organization", "the same key's other chain commits the carrier: it names the first chain's origin and counts for neither", cA, borgrec.SetRoll, borgrec.RollQualifier(Root.Pub()), elsewhere, false},
-		{"wrap-in-any-set", "a wrap is committed by no entry: a group record names it", w0c, borgrec.SetGroups, borgrec.GroupQualifier(team), origin, false},
+		{"wrap-in-any-set", "a wrap is committed by no entry: a group record names it", w0c, borgrec.SetGroups, borgrec.GroupQualifier(team, 0), origin, false},
 	} {
 		got := c.c.Counts(c.set, borgrec.Entry{Commitment: c.c.Commitment, Qualifier: c.q}, Hall, c.origin)
 		g.check("qualifier "+c.name, got == c.want)

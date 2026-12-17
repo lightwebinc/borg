@@ -105,3 +105,37 @@ func TestBaseOfAnotherChain(t *testing.T) {
 		t.Error("setup")
 	}
 }
+
+// A page opens only under its own organization: hall || origin is the
+// additional data.
+func TestPageBoundToOrganization(t *testing.T) {
+	k := [32]byte{3}
+	p := &borgrec.Page{Group: [16]byte{1}, Epoch: 2}
+	p.Hall, p.Origin = v2.Hall, [borgrec.OriginLen]byte{4}
+	if err := p.Seal(k, []borgrec.IndexEntry{{App: "app", Unit: "u", Key: v2.Root.Pub(), Label: "unit", Added: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Open(k); err != nil {
+		t.Fatal(err)
+	}
+	q := *p
+	q.Origin[0] = 5
+	if _, err := q.Open(k); err == nil {
+		t.Error("a page opened as another organization's")
+	}
+	q = *p
+	q.Hall = "another_hall_qmzkvtwrxp"
+	if _, err := q.Open(k); err == nil {
+		t.Error("a page opened under another hall")
+	}
+}
+
+// The groups qualifier is the group and the epoch: 20 bytes, never the
+// 16-byte group identifier alone.
+func TestGroupsQualifierLength(t *testing.T) {
+	for n, want := range map[int]string{16: "qualifier", 19: "qualifier", 20: "ok", 21: "qualifier"} {
+		if got := verdict(borgrec.CheckQualifier(borgrec.SetGroups, make([]byte, n))); got != want {
+			t.Errorf("%d bytes: %s, want %s", n, got, want)
+		}
+	}
+}

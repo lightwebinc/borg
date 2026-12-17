@@ -7,6 +7,7 @@ import (
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 
+	"github.com/lightwebinc/bcommon/cbor"
 	"github.com/lightwebinc/bcommon/chaintoken"
 )
 
@@ -56,7 +57,8 @@ func needs(k SetKind, add bool, e Entry) string {
 		}
 		return PermBind(role)
 	case SetGroups:
-		return PermGroup(e.Qualifier)
+		g, _, _ := GroupEntry(e.Qualifier)
+		return PermGroup(g[:])
 	}
 	return PermIndexPage
 }
@@ -125,6 +127,9 @@ func CheckStep(parent *Org, parentTxid [32]byte, step *Org) error {
 		step.Name != parent.Name || step.Opaque != parent.Opaque || !bytes.Equal(step.Recovery, parent.Recovery) {
 		return fmt.Errorf("%w: hall, origin, org, name, opaque and recovery are the parent's", ErrStep)
 	}
+	if !sameExtra(parent.Extra, step.Extra) {
+		return fmt.Errorf("%w: a step keeps the parent's keys above 17, byte for byte", ErrStep)
+	}
 	if step.Seq != parent.Seq+1 || step.Prev != parentTxid || step.Base != parentTxid {
 		return fmt.Errorf("%w: seq is the parent's plus 1, prev and base its txid", ErrStep)
 	}
@@ -161,6 +166,33 @@ func CheckStep(parent *Org, parentTxid [32]byte, step *Org) error {
 			if !issued {
 				return fmt.Errorf("%w: a grant a step admits is issued by a signing signer", ErrAuthority)
 			}
+		}
+	}
+	return checkEpochsRise(&step.Sets[SetGroups])
+}
+
+// checkEpochsRise is the rule that epochs only move forward: a step that
+// removes an entry of a group adds one of the same group whose epoch is
+// above every epoch it removes of that group. So removing a rotation never
+// makes an earlier epoch, and its receiving key, current again: it starts
+// a new epoch. Only the root's token is free of it.
+func checkEpochsRise(s *SetField) error {
+	removed, added := map[[GroupIDLen]byte]uint32{}, map[[GroupIDLen]byte]uint32{}
+	for _, e := range s.Remove {
+		g, ep, _ := GroupEntry(e.Qualifier)
+		if v, ok := removed[g]; !ok || ep > v {
+			removed[g] = ep
+		}
+	}
+	for _, e := range s.Add {
+		g, ep, _ := GroupEntry(e.Qualifier)
+		if v, ok := added[g]; !ok || ep > v {
+			added[g] = ep
+		}
+	}
+	for g, r := range removed {
+		if a, ok := added[g]; !ok || a <= r {
+			return fmt.Errorf("%w: a step that removes a group record adds one of a higher epoch", ErrRotation)
 		}
 	}
 	return nil
@@ -278,4 +310,12 @@ func InputKeys(parent, tok *Org) ([]*ec.PublicKey, error) {
 		}
 	}
 	return out, nil
+}
+
+// sameExtra reports whether two records carry the same unknown keys with
+// the same values, by their encoding.
+func sameExtra(a, b cbor.Map) bool {
+	ea, errA := cbor.Encode(a)
+	eb, errB := cbor.Encode(b)
+	return errA == nil && errB == nil && bytes.Equal(ea, eb)
 }

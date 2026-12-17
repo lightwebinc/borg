@@ -68,11 +68,27 @@ func PolicyQualifier(kind byte, role string) []byte {
 	return append([]byte{kind}, role...)
 }
 
-// GroupQualifier is the qualifier of a group record: the group identifier.
-func GroupQualifier(group [GroupIDLen]byte) []byte { return append([]byte(nil), group[:]...) }
+// GroupQualifierLen is the length of a group record's qualifier.
+const GroupQualifierLen = GroupIDLen + 4
+
+// GroupQualifier is the qualifier of a group record: the group identifier,
+// then the record's epoch as 4 bytes big endian. The epoch is there so that
+// a host sees, from a step's lists alone, the epochs it removes and adds.
+func GroupQualifier(group [GroupIDLen]byte, epoch uint32) []byte {
+	return append(append([]byte(nil), group[:]...), byte(epoch>>24), byte(epoch>>16), byte(epoch>>8), byte(epoch))
+}
+
+// GroupEntry splits a groups qualifier into group and epoch.
+func GroupEntry(q []byte) (group [GroupIDLen]byte, epoch uint32, ok bool) {
+	if len(q) != GroupQualifierLen {
+		return group, 0, false
+	}
+	copy(group[:], q)
+	return group, uint32(q[16])<<24 | uint32(q[17])<<16 | uint32(q[18])<<8 | uint32(q[19]), true
+}
 
 // CheckQualifier holds a qualifier to its set's form: a canonical key for
-// the roll; one kind byte and a role name for the policy set; 16 bytes for
+// the roll; one kind byte and a role name for the policy set; 20 bytes for
 // the group records; nothing for the index.
 func CheckQualifier(k SetKind, q []byte) error {
 	switch k {
@@ -85,7 +101,7 @@ func CheckQualifier(k SetKind, q []byte) error {
 			return fmt.Errorf("%w: policy", ErrQualifier)
 		}
 	case SetGroups:
-		if len(q) != GroupIDLen {
+		if len(q) != GroupQualifierLen {
 			return fmt.Errorf("%w: groups", ErrQualifier)
 		}
 	case SetIndex:

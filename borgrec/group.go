@@ -2,9 +2,14 @@ package borgrec
 
 import (
 	"bytes"
+	"crypto/hkdf"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"math/big"
 	"sort"
+
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 
 	"github.com/lightwebinc/bcommon/cbor"
 	"github.com/lightwebinc/bcommon/commit"
@@ -28,7 +33,8 @@ const (
 	GKRotateEvery  = 16
 	GKWraps        = 17
 	GKCreated      = 18
-	gkLast         = GKCreated
+	GKReceive      = 19
+	gkLast         = GKReceive
 )
 
 // Group is one group record: one change of a group's membership, on a
@@ -48,10 +54,11 @@ type Group struct {
 	Count        uint64           // key 13, members after this record
 	Members      [32]byte         // key 14, MembersRoot after this record
 	RotateOnJoin bool             // key 15, adding a member also begins an epoch
-	RotateEvery  uint64           // key 16, seconds; 0 means no schedule
+	RotateEvery  uint64           // key 16, blocks; 0 means no schedule
 	Wraps        [][32]byte       // key 17, the wrap carriers that release this record's epoch key
 	Created      uint64           // key 18, Unix seconds, a claim
-	Extra        cbor.Map         // integer keys above 18, preserved and ignored
+	Receive      []byte           // key 19, the epoch's receiving key (ReceivingKey)
+	Extra        cbor.Map         // integer keys above 19, preserved and ignored
 }
 
 // BeginsEpoch reports whether this record began its epoch.
@@ -124,6 +131,9 @@ func (g *Group) Validate() error {
 	if err := record.InRange(g.Created, 1, MaxTime, "created"); err != nil {
 		return err
 	}
+	if err := checkOrgKey(g.Receive); err != nil {
+		return fmt.Errorf("%w: receive", err)
+	}
 	return g.cross()
 }
 
@@ -175,6 +185,7 @@ func (g *Group) Encode() ([]byte, error) {
 		cbor.Pair{Key: uint64(GKRotateEvery), Val: g.RotateEvery},
 		cbor.Pair{Key: uint64(GKWraps), Val: record.Values32(g.Wraps)},
 		cbor.Pair{Key: uint64(GKCreated), Val: g.Created},
+		cbor.Pair{Key: uint64(GKReceive), Val: append([]byte(nil), g.Receive...)},
 	)
 	return record.Encode(m, g.Extra, MaxCarrierRecord)
 }
@@ -245,6 +256,12 @@ func DecodeGroup(p []byte) (*Group, error) {
 	if g.Created, err = f.Uint(GKCreated, 1, MaxTime); err != nil {
 		return nil, err
 	}
+	if g.Receive, err = f.BytesN(GKReceive, 33); err != nil {
+		return nil, err
+	}
+	if err := checkOrgKey(g.Receive); err != nil {
+		return nil, fmt.Errorf("%w: receive", err)
+	}
 	if err := g.cross(); err != nil {
 		return nil, err
 	}
@@ -268,23 +285,25 @@ func CheckGroupTransition(prev *Group, prevCommitment [32]byte, next *Group) err
 		return fmt.Errorf("%w: not the successor of the record given", ErrStep)
 	}
 	mustRotate := len(next.Remove) > 0 || (prev.RotateOnJoin && len(next.Add) > 0)
-	switch next.Epoch {
-	case prev.Epoch:
+	switch {
+	case next.Epoch == prev.Epoch:
 		if mustRotate {
 			return ErrRotation
 		}
-		if next.Commitment != prev.Commitment || next.EpochSeq != prev.EpochSeq {
+		if next.Commitment != prev.Commitment || next.EpochSeq != prev.EpochSeq || !bytes.Equal(next.Receive, prev.Receive) {
 			return fmt.Errorf("%w: the epoch's key changed without a new epoch", ErrRotation)
 		}
-	case prev.Epoch + 1:
-		if next.Commitment == prev.Commitment {
+	case next.Epoch > prev.Epoch:
+		// An epoch may rise by more than one: a step that removes a
+		// rotation adds a record above every epoch it removes.
+		if next.Commitment == prev.Commitment || bytes.Equal(next.Receive, prev.Receive) {
 			return fmt.Errorf("%w: a new epoch reuses the key", ErrRotation)
 		}
 		if next.EpochSeq != next.Seq {
 			return fmt.Errorf("%w: a new epoch begins at this gseq", ErrRotation)
 		}
 	default:
-		return fmt.Errorf("%w: epoch skips", ErrStep)
+		return fmt.Errorf("%w: epoch falls", ErrStep)
 	}
 	if prev.Count+uint64(len(next.Add)) < uint64(len(next.Remove)) ||
 		prev.Count+uint64(len(next.Add))-uint64(len(next.Remove)) != next.Count {
@@ -351,12 +370,16 @@ func ReadGroup(hall string, origin [OriginLen]byte, group [GroupIDLen]byte, entr
 	}
 	var line []GroupRecord
 	for _, e := range entries {
-		if !bytes.Equal(e.Qualifier, group[:]) {
+		eg, epoch, ok := GroupEntry(e.Qualifier)
+		if !ok || eg != group {
 			continue
 		}
 		g := have[e.Commitment]
 		if g == nil {
 			return nil, fmt.Errorf("%w: an entry of the group whose record is not held", ErrLine)
+		}
+		if g.Epoch != uint64(epoch) {
+			return nil, fmt.Errorf("%w: an entry's epoch is not its record's", ErrLine)
 		}
 		line = append(line, GroupRecord{Commitment: e.Commitment, Record: g})
 	}
@@ -404,4 +427,36 @@ func ReadGroup(hall string, origin [OriginLen]byte, group [GroupIDLen]byte, entr
 	}
 	sort.Slice(st.Members, func(i, j int) bool { return bytes.Compare(st.Members[i], st.Members[j]) < 0 })
 	return st, nil
+}
+
+// ReceiveInfo is the HKDF info string of a group's receiving key.
+const ReceiveInfo = "borg group receiving v2"
+
+// ReceivingKey is the private half of an epoch's receiving key, which only
+// holders of the epoch key derive: HKDF-SHA-256 with the epoch key as input
+// key material, salt hall || origin || group || epoch (4 bytes big endian),
+// info ReceiveInfo, 32 bytes read as a big-endian integer mod the curve
+// order. In the negligible case of zero the info takes one more byte, 1,
+// then 2, and so on. Anyone may seal to the public half the epoch's group
+// record carries.
+func ReceivingKey(epochKey [32]byte, hall string, origin [OriginLen]byte, group [GroupIDLen]byte, epoch uint32) (*ec.PrivateKey, error) {
+	salt := make([]byte, 0, len(hall)+OriginLen+GroupIDLen+4)
+	salt = append(append(append(append(salt, hall...), origin[:]...), group[:]...), byte(epoch>>24), byte(epoch>>16), byte(epoch>>8), byte(epoch))
+	n := ec.S256().N
+	for c := 0; c < 256; c++ {
+		info := ReceiveInfo
+		if c > 0 {
+			info += string([]byte{byte(c)})
+		}
+		k, err := hkdf.Key(sha256.New, epochKey[:], salt, info, 32)
+		if err != nil {
+			return nil, err
+		}
+		d := new(big.Int).Mod(new(big.Int).SetBytes(k), n)
+		if d.Sign() != 0 {
+			priv, _ := ec.PrivateKeyFromBytes(d.FillBytes(make([]byte, 32)))
+			return priv, nil
+		}
+	}
+	return nil, errors.New("borgrec: no receiving key")
 }

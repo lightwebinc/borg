@@ -6,13 +6,14 @@ import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
+	"github.com/lightwebinc/bcommon/cbor"
 	"github.com/lightwebinc/borg/borgrec"
 )
 
 // clauseVectors holds one refused (or admitted) case for each clause of the
 // token rules that the families above reach only through another clause.
 func (g *gen) clauseVectors() {
-	tree := ChainTree(Root, 2, "clauses")
+	tree := ChainTree(Root, 3, "clauses")
 	dev, second := Devices[0], Devices[1]
 	orgKey := func(p Party) *ec.PrivateKey { return p.Child(borgrec.KeyOrg) }
 	anchorIn := func(p Party, tx *transaction.Transaction, u Unlock) In {
@@ -73,6 +74,26 @@ func (g *gen) clauseVectors() {
 	step("change-opaque", "", Token(plain(func(o *borgrec.Org) { o.Opaque = true }), orgKey(dev), devIn(UnlockSigners, dev)), "step")
 	step("change-hall", "", Token(plain(func(o *borgrec.Org) { o.Hall = "another_hall_qmzkvtwrxp" }), orgKey(dev), devIn(UnlockSigners, dev)), "step")
 	step("token-output-of-2-satoshis", "", TokenWith(plain(nil), orgKey(dev), func(tx *transaction.Transaction) { tx.Outputs[0].Satoshis = 2 }, devIn(UnlockSigners, dev)), "shape")
+
+	// Record keys above 17: kept by a step, added only by the root.
+	ox := first(Root, tree, 2, Signers(AllPerms, dev, second), 1)
+	ox.Extra = cbor.Map{{Key: uint64(18), Val: []byte("a later version's field")}}
+	tx0 := g.reg(firstTx(Root, tree, 2, ox))
+	unknown := func(name, note string, parentTx *transaction.Transaction, parent *borgrec.Org, extra cbor.Map, reason string) {
+		o := next(parentTx, parent, dev)
+		o.Extra = extra
+		tx := Token(o, orgKey(dev), In{Tx: parentTx, Vout: borgrec.VoutToken, Keys: []*ec.PrivateKey{orgKey(dev)}, Unlock: UnlockSigners})
+		_, err := borgrec.CheckStepTx(parentTx, tx)
+		if reason == "ok" {
+			g.reg(tx)
+		}
+		g.add("step-v2", Case{Name: name, Note: note, Hex: map[string]string{"parent": TxHex(parentTx), "step": TxHex(tx)},
+			Expect: map[string]any{"verdict": g.want(name, err, reason), "txid": txid(tx)}})
+	}
+	unknown("add-a-record-key-above-17", "a signer writes key 18 the parent does not have: only the root adds a key this version does not define", t0, o0, ox.Extra, "step")
+	unknown("keep-a-record-key-above-17", "the parent's key 18, kept byte for byte", tx0, ox, ox.Extra, "ok")
+	unknown("drop-a-record-key-above-17", "", tx0, ox, nil, "step")
+	unknown("change-a-record-key-above-17", "", tx0, ox, cbor.Map{{Key: uint64(18), Val: []byte("another value")}}, "step")
 
 	// Root tokens from bytes.
 	root := func(name, note string, parentTx, anchorTx, tx *transaction.Transaction, reason string, wantResume bool) {
@@ -223,6 +244,10 @@ func (g *gen) clauseVectors() {
 		Expect: map[string]any{"funding": g.want("chain funding", borgrec.CheckChainFunding(tok, *tree.Outputs[0].LockingScript), "ok"),
 			"fundingOfAnotherKey": g.want("chain funding of another key", borgrec.CheckChainFunding(tok, *otherTree.Outputs[0].LockingScript), "lock"),
 			"carrierFunding":      g.want("carrier funding as chain funding", borgrec.CheckChainFunding(tok, mustScriptBytes(borgrec.FundingScript(Root.Pub()))), "lock")}})
+	custodyRec := first(Root, tree, 0, nil, 0)
+	custodyRec.Recovery = must(borgrec.CustodyKey(Root.Pub()))
+	_, err = custodyRec.Encode()
+	g.add("org-v2", Case{Name: "record-recovery-is-the-custody-key", Note: "the recovery key is neither the root key nor the root's custody key", Expect: map[string]any{"encode": g.want("recovery custody", err, "identity")}})
 	wrong := first(Root, tree, 0, nil, 0)
 	wrong.Sets[borgrec.SetRoll].Root = Label("not the empty root")
 	_, err = wrong.Encode()

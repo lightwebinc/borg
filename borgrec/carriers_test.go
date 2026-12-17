@@ -240,6 +240,17 @@ func TestGroupVectors(t *testing.T) {
 					hex.EncodeToString(id[:]) != c.Expect["epochId"] {
 					t.Fatal("members, epoch or epoch id")
 				}
+			case c.Name == "receiving-key":
+				k, err := borgrec.ReceivingKey(id32(t, str(c.Input["epochKey"])), str(c.Input["hall"]), origin36(t, str(c.Input["origin"])),
+					group16(t, str(c.Input["group"])), uint32(c.Input["epoch"].(float64)))
+				if err != nil || hex.EncodeToString(k.PubKey().Compressed()) != c.Expect["receive"] {
+					t.Fatal("receiving key")
+				}
+			case c.Expect["decode"] != nil:
+				_, err := borgrec.DecodeGroup(raw(t, c.Hex["record"]))
+				if v := verdict(err); v != c.Expect["decode"] {
+					t.Fatalf("decode %s (%v), want %v", v, err, c.Expect["decode"])
+				}
 			case c.Hex["next"] != "":
 				prev, err := borgrec.DecodeGroup(raw(t, c.Hex["prev"]))
 				if err != nil {
@@ -255,7 +266,7 @@ func TestGroupVectors(t *testing.T) {
 			}
 		})
 	}
-	for _, n := range []string{"line", "fork", "line-with-the-rotation-removed", "wraps-named-and-not", "epoch-id"} {
+	for _, n := range []string{"line", "fork", "line-with-the-rotation-removed", "wraps-named-and-not", "epoch-id", "receiving-key", "transition-epoch-falls"} {
 		if !seen[n] {
 			t.Errorf("no %s case", n)
 		}
@@ -399,6 +410,7 @@ func TestPageVectors(t *testing.T) {
 						t.Fatalf("page %d does not parse: %v", i, err)
 					}
 					p := &borgrec.Page{Group: group, Epoch: uint64(epoch)}
+					p.Hall, p.Origin = str(c.Input["hall"]), origin36(t, str(c.Input["origin"]))
 					copy(p.Nonce[:], raw(t, str(w["nonce"])))
 					if err := p.Seal(key, pe); err != nil || hex.EncodeToString(p.Sealed) != w["sealed"] || len(p.Sealed) != borgrec.PageSealedLen {
 						t.Fatalf("page %d sealed: %v", i, err)
@@ -476,7 +488,7 @@ func TestCarrierRecordRefusals(t *testing.T) {
 	head := borgrec.Head{Hall: vectors2.Hall, Issuer: vectors2.Root.Pub()}
 	alice := vectors2.Alice.Pub()
 	group := func(mut func(g *borgrec.Group)) error {
-		g := &borgrec.Group{Head: head, Name: "Team", Add: [][]byte{alice}, Count: 1, Members: borgrec.MembersRoot([][]byte{alice}), Created: 1}
+		g := &borgrec.Group{Head: head, Name: "Team", Add: [][]byte{alice}, Count: 1, Members: borgrec.MembersRoot([][]byte{alice}), Created: 1, Receive: alice}
 		if _, err := g.Encode(); err != nil {
 			t.Fatalf("the base group record: %v", err)
 		}
@@ -505,11 +517,11 @@ func TestCarrierRecordRefusals(t *testing.T) {
 		}
 	}
 	// A lone record above gseq 0 that folds on its own is still no line.
-	lone := &borgrec.Group{Head: head, Seq: 1, Prev: [32]byte{1}, Name: "Team", Add: [][]byte{alice}, Count: 1, Members: borgrec.MembersRoot([][]byte{alice}), Created: 1}
+	lone := &borgrec.Group{Head: head, Seq: 1, Prev: [32]byte{1}, Name: "Team", Add: [][]byte{alice}, Count: 1, Members: borgrec.MembersRoot([][]byte{alice}), Created: 1, Receive: alice}
 	if _, err := lone.Encode(); err != nil {
 		t.Fatal(err)
 	}
-	loneEntry := []borgrec.Entry{{Qualifier: borgrec.GroupQualifier(lone.Group)}}
+	loneEntry := []borgrec.Entry{{Qualifier: borgrec.GroupQualifier(lone.Group, 0)}}
 	if _, err := borgrec.ReadGroup(head.Hall, head.Origin, lone.Group, loneEntry, []borgrec.GroupRecord{{Record: lone}}); verdict(err) != "group-line" {
 		t.Fatalf("a group with no first record was read: %v", err)
 	}

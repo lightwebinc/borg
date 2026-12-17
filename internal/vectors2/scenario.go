@@ -388,8 +388,7 @@ func (g *gen) stepVectors() {
 		{"add-binding", borgrec.SetPolicy, true, entry(borgrec.SetPolicy, "bind", borgrec.PolicyQualifier(borgrec.KindBinding, "moderator"))},
 		{"add-binding-to-organization", borgrec.SetPolicy, true, entry(borgrec.SetPolicy, "bind2", borgrec.PolicyQualifier(borgrec.KindOrgBinding, "moderator"))},
 		{"remove-binding", borgrec.SetPolicy, false, entry(borgrec.SetPolicy, "bind", borgrec.PolicyQualifier(borgrec.KindBinding, "moderator"))},
-		{"add-group-record", borgrec.SetGroups, true, entry(borgrec.SetGroups, "g0", borgrec.GroupQualifier(team))},
-		{"remove-group-record", borgrec.SetGroups, false, entry(borgrec.SetGroups, "g0", borgrec.GroupQualifier(team))},
+		{"add-group-record", borgrec.SetGroups, true, entry(borgrec.SetGroups, "g0", borgrec.GroupQualifier(team, 0))},
 		{"add-page", borgrec.SetIndex, true, entry(borgrec.SetIndex, "p0", nil)},
 		{"remove-page", borgrec.SetIndex, false, entry(borgrec.SetIndex, "p0", nil)},
 	}
@@ -406,10 +405,25 @@ func (g *gen) stepVectors() {
 	emit("bind-with-define-only", "borg/define/team-* is not borg/bind/team-a",
 		change(narrow, borgrec.SetPolicy, true, entry(borgrec.SetPolicy, "bind-a", borgrec.PolicyQualifier(borgrec.KindBinding, "team-a"))), "authority")
 	emit("group-named", "borg/group/<team> covers the team's records",
-		change(narrow, borgrec.SetGroups, true, entry(borgrec.SetGroups, "g0", borgrec.GroupQualifier(team))), "ok")
+		change(narrow, borgrec.SetGroups, true, entry(borgrec.SetGroups, "g0", borgrec.GroupQualifier(team, 0))), "ok")
 	emit("group-other", "borg/group/<team> does not cover another group",
-		change(narrow, borgrec.SetGroups, true, entry(borgrec.SetGroups, "h0", borgrec.GroupQualifier(other))), "authority")
+		change(narrow, borgrec.SetGroups, true, entry(borgrec.SetGroups, "h0", borgrec.GroupQualifier(other, 0))), "authority")
 
+	// Epochs only rise: removing a group record adds one above it.
+	swap := func(by Party, remove, add []borgrec.Entry) *transaction.Transaction {
+		o := next(parentTx, parent, by)
+		o.Sets[borgrec.SetGroups].Remove, o.Sets[borgrec.SetGroups].Add = remove, add
+		return g.reg(stepTx(parentTx, parent, o, UnlockSigners, 0, by))
+	}
+	g0e := entry(borgrec.SetGroups, "g0", borgrec.GroupQualifier(team, 1))
+	g1e := entry(borgrec.SetGroups, "g1", borgrec.GroupQualifier(team, 2))
+	g1same := entry(borgrec.SetGroups, "g1", borgrec.GroupQualifier(team, 1))
+	g1other := entry(borgrec.SetGroups, "h1", borgrec.GroupQualifier(other, 2))
+	emit("remove-group-record", "by a signer that holds the permission: it removes a record of epoch 1 and adds one of epoch 2", swap(all, []borgrec.Entry{g0e}, []borgrec.Entry{g1e}), "ok")
+	emit("remove-group-record-without-permission", "by a signer that holds none", swap(none, []borgrec.Entry{g0e}, []borgrec.Entry{g1e}), "authority")
+	emit("remove-group-record-without-a-higher-epoch", "a step that removes a group record and adds none: removing a rotation would make an earlier epoch and its receiving key current again", swap(all, []borgrec.Entry{g0e}, nil), "rotation")
+	emit("remove-group-record-adding-the-same-epoch", "", swap(all, []borgrec.Entry{g0e}, []borgrec.Entry{g1same}), "rotation")
+	emit("remove-group-record-adding-another-group", "the higher epoch added is of another group", swap(all, []borgrec.Entry{g0e}, []borgrec.Entry{g1other}), "rotation")
 	mut := func(by Party, f func(o *borgrec.Org)) *transaction.Transaction {
 		o := next(parentTx, parent, by)
 		f(o)
