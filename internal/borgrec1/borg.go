@@ -1,17 +1,12 @@
-// Package borgrec is the byte-level contract of borg: the organization and
-// group records that ride mined chain tokens, the membership grant and the
-// epoch-key wrap that ride unmined carriers, the hall and scope grammars, the
-// BRC-369 epoch key, and the lookup question classes. docs/spec.md is the
-// normative text; this package generates the golden vectors under
-// testdata/vectors.
+// Package borgrec1 is the version 1 contract of borg, kept only so that the
+// version 1 host, reader, enforcement and tooling in this module go on
+// building while each is replaced. It freezes nothing and no new code
+// imports it.
 //
-// Every record is canonical CBOR through bcommon's cbor package, so one value
-// has one encoding a reader accepts. Every decoder bounds its input before the
-// CBOR decoder runs, and the CBOR decoder bounds every declared length against
-// the bytes present before it allocates.
-//
-// The package is importable by other modules at a tagged version
-// (docs/packages.md names the supported part of it).
+// TODO: remove with its last importer. module/ and host/ move to borgrec
+// with the version 2 host; reader/ and enforce/ with the version 2 reader;
+// cmd/ with the version 2 tooling. internal/vectors and the -v1 files under
+// testdata/vectors leave with it.
 package borgrec1
 
 import (
