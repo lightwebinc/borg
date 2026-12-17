@@ -7,7 +7,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // Minimal is mp cut to the proof of txid alone (borgrec.MinimalPath).

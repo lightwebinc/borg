@@ -1,4 +1,4 @@
-package borgrec
+package borgrec1
 
 import (
 	"fmt"

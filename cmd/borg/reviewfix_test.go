@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // A home whose member key was removed from a group, and whose identity key

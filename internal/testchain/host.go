@@ -20,7 +20,7 @@ import (
 	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/verify"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // Host is a stand-in overlay host carrying borg halls: /submit runs the

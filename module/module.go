@@ -20,7 +20,7 @@ import (
 	"github.com/lightwebinc/bcommon/replay"
 	"github.com/lightwebinc/bcommon/termsroute"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // Name is the module's name, as a host's module list names it.

@@ -11,7 +11,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/lookup"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // PolicyAnswer is the policy set as one host answered it.

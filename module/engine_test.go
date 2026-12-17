@@ -10,7 +10,7 @@ import (
 
 	bmodule "github.com/lightwebinc/bcommon/module"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // The module inside the engine's admission path over an in-memory store

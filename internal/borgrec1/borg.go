@@ -12,7 +12,7 @@
 //
 // The package is importable by other modules at a tagged version
 // (docs/packages.md names the supported part of it).
-package borgrec
+package borgrec1
 
 import (
 	"crypto/sha256"

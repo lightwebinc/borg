@@ -17,7 +17,7 @@ import (
 	"github.com/lightwebinc/bcommon/termsafe"
 
 	"github.com/lightwebinc/bcommon/unicast"
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 	"github.com/lightwebinc/borg/internal/engine"
 	"github.com/lightwebinc/borg/internal/state"
 	"github.com/lightwebinc/borg/reader"

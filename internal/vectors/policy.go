@@ -6,7 +6,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/cbor"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // ---- permission-v1.json ----

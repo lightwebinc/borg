@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 	"github.com/lightwebinc/borg/reader"
 )
 

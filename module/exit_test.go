@@ -12,7 +12,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/pushdrop"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // The exit criterion of the application, shown through the module's lookup

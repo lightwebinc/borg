@@ -24,7 +24,7 @@ import (
 	"github.com/lightwebinc/bcommon/termsroute"
 	"github.com/lightwebinc/bcommon/testchain"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // The terms route over real HTTP (paid.test.ts): prices and the terms

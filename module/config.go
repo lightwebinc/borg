@@ -40,7 +40,7 @@ import (
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/termsroute"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 )
 
 // The floors an operator cannot go under (docs/spec.md sections 11.1 to
