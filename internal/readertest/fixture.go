@@ -1,6 +1,11 @@
 package readertest
 
 import (
+	"bytes"
+
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/wallet"
+
 	"github.com/lightwebinc/borg/borgrec"
 	v2 "github.com/lightwebinc/borg/internal/vectors2"
 )
@@ -60,4 +65,17 @@ func NewFixture() *Fixture {
 	a.Step(Dev, []borgrec.Entry{e["bind/team"], e["group/1"]}, nil)
 	f.A = a
 	return f
+}
+
+// ServiceKey is the deciding service's identity key in tests and vectors:
+// 32 bytes of 0x66. Never for real use.
+var ServiceKey, _ = ec.PrivateKeyFromBytes(bytes.Repeat([]byte{0x66}, 32))
+
+// ServiceWallet is a wallet over ServiceKey.
+func ServiceWallet() wallet.Interface {
+	w, err := wallet.NewCompletedProtoWallet(ServiceKey)
+	if err != nil {
+		panic(err)
+	}
+	return w
 }

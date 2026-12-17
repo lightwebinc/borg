@@ -17,7 +17,10 @@ package enforce
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/reader"
@@ -31,61 +34,72 @@ type Enforcer struct {
 	// Strict denies while the chain is halted or its tip's token output
 	// has an unmined spend.
 	Strict bool
+	// Wallet signs every receipt (borgrec.SignReceipt) under the
+	// service's identity key; Originator is passed to it. Required.
+	Wallet     wallet.Interface
+	Originator string
 	// Now is the receipt's clock; nil is time.Now.
 	Now func() time.Time
 }
 
-// Receipt is what one verdict rested on. A service keeps it with what it
-// decided.
-type Receipt struct {
-	Hall       string
-	Origin     [borgrec.OriginLen]byte
-	Subject    []byte
-	Permission string
-	Allow      bool
-	Reason     string
-	// Status is the chain's status at the read: live, halted or unverified.
-	Status string
-	// Root and RootHeight are the latest root token and its height: the
-	// verdict is as final as that token is old. Zero when unverified.
-	Root       [32]byte
-	RootHeight uint32
-	// Tip is the canonical tip the state was folded from; HeaderHeight the
-	// reader's header tip at the read.
-	Tip          [32]byte
-	HeaderHeight uint32
-	// Time is the service's clock at the verdict.
-	Time time.Time
+// Verdict is one decision and its signed receipt: Record is the receipt's
+// bytes (spec 17.1) and Signature the service's signature over them, which
+// anyone checks with borgrec.VerifyReceipt. Receipt is Record decoded.
+type Verdict struct {
+	Allow     bool
+	Reason    string
+	Receipt   borgrec.Receipt
+	Record    []byte
+	Signature []byte
 }
 
-// Verdict is one decision and its receipt.
-type Verdict struct {
-	Allow   bool
-	Reason  string
-	Receipt Receipt
-}
+// ErrNoWallet is an Enforcer without a wallet to sign its receipts.
+var ErrNoWallet = errors.New("enforce: no wallet to sign receipts")
 
 // Allow decides whether subject holds permission, asked in full (a
-// wildcard is refused). The verdict is always returned, with its receipt;
+// wildcard is refused). The verdict is returned with its signed receipt;
 // the error says why a read could not be completed, and the verdict is
-// then a deny.
+// then a deny. A verdict whose receipt cannot be signed is a deny with the
+// error, and carries no record.
 func (e *Enforcer) Allow(ctx context.Context, subject []byte, permission string) (*Verdict, error) {
 	d, err := decide(ctx, e.Reader, e.Hall, e.Origin, subject, permission, e.Strict)
 	now := time.Now
 	if e.Now != nil {
 		now = e.Now
 	}
-	rc := Receipt{
+	rc := borgrec.Receipt{
 		Hall: e.Hall, Origin: e.Origin, Subject: append([]byte(nil), subject...), Permission: permission,
-		Allow: d.allow, Reason: d.reason, Status: borgrec.StatusUnverified, Time: now().UTC(),
+		Allow: d.allow, Reason: d.reason, Status: borgrec.StatusUnverified, Time: uint64(now().Unix()),
 	}
 	if o := d.org; o != nil {
-		rc.HeaderHeight = o.TipHeight
+		rc.HeaderHeight = uint64(o.TipHeight)
 		if o.Walk != nil && o.Status != borgrec.StatusUnverified {
 			rc.Status = o.Status
-			rc.Root, rc.RootHeight = o.Root()
+			var h uint32
+			rc.Root, h = o.Root()
+			rc.RootHeight = uint64(h)
 			rc.Tip = o.Walk.Tip
 		}
 	}
-	return &Verdict{Allow: d.allow, Reason: d.reason, Receipt: rc}, err
+	v := &Verdict{Allow: d.allow, Reason: d.reason, Receipt: rc}
+	if e.Wallet == nil {
+		return deny(v), errors.Join(err, ErrNoWallet)
+	}
+	id, werr := e.Wallet.GetPublicKey(ctx, wallet.GetPublicKeyArgs{IdentityKey: true}, e.Originator)
+	if werr != nil {
+		return deny(v), errors.Join(err, werr)
+	}
+	v.Receipt.By = id.PublicKey.Compressed()
+	rec, sig, serr := borgrec.SignReceipt(ctx, e.Wallet, e.Originator, &v.Receipt)
+	if serr != nil {
+		return deny(v), errors.Join(err, serr)
+	}
+	v.Record, v.Signature = rec, sig
+	return v, err
+}
+
+func deny(v *Verdict) *Verdict {
+	v.Allow, v.Reason = false, ReasonUnsigned
+	v.Receipt.Allow, v.Receipt.Reason = false, ReasonUnsigned
+	return v
 }

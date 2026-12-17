@@ -23,7 +23,8 @@ const Note = "Verdicts. A world case carries a chain whole: hex keys are mined t
 	"and the chain's; input.lag is how many blocks behind it the spend source answers \"unspent\" as of. " +
 	"A verdict case names its world, the organization [hall, origin], the subject, the permission asked and strict, with the clock at input.now; " +
 	"expect is the verdict, its reason, and the receipt's status, latest root token, its height, and tip. " +
-	"The receipt's encoding is not pinned here."
+	"expect.receipt is the receipt's bytes (spec 17.1) and expect.signature the service's signature over them; the service's identity key is 32 bytes of 0x66 as a private key. " +
+	"A receipt case is a receipt and a signature checked alone: expect.verify is ok or the refusal."
 
 type kase struct {
 	Name   string            `json:"name"`
@@ -58,6 +59,7 @@ type ask struct {
 func Generate() (map[string][]byte, error) {
 	f := &file{Vectors: "authz-v2", Note: Note}
 	var bad error
+	var signed *enforce.Verdict
 	world := func(name, note string, fx *readertest.Fixture, asks []ask) {
 		f.Cases = append(f.Cases, kase{Name: "world-" + name, Note: note, Hex: fx.W.Dump(),
 			Input:  map[string]any{"tip": fx.W.Tip, "lag": fx.W.Lag},
@@ -65,7 +67,7 @@ func Generate() (map[string][]byte, error) {
 		for _, a := range asks {
 			r := fx.W.Reader()
 			r.Now = func() time.Time { return Now }
-			e := &enforce.Enforcer{Reader: r, Hall: fx.A.Hall, Origin: fx.A.Origin, Strict: a.strict, Now: func() time.Time { return Now }}
+			e := &enforce.Enforcer{Reader: r, Hall: fx.A.Hall, Origin: fx.A.Origin, Strict: a.strict, Now: func() time.Time { return Now }, Wallet: readertest.ServiceWallet()}
 			v, _ := e.Allow(context.Background(), a.who.Pub(), a.permission)
 			if v.Allow != a.allow || v.Reason != a.reason {
 				if bad == nil {
@@ -73,13 +75,17 @@ func Generate() (map[string][]byte, error) {
 				}
 			}
 			rc := v.Receipt
+			if signed == nil && v.Allow {
+				signed = v
+			}
 			f.Cases = append(f.Cases, kase{
 				Name: fmt.Sprintf("%s-%s-%s%s", name, a.who.Name, a.permission, map[bool]string{true: "-strict"}[a.strict]),
 				Note: a.note,
 				Input: map[string]any{"world": "world-" + name, "hall": fx.A.Hall, "origin": hx(fx.A.Origin[:]),
 					"subject": hx(a.who.Pub()), "permission": a.permission, "strict": a.strict, "now": Now.Unix()},
 				Expect: map[string]any{"allow": v.Allow, "reason": v.Reason, "status": rc.Status,
-					"root": hx(rc.Root[:]), "rootHeight": rc.RootHeight, "tip": hx(rc.Tip[:])},
+					"root": hx(rc.Root[:]), "rootHeight": rc.RootHeight, "tip": hx(rc.Tip[:]),
+					"receipt": hx(v.Record), "signature": hx(v.Signature)},
 			})
 		}
 	}
@@ -143,6 +149,9 @@ func Generate() (map[string][]byte, error) {
 		{v2.Bob, "bweb/page/write", false, false, enforce.ReasonNotHeld, ""},
 	})
 
+	if err := receiptCases(f, signed); err != nil && bad == nil {
+		bad = err
+	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return nil, err

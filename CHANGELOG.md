@@ -22,7 +22,10 @@ until 1.0, a minor release may change the configuration.
   holds every transaction to the caller's headers, refuses an answer that
   does not descend from the one it held, and keeps the highest gseq and
   epoch it has seen per group. A verdict's receipt names the latest root
-  token and its height. Verdicts are pinned in `authz-v2.json`.
+  token and its height, has fixed bytes (spec 17.1) and is signed by the
+  service's wallet under `[1, "borg verdict receipt"]`, key id `receipt`;
+  `borgrec.VerifyReceipt` checks one alone. Verdicts, receipts and
+  signatures are pinned in `authz-v2.json`.
 - The version 1 contract moved to `internal/borgrec1`, and its reader and
   enforcement to `internal/reader1` and `internal/enforce1`. The host
   module and the `borg` command still build on them until each is

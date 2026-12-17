@@ -123,14 +123,21 @@ What a read does, and what it refuses:
 
 **`enforce`**
 
-- `Enforcer`: `Reader`, `Hall`, `Origin` (the governor), `Strict`, `Now`.
-  `Enforcer.Allow(ctx, subject, permission)` is a `Verdict` (`Allow`,
-  `Reason`, `Receipt`) and, when a read could not be completed, the error;
-  the verdict is then a deny.
-- `Receipt`: the organization, subject and permission, the verdict and
-  reason, the chain's status, the latest root token and its height (the
-  verdict is as final as that token is old), the tip, the caller's header
-  height, and the time. Its encoding is not fixed yet: keep the fields.
+- `Enforcer`: `Reader`, `Hall`, `Origin` (the governor), `Strict`,
+  `Wallet` and `Originator` (the service's wallet, which signs every
+  receipt), `Now`. `Enforcer.Allow(ctx, subject, permission)` is a
+  `Verdict` (`Allow`, `Reason`, `Receipt`, `Record`, `Signature`) and, when
+  a read could not be completed, the error; the verdict is then a deny. A
+  receipt that cannot be signed makes the verdict a deny with reason
+  `unsigned` and no record.
+- The receipt is `borgrec.Receipt`, with fixed bytes and a signature
+  ([spec.md](spec.md) section 17.1): the organization, the service's key,
+  subject and permission, the verdict and reason, the chain's status, the
+  latest root token and its height (the verdict is as final as that token
+  is old), the tip, the service's header height and the time.
+  `borgrec.SignReceipt` signs through a wallet; `borgrec.VerifyReceipt`
+  checks a record and signature from the bytes alone, and returns the
+  receipt only when the signature verifies.
 - `Decider`: `Reader`, `Strict`, `AllowFor`, `DenyFor`, `Now`.
   `Decider.Allows(ctx, hall, origin, subject, permission)` for any
   organization. An allow is reused for `AllowFor` (zero is

@@ -273,7 +273,7 @@ func Reason(err error) string {
 		{ErrReveal, "grant-reveal"}, {ErrRotation, "rotation"}, {ErrCount, "count"},
 		{ErrScope, "scope"}, {ErrExpiry, "expiry"}, {ErrRole, "role"},
 		{ErrRoleName, "role"}, {ErrPermission, "permission"}, {ErrBinding, "binding"},
-		{ErrPage, "page"},
+		{ErrPage, "page"}, {ErrReceipt, "receipt"},
 		{ErrMineable, "mineable"}, {ErrFunding, "funding"}, {ErrLine, "group-line"},
 	} {
 		if errors.Is(err, e.err) {

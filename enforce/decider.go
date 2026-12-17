@@ -22,6 +22,7 @@ const (
 	ReasonHalted     = "halted"     // strict: the chain is halted
 	ReasonPending    = "pending"    // strict: an unmined spend of the tip's token output
 	ReasonNoReader   = "no-reader"  // no headers or no spend source
+	ReasonUnsigned   = "unsigned"   // Enforcer: the receipt could not be signed
 )
 
 // decision is one verdict and the read it rests on.

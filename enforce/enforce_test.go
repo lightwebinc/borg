@@ -113,6 +113,20 @@ func TestAuthzVectors(t *testing.T) {
 	worlds := map[string]*readertest.World{}
 	n := 0
 	for _, c := range f.Cases {
+		if strings.HasPrefix(c.Name, "receipt-") {
+			n++
+			t.Run(c.Name, func(t *testing.T) {
+				_, err := borgrec.VerifyReceipt(unhex(t, c.Hex["receipt"]), unhex(t, c.Hex["signature"]))
+				got := "ok"
+				if err != nil {
+					got = borgrec.Reason(err)
+				}
+				if got != c.Expect["verify"] {
+					t.Fatalf("verify %s (%v), want %v", got, err, c.Expect["verify"])
+				}
+			})
+			continue
+		}
 		if strings.HasPrefix(c.Name, "world-") {
 			worlds[c.Name] = worldOf(t, c.Hex, c.Input)
 			continue
@@ -124,18 +138,22 @@ func TestAuthzVectors(t *testing.T) {
 			r.Now = clock
 			var origin [borgrec.OriginLen]byte
 			copy(origin[:], unhex(t, c.Input["origin"].(string)))
-			e := &enforce.Enforcer{Reader: r, Hall: c.Input["hall"].(string), Origin: origin, Strict: c.Input["strict"].(bool), Now: clock}
+			e := &enforce.Enforcer{Reader: r, Hall: c.Input["hall"].(string), Origin: origin, Strict: c.Input["strict"].(bool), Now: clock, Wallet: readertest.ServiceWallet()}
 			v, _ := e.Allow(ctx, unhex(t, c.Input["subject"].(string)), c.Input["permission"].(string))
 			rc := v.Receipt
 			got := map[string]any{"allow": v.Allow, "reason": v.Reason, "status": rc.Status,
-				"root": hex.EncodeToString(rc.Root[:]), "rootHeight": float64(rc.RootHeight), "tip": hex.EncodeToString(rc.Tip[:])}
+				"root": hex.EncodeToString(rc.Root[:]), "rootHeight": float64(rc.RootHeight), "tip": hex.EncodeToString(rc.Tip[:]),
+				"receipt": hex.EncodeToString(v.Record), "signature": hex.EncodeToString(v.Signature)}
 			for k, want := range c.Expect {
 				if got[k] != want {
 					t.Errorf("%s: %v, want %v", k, got[k], want)
 				}
 			}
-			if rc.Allow != v.Allow || rc.Reason != v.Reason || !rc.Time.Equal(now) || rc.Permission != c.Input["permission"] {
+			if rc.Allow != v.Allow || rc.Reason != v.Reason || rc.Time != uint64(now.Unix()) || rc.Permission != c.Input["permission"] {
 				t.Errorf("receipt %+v", rc)
+			}
+			if got, err := borgrec.VerifyReceipt(v.Record, v.Signature); err != nil || got.Allow != v.Allow {
+				t.Errorf("verify: %v", err)
 			}
 		})
 	}
@@ -154,14 +172,14 @@ func fixture(t *testing.T) (*readertest.Fixture, *reader.Reader) {
 
 func TestEnforcerReceipt(t *testing.T) {
 	f, r := fixture(t)
-	e := &enforce.Enforcer{Reader: r, Hall: f.A.Hall, Origin: f.A.Origin, Now: clock}
+	e := &enforce.Enforcer{Reader: r, Hall: f.A.Hall, Origin: f.A.Origin, Now: clock, Wallet: readertest.ServiceWallet()}
 	v, err := e.Allow(ctx, v2.Alice.Pub(), "bweb/page/write")
 	if err != nil || !v.Allow {
 		t.Fatalf("allow: %v %v", v.Reason, err)
 	}
 	rc := v.Receipt
 	if rc.Root != borgrec.Txid(f.A.Tx[0]) || rc.RootHeight != 101 || rc.Tip != f.A.Tip() || rc.Status != borgrec.StatusLive ||
-		rc.HeaderHeight != f.W.Tip || rc.Hall != f.A.Hall || rc.Origin != f.A.Origin || string(rc.Subject) != string(v2.Alice.Pub()) {
+		rc.HeaderHeight != uint64(f.W.Tip) || string(rc.By) != string(readertest.ServiceKey.PubKey().Compressed()) || rc.Hall != f.A.Hall || rc.Origin != f.A.Origin || string(rc.Subject) != string(v2.Alice.Pub()) {
 		t.Fatalf("receipt %+v", rc)
 	}
 	f.W.SpendErr = errors.New("down")
@@ -173,16 +191,16 @@ func TestEnforcerReceipt(t *testing.T) {
 
 func TestEnforcerReasons(t *testing.T) {
 	f, r := fixture(t)
-	e := &enforce.Enforcer{Reader: r, Hall: f.A.Hall, Origin: borgrec.Outpoint(v2.Label("none"), 0)}
+	e := &enforce.Enforcer{Reader: r, Hall: f.A.Hall, Origin: borgrec.Outpoint(v2.Label("none"), 0), Wallet: readertest.ServiceWallet()}
 	if v, err := e.Allow(ctx, v2.Alice.Pub(), "bweb/page/write"); v.Allow || v.Reason != enforce.ReasonNoOrg || !errors.Is(err, reader.ErrNoOrg) {
 		t.Fatalf("no org: %+v %v", v, err)
 	}
-	e = &enforce.Enforcer{Reader: &reader.Reader{}, Hall: f.A.Hall, Origin: f.A.Origin}
+	e = &enforce.Enforcer{Reader: &reader.Reader{}, Hall: f.A.Hall, Origin: f.A.Origin, Wallet: readertest.ServiceWallet()}
 	if v, _ := e.Allow(ctx, v2.Alice.Pub(), "bweb/page/write"); v.Allow || v.Reason != enforce.ReasonNoReader {
 		t.Fatalf("no reader: %+v", v)
 	}
 	// A rollback: the same reader's memory, then a world one block short.
-	e = &enforce.Enforcer{Reader: r, Hall: f.A.Hall, Origin: f.A.Origin}
+	e = &enforce.Enforcer{Reader: r, Hall: f.A.Hall, Origin: f.A.Origin, Wallet: readertest.ServiceWallet()}
 	if v, _ := e.Allow(ctx, v2.Alice.Pub(), "bweb/page/write"); !v.Allow {
 		t.Fatal(v.Reason)
 	}
@@ -190,7 +208,7 @@ func TestEnforcerReasons(t *testing.T) {
 	g.W.Tip = g.W.Height(g.A.Tip()) - 1
 	r2 := g.W.Reader()
 	r2.Memory, r2.Now = r.Memory, clock
-	e2 := &enforce.Enforcer{Reader: r2, Hall: g.A.Hall, Origin: g.A.Origin}
+	e2 := &enforce.Enforcer{Reader: r2, Hall: g.A.Hall, Origin: g.A.Origin, Wallet: readertest.ServiceWallet()}
 	if v, _ := e2.Allow(ctx, v2.Alice.Pub(), "bweb/page/write"); v.Allow || v.Reason != enforce.ReasonRollback {
 		t.Fatalf("rollback: %+v", v)
 	}
@@ -266,5 +284,15 @@ func TestDeciderStrict(t *testing.T) {
 		if ok, _ := d.Allows(ctx, f.A.Hall, f.A.Origin, v2.Alice.Pub(), "bweb/page/write"); ok == strict {
 			t.Fatalf("strict %v: %v", strict, ok)
 		}
+	}
+}
+
+// An Enforcer that cannot sign denies: no unsigned allow leaves it.
+func TestEnforcerUnsigned(t *testing.T) {
+	f, r := fixture(t)
+	e := &enforce.Enforcer{Reader: r, Hall: f.A.Hall, Origin: f.A.Origin}
+	v, err := e.Allow(ctx, v2.Alice.Pub(), "bweb/page/write")
+	if !errors.Is(err, enforce.ErrNoWallet) || v.Allow || v.Reason != enforce.ReasonUnsigned || v.Record != nil {
+		t.Fatalf("got %+v %v", v, err)
 	}
 }

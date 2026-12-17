@@ -1081,4 +1081,44 @@ conforming implementation reaches from them.
 | `group-v2.json` | the receiving key and its refusals, an epoch that rises by two and one that falls, the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, the transitions, the epoch id |
 | `page-v2.json` | the sealing key, sealed pages, the packing, plaintexts a reader refuses |
 | `qualifier-v2.json` | a carrier against the entry that would commit it |
-| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question: bindings to a key, to a group and to another organization's group, a missing definition, an expired and an opaque grant, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |
+| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question, with its receipt and signature byte for byte (section 17.1), and receipts checked alone (a changed field, another key, another protocol or key id, a high-S signature, another magic): bindings to a key, to a group and to another organization's group, a missing definition, an expired and an opaque grant, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |
+
+### 17.1 The verdict receipt
+
+A service that decides on a requester's behalf (`enforce.Enforcer`) signs a
+receipt for every verdict and keeps it with what it decided. The receipt
+names what the verdict rested on: the chain's status, the latest root token
+and its height (a verdict is as final as that token is old, section 7.3),
+and the tip. `authz-v2.json` pins receipts byte for byte with their
+signatures.
+
+| Key | Field | Type and bounds | Rule |
+| --- | --- | --- | --- |
+| 0 | `magic` | bytes | `62 6f 76 02` (`bov`, version 2) |
+| 1 | `hall` | text | the organization's hall (section 15) |
+| 2 | `origin` | bytes(36) | the organization's origin: `[hall, origin]` is the organization decided in |
+| 3 | `by` | key | the deciding service's identity key; not the anyone key |
+| 4 | `subject` | key | the key the verdict is about |
+| 5 | `permission` | text | the permission asked, by the grammar of section 13.2 |
+| 6 | `allow` | bool | the verdict |
+| 7 | `reason` | text, 1 to 32 of `a`-`z` and `-` | `allowed` exactly when `allow` is true; otherwise the rule that denied (`not-held`, `ask`, `no-org`, `unverified`, `rollback`, `unresolved`, `halted`, `pending`, `no-reader`) |
+| 8 | `status` | text | `live`, `halted` or `unverified` |
+| 9 | `root` | bytes(32) | the latest root token's txid; 32 zero bytes when `unverified` |
+| 10 | `rootHeight` | uint below 2^32 | its block height; 0 when `unverified`, at least 1 otherwise |
+| 11 | `tip` | bytes(32) | the canonical tip's txid; 32 zero bytes when `unverified` |
+| 12 | `headerHeight` | uint below 2^32 | the service's header tip at the read; not below `rootHeight` |
+| 13 | `time` | uint up to 253402300799 | Unix seconds at the verdict, the service's clock |
+
+The record is canonical CBOR as every record of this contract (section 2),
+at most 1,024 bytes, with exactly keys 0 to 13: a reader refuses any other
+key, and any bytes that are not the receipt's own encoding. An
+`unverified` receipt never allows.
+
+**Signature.** Strict low-S DER over SHA-256 of the record, by the key
+BRC-42 derives from `by` under protocol `[1, "borg verdict receipt"]`, key
+id `receipt`, counterparty anyone, which the service's wallet makes with
+`createSignature`. A checker derives the key from `by` alone and checks
+the signature before it reads any field (`borgrec.VerifyReceipt`). The
+receipt and its signature travel as a pair. Version 1's receipts
+(`[1, "authz decision"]`, magic `azr`) are not version 2's, and a
+signature under one never verifies under the other.
