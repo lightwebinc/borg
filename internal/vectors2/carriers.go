@@ -425,7 +425,7 @@ func (g *gen) carrierVectors() {
 			n.Remove, n.Add, n.Count, n.Epoch, n.EpochSeq = nil, keysOf(Carol.Pub()), 4, 0, 0
 		}},
 		{"transition-wrong-prev", "", "step", func(n *borgrec.Group) { n.Prev = g0c.Commitment }},
-		{"transition-epoch-rises-by-two", "a step that removes a rotation adds a record above every epoch it removes, so an epoch may rise by more than one", "ok", func(n *borgrec.Group) { n.Epoch = 2; n.Receive = r2 }},
+		{"transition-epoch-rises-by-two", "an epoch rises by one at a time. This case was admitted before the cap: a holder could then jump the epoch to any height", "step", func(n *borgrec.Group) { n.Epoch = 2; n.Receive = r2 }},
 		{"transition-new-epoch-with-the-old-receiving-key", "", "rotation", func(n *borgrec.Group) { n.Receive = r0 }},
 		{"transition-same-epoch-another-receiving-key", "", "rotation", func(n *borgrec.Group) {
 			n.Remove, n.Add, n.Count, n.Epoch, n.EpochSeq, n.Commitment = nil, keysOf(Carol.Pub()), 4, 0, 0, c0
