@@ -13,6 +13,10 @@ until 1.0, a minor release may change the configuration.
   organizations named by `[hall, origin]`. `borgrec` is the version 2
   package, with vectors in the `-v2` files. Version 2 replaces version 1
   whole; no record of version 1 is admitted beside it.
+- Each group epoch has a **receiving key** (group record key 19), so anyone
+  can seal to a group by `[hall, origin]` and its identifier. Epochs only
+  rise: a step that removes a group record adds one of a higher epoch, so
+  removing a rotation never makes an older receiving key current.
 - The version 1 contract moved to `internal/borgrec1`. The host module, the
   reader, enforcement and the `borg` command still build on it until each
   is replaced.

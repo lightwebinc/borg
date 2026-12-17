@@ -49,7 +49,10 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 - **Record keys.** A record's top-level keys are unsigned integers, at most
   64 of them. A key this version defines is checked as its table says, and
   is always present unless its row says optional. A key above the last defined one is unknown: a reader MUST
-  preserve it verbatim when it re-encodes and MUST otherwise ignore it.
+  preserve it verbatim when it re-encodes and MUST otherwise ignore it. In
+  the organization record only the root's token adds, changes or drops an
+  unknown key; a step keeps the parent's unknown keys byte for byte
+  (section 6.2), so a signer cannot write a field a later version reads.
 - **Hashes.** SHA-256 unless stated. A txid or commitment inside a record is
   in hash byte order (the order SHA-256d produces).
 - **Outpoints.** An outpoint inside a record or a hash is 36 bytes: the txid
@@ -103,13 +106,16 @@ Magic `boo` `0x02`. It is the second field of a token output (section 5).
 | 17 | `origin` | bytes(36) | the outpoint the `seq` 0 token's first input spends; every later token repeats it |
 
 The encoded record is at most **16,384 bytes**. That bound and the list
-bounds are separate rules: one list of 64 entries fits beside the largest
-signer list, and a change that does not fit takes a second token.
+bounds are separate rules, and both apply: one list of 64 entries fits
+beside the largest signer list, but every list at 64 does not. A change
+that does not fit one record spans several tokens; each is a whole token
+with its own fold.
 
 Across fields, in this order:
 
 1. `signers`: the quorum is 0 with no signers, else 1 to their number;
-2. `identity`: the recovery key is not the root key;
+2. `identity`: the recovery key is not the root key, nor the root's custody
+   key (section 11.5);
 3. `signers`: no signer is the root key, the recovery key or the root's
    custody key (section 11.5);
 4. `chain`: `prev` is zero exactly at `seq` 0, and so is `base`;
@@ -142,7 +148,7 @@ the carrier is:
 | --- | --- | --- |
 | `roll` | the grant's `issuer` | 33 |
 | `policy` | the record's `kind` as one byte, then its `role` | 2 to 65 |
-| `groups` | the group identifier | 16 |
+| `groups` | the group identifier, then the record's epoch as 4 bytes big endian | 20 |
 | `index` | empty | 0 |
 
 A malformed set field is refused `set`, a qualifier that is not its set's
@@ -324,14 +330,24 @@ A step is well formed when, from the step and its parent alone:
    `quorum` of the parent's signers;
 2. `hall`, `origin`, `org`, `name`, `opaque` and `recovery` equal the
    parent's; `seq` is the parent's plus 1; `prev` and `base` are the
-   parent's txid (`step`);
+   parent's txid; every key above 17 is the parent's, byte for byte
+   (`step`);
 3. `signers` equals the parent's, or the parent's with some entries left
    out (a drop), each kept entry unchanged; `quorum` is the parent's, or the
    number of signers left when that is smaller (`step`);
 4. every change it makes (each list entry, and a drop) is covered by the
    table above, for every signing signer, under the parent's `signers`
    (`authority`);
-5. it creates no anchor and no recovery anchor (`shape`).
+5. it creates no anchor and no recovery anchor (`shape`);
+6. **epochs only rise**: for each group it removes an entry of, it adds an
+   entry of the same group whose epoch (from the qualifier) is above every
+   epoch it removes of that group (`rotation`).
+
+Rule 6 is what holding a group's permission means for removal: its holder
+removes records only by starting a new epoch. Removing the record that
+rotated therefore never makes an earlier epoch, or its receiving key
+(section 11.6), current again; mending a fork costs a rotation. The root's
+token is free of rule 6, as of every rule above.
 
 A token that spends a token output and fails any of these is not a token:
 hosts refuse it, and readers show the chain **halted** at the parent.
@@ -639,6 +655,11 @@ A member is **current** when its grant is current (section 9.3), verifies
 under its `issuer`, grants `member` and has not expired. No outpoint is
 read.
 
+**An opaque grant's expiry binds only its subject.** Without `reveal`, a
+host and an outside reader cannot see the expiry, so they cannot apply it.
+For them an opaque grant is current until its entry leaves the roll: the
+organization ends it by revocation, and tooling revokes at expiry.
+
 **A certifier's key alone never proves membership.** A key does not name an
 organization, and a root key that was handed over or recovered from can go
 on signing certificates. A verifier reads the organization by `[hall,
@@ -669,9 +690,10 @@ identifier.
 | 13 | `count` | uint, 0 to 1,024 | members after this record |
 | 14 | `members` | bytes(32) | the members root after this record |
 | 15 | `rotateOnJoin` | bool | adding a member also begins an epoch |
-| 16 | `rotateEvery` | uint, 0 to 2^32 - 1 | seconds; 0 means no schedule |
+| 16 | `rotateEvery` | uint, 0 to 2^32 - 1 | the age limit of an epoch, in blocks; 0 means none. Tooling writes 4,320 (about 30 days) unless told otherwise |
 | 17 | `wraps` | array of 0 to 64 commitments | ascending: the wrap carriers that release this record's epoch key, to every member when the record begins an epoch, to the added members otherwise |
 | 18 | `created` | uint | a claim |
+| 19 | `receive` | key | the epoch's receiving key (section 11.6); not the anyone key (`identity`) |
 
 The first record is epoch 0 at `epochSeq` 0 (`chain`), removes nobody and
 has a `count` equal to the length of its `add` (`count`).
@@ -685,12 +707,15 @@ A record at `gseq` above 0 follows its predecessor when:
 
 - it has the same hall, `origin` and group, the next `gseq`, and `prev`
   equal to the predecessor's commitment (`step`);
-- its epoch is the predecessor's, or one more (`step`);
+- its epoch is the predecessor's or higher, never lower (`step`). It may
+  rise by more than one: a step that removes a rotation adds a record above
+  every epoch it removes (section 6.2, rule 6);
 - **no removal without a new epoch, and no new epoch with the old
   commitment**: a record that removes anyone, or adds anyone while the
-  predecessor's `rotateOnJoin` is true, has the next epoch; a record of the
-  same epoch has the same `commitment` and `epochSeq`; a record of the next
-  epoch has another `commitment` and `epochSeq` equal to its `gseq`
+  predecessor's `rotateOnJoin` is true, has a higher epoch; a record of the
+  same epoch has the same `commitment`, `epochSeq` and `receive`; a record
+  of a higher epoch has another `commitment`, another `receive`, and
+  `epochSeq` equal to its `gseq`
   (`rotation`);
 - its `count` is the predecessor's, plus its adds, less its removes
   (`count`).
@@ -702,6 +727,8 @@ when it admits the carrier.
 ### 11.3 The line
 
 A group's records are the current entries of `groups` with its identifier.
+Each entry's epoch is its record's; an entry whose epoch is not is no line
+(`group-line`).
 A reader takes those entries from the chain's state, checked against the
 set's root and count, and needs the record of every one of them: with one
 record missing it has no group (`group-line`), since the missing record may
@@ -738,8 +765,47 @@ whoever began it. It follows the root key: after a handover or a recovery
 the tooling begins a new epoch in every group, removing the old root's
 custody key and adding the new one. No signer is the custody key.
 
-`group-v2.json` pins the line, a fork, a removed rotation, the transitions
-and the epoch id.
+`group-v2.json` pins the line, a fork, a removed rotation, the transitions,
+the epoch id and the receiving key.
+
+### 11.6 The receiving key
+
+Each epoch has a **receiving key**, so that anyone can seal to a group it
+is not in. Its private half is derived from the epoch key `k`, so only the
+epoch's members hold it:
+
+```text
+d = HKDF-SHA-256(ikm = k,
+                 salt = hall || origin || group || epoch (4 bytes, big endian),
+                 info = "borg group receiving v2", 32 bytes) mod n
+```
+
+`n` is the order of secp256k1. Should `d` be zero, the info takes one more
+byte, 1, then 2, and so on. Every record of the epoch carries the public
+half in `receive`. The epoch id is not in the preimage: it hashes the
+carrier's commitment, which covers `receive`.
+
+| Rule | Who checks it |
+| --- | --- |
+| `receive` is a canonical key, not the anyone key | a host, from the record |
+| `receive` is the predecessor's in the same epoch and another in a higher epoch | a host, from the record and its predecessor (section 11.2) |
+| Epochs only rise, so removing a rotation starts a new epoch | a host, from the step (section 6.2, rule 6) |
+| `receive` derives from the epoch key | a member, after it opens a wrap; one that does not derive makes the group `group-line` for that member, who raises it |
+| The age limit | a reader: the height of the first token whose `groups` set holds an entry of the epoch, against its header tip. A carrier is never mined and `created` is a claim, so no host can check an age |
+| The epoch key stays in the member's borg client | tooling |
+
+**A sender** seals to `[hall, origin]` and a group, never to a list of
+members. Before each send it reads the group from the chain through its
+own header sources, under the same freshness as section 7.3, and seals to
+the `receive` of the current epoch. It refuses a key whose epoch began more
+than `rotateEvery` blocks before its header tip, and it keeps the highest
+epoch it has seen per group and refuses an answer lower than that. A
+lookup it cannot confirm stops the send; tooling may offer an explicit
+override.
+
+**A new member** gets the current epoch only. An earlier epoch is handed
+over by a wrap of that epoch to the member, which a current record names:
+a release on the chain, never a default.
 
 ## 12. Epoch keys and wraps
 
@@ -782,6 +848,11 @@ counterparty.
 
 A wrap is **current** when a current group record of the same group and
 epoch, with the same `issuer`, names its carrier in `wraps`.
+
+**A host does not check a wrap's contents.** The ciphertext is to a member
+and only the member can open it, so a host admits a well-formed wrap
+carrier and the member's checks below decide. A host can be made to hold
+wraps that open to nothing; its retention bounds are what limit that.
 
 A member's checks: the group record of its epoch gives the wrap's
 `epochId`; the wrap is current; the wrap decrypts to 32 bytes that are a
@@ -858,6 +929,11 @@ Each binding contributes its role's permissions, intersected with its own
 `permissions` when it has any, until its `expiry` (with the grant's 300
 seconds of skew). Nothing subtracts. Permissions under `borg` are dropped.
 
+The cap is a denial within the role: a holder of `borg/bind/r` can add
+nine kind 2 bindings of `r`, junk or not, and so turn every kind 2 binding
+of `r` off. It harms only `r`, and only a holder of the power to give `r`
+to anyone can do it.
+
 **A role is read whole or not at all.** The entries of the policy set show
 every current definition of role `r` (kind 0, qualifier `r`). The role
 carries the intersection of them all. A definition whose carrier a reader
@@ -888,7 +964,9 @@ group whose epoch key is the sealing key.
 | 8 | `created` | uint, a claim |
 
 `sealed` is AES-256-GCM of a 3,840-byte plaintext with its 16-byte tag,
-under the page's nonce, with no additional data. The sealing key is
+under the page's nonce, with additional data `hall || origin` (the hall's
+bytes, then the 36-byte origin), so a page opens only as a page of its own
+organization. The sealing key is
 HKDF-SHA-256 with the group's epoch key `k` (the 32 bytes its wraps
 release) as input keying material, no salt, 32 bytes out, and the info
 
@@ -916,8 +994,10 @@ is zero.
 
 An entry is at most 330 bytes, so a page holds at least 11. The canonical
 packing sorts all entries by (`app`, `unit`) and fills pages in order, each
-page taking entries until the next would not fit in 3,840 bytes. A page
-names no position.
+page taking entries until the next would not fit in 3,840 bytes. **The
+packing is a default, not a rule**: a reader takes the union of the
+current pages, whatever their split, and a writer MAY append a page of new
+entries without rewriting the others. A page names no position.
 
 The token's `index` set commits the pages. The default commit grid is every
 **36 blocks**: a committer seals and commits what is queued only after a
@@ -979,14 +1059,14 @@ conforming implementation reaches from them.
 
 | File | Pins |
 | --- | --- |
-| `org-v2.json` | the record and the locks for 0, 1 and 8 signers, quorum 1 and 2; near misses: 9 signers, unsorted keys, quorum 0 with signers, quorum on the no-signer form; the tagged scripts and the custody key |
-| `step-v2.json` | each row of the permission table admitted and refused; drops; changes only the root makes; a wrong `origin`, `hall` or `opaque`; a sighash byte other than `0x41`; a re-encoded unlock; unlocks with pushes added; an input signed by a signer `by` does not name; a `by` position with no signer; quorum 2 |
+| `org-v2.json` | the record and the locks for 0, 1 and 8 signers, quorum 1 and 2; near misses: a recovery key that is the custody key, 9 signers, unsorted keys, quorum 0 with signers, quorum on the no-signer form; the tagged scripts and the custody key |
+| `step-v2.json` | each row of the permission table admitted and refused; drops; changes only the root makes; a wrong `origin`, `hall` or `opaque`; a sighash byte other than `0x41`; a re-encoded unlock; unlocks with pushes added; an input signed by a signer `by` does not name; a `by` position with no signer; a record key above 17 added, kept, dropped or changed; a group record removed with and without a higher epoch; quorum 2 |
 | `fold-v2.json` | a step that folds, one that does not, sets judged alone; a resolved and an unresolved root token and its mending; `base` on a voided token |
 | `spine-v2.json` | a root step, a resume, a halt and the resume past it, a handover; each clause of the root token rules refused from bytes; a spender or a parent the view lacks; a root step on a token that is not a well-formed step |
 | `recovery-v2.json` | each clause of the recovery token rules refused from bytes; a recovery token the view lacks; the choice at 1,007, 1,008 and 1,009 blocks, under a one-block reorganization, a token that plainly loses, recovering to self with the dead key's losing token, descent for a reader on a voided root token |
 | `origin-v2.json` | two chains under one key; a step across them; an `origin` that is not the first input; the chain funding script |
 | `grant-v2.json` | grants by the root and by a signer, an opaque grant, and each refusal |
 | `policy-v2.json` | each kind, each refusal, and effective permissions: kind 2, eight and nine kind 2 entries for one role, a role with a missing definition |
-| `group-v2.json` | the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, the transitions, the epoch id |
+| `group-v2.json` | the receiving key and its refusals, an epoch that rises by two and one that falls, the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, the transitions, the epoch id |
 | `page-v2.json` | the sealing key, sealed pages, the packing, plaintexts a reader refuses |
 | `qualifier-v2.json` | a carrier against the entry that would commit it |

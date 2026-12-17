@@ -20,7 +20,7 @@ is seen. The registry rows belong in bcommon's registry
 | Kind | Value | Use |
 | --- | --- | --- |
 | Protocol | `[1, "borg organisation"]` | every borg derivation |
-| Protocol | `[2, "borg principal hall"]` | a principal's hall derivation |
+| Protocol | `[2, "borg principal hall"]` | a principal's hall derivation; registered now, frozen with B5 (section 3) |
 | Protocol | `[2, "keyed content release"]` | a wrap (BRC-369) |
 | Key ids | `org`, `anchor`, `recover`, `carrier`, `chain`, `custody` | under `[1, "borg organisation"]`, counterparty anyone |
 | Tag | `62 6f 01` | token output |
@@ -35,20 +35,21 @@ is seen. The registry rows belong in bcommon's registry
 | Certificate type | `KzJ/8GuFwAoQxydDzCOm9JCesu0IOOX5OB9fz8EAvkE=` | `base64(SHA-256("borg membership grant v2"))` |
 | Permission service | `borg` | the signers' permissions; never read from a policy record |
 | Domain string | `borg index v2` | the HKDF info prefix of an index page's sealing key |
+| Domain string | `borg group receiving v2` | the HKDF info of a group's receiving key |
 
 ## 2. Records, scripts and rules
 
 | Item | Value | Spec | Vectors |
 | --- | --- | --- | --- |
 | Organization record | keys 0 to 17, their types, bounds and refusal order; the rules across fields | 3 | `org-v2` |
-| Set field | `[count, root, add, remove]`; the entry `[commitment, qualifier]`; the four qualifiers; the leaf datum `commitment \|\| qualifier`; the empty root | 4.1 | `fold-v2`, `qualifier-v2` |
+| Set field | `[count, root, add, remove]`; the entry `[commitment, qualifier]`; the four qualifiers, the groups qualifier `group \|\| epoch`; the leaf datum `commitment \|\| qualifier`; the empty root | 4.1 | `fold-v2`, `qualifier-v2` |
 | State after a token | the fold; a first token's roots are those of its add lists; a step's lists reproduce its root, each set alone, and an index marks one that does not as inconsistent; a root token's sets are what it says; unresolved and its mending | 4.2 | `fold-v2`, `org-v2` |
 | Locks | the two token forms, the anchor and the recovery anchor, byte for byte; signer keys in the record's order; output positions 0, 1, 2 | 5.1 | `org-v2` |
 | Funding scripts | carrier funding under `carrier`, chain funding under `chain` | 5.1 | `org-v2` |
 | Field signature | over SHA-256 of the tag and the record, by the first key `by` names | 5.1 | `spine-v2`, `recovery-v2` |
 | Token unlock | not held to one form; one signature with sighash byte `0x41` under each key `by` names; every other push ignored | 5.2 | `step-v2`, `spine-v2` |
 | Input positions | per kind of token | 5.3 | `spine-v2` |
-| Step rules and the `borg/` permission table | the five rules; the seven rows | 6 | `step-v2` |
+| Step rules and the `borg/` permission table | the six rules, unknown keys kept and epochs only rising among them; the seven rows | 6 | `step-v2` |
 | Spine, root step, resume, handover | the anchor check from bytes; a resume spends its parent's anchor | 7.1, 7.2 | `spine-v2` |
 | Canonical tip, statuses, descent | live, halted, unverified; a spend the reader cannot judge is unverified | 7.3 | `spine-v2`, `recovery-v2` |
 | Recovery | the token, the choice rule and its 1,008 blocks | 8 | `recovery-v2` |
@@ -57,14 +58,15 @@ is seen. The registry rows belong in bcommon's registry
 | What makes a carrier count | current by the tip's sets; no spend revokes | 9.3 | `qualifier-v2` |
 | Retention floors | 31 days after a carrier stops being current; 24 hours for one never committed; 8 uncommitted per funding outpoint | 9.3 | |
 | Grant | keys 4 to 10; the type string; the two fields; the content rules | 10 | `grant-v2` |
-| Group record | keys 4 to 18; the transitions; the line, read from the set's entries with every record held; the members root | 11 | `group-v2` |
+| Group record | keys 4 to 19, `rotateEvery` in blocks; the transitions, epochs never falling; the line, read from the set's entries with every record held; the members root | 11 | `group-v2` |
 | Epoch id | `SHA-256(hall \|\| origin \|\| group \|\| epoch \|\| commitment)` | 11.4 | `group-v2` |
-| Custody key | `derive(org, "custody")` | 11.5 | `org-v2` |
+| Custody key | `derive(org, "custody")`; neither a signer nor the recovery key | 11.5 | `org-v2` |
+| Receiving key | the HKDF derivation and its preimage; who checks what | 11.6 | `group-v2` |
 | Epoch key, wrap, wrap record | BRC-369's sampling, symmetric key and commitment; the 182-byte wrap; keys 4 to 7; when a wrap is current | 12 | `group-v2` |
 | Policy record | keys 4 to 9; kinds 0, 1 and 2 and their `to` | 13.1 | `policy-v2` |
 | Permission grammar and matching | | 13.2, 13.3 | `policy-v2`, `step-v2` |
 | Effective permissions | a role read whole or not at all; at most 8 kind 2 entries per role; `borg` permissions dropped | 13.4 | `policy-v2` |
-| Index page | keys 4 to 8; sizes 3,840 and 3,856; the HKDF; entry keys and bounds; the packing order; the 36-block grid as the default | 14 | `page-v2` |
+| Index page | keys 4 to 8; sizes 3,840 and 3,856; the HKDF; the additional data `hall \|\| origin`; entry keys and bounds; the canonical packing and the 36-block grid as defaults | 14 | `page-v2` |
 | Hall identifier | the grammar | 15 | |
 | Organization name | `[hall, origin]` | 15 | `origin-v2` |
 | Lookup classes | `org`, `path`, `set`, `carrier`, `group`, each by `[hall, origin]`; `origins` by `[hall, key]` | 15 | with the host |
@@ -73,6 +75,12 @@ is seen. The registry rows belong in bcommon's registry
 
 ## 3. Not frozen
 
+- The principal labels (`borg/principal/<name>`, `borg/recovery/<name>`),
+  the hall suffix mapping and the protocol `[2, "borg principal hall"]` are
+  not frozen by this version: they freeze with the principal work (B5),
+  where the code that uses them lands, with its own vectors.
+- Which split of entries into pages a writer uses: the canonical packing is
+  the default, and a writer may append.
 - Refusal reason labels are a host's own counters, not a wire format.
 - The tooling's unlock forms, fee inputs and change outputs.
 - Policy limits and defaults ([limits.md](limits.md)).
