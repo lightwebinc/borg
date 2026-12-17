@@ -49,7 +49,7 @@ is seen. The registry rows belong in bcommon's registry
 | Field signature | over SHA-256 of the tag and the record, by the first key `by` names | 5.1 | `spine-v2`, `recovery-v2` |
 | Token unlock | not held to one form; one signature with sighash byte `0x41` under each key `by` names; every other push ignored | 5.2 | `step-v2`, `spine-v2` |
 | Input positions | per kind of token | 5.3 | `spine-v2` |
-| Step rules and the `borg/` permission table | the six rules, unknown keys kept and epochs only rising among them; the seven rows | 6 | `step-v2` |
+| Step rules and the `borg/` permission table | the six rules, unknown keys kept and a removal adding the next epoch among them; the seven rows | 6 | `step-v2` |
 | Spine, root step, resume, handover | the anchor check from bytes; a resume spends its parent's anchor | 7.1, 7.2 | `spine-v2` |
 | Canonical tip, statuses, descent | live, halted, unverified; a spend the reader cannot judge is unverified | 7.3 | `spine-v2`, `recovery-v2` |
 | Recovery | the token, the choice rule and its 1,008 blocks | 8 | `recovery-v2` |
@@ -58,7 +58,7 @@ is seen. The registry rows belong in bcommon's registry
 | What makes a carrier count | current by the tip's sets; no spend revokes | 9.3 | `qualifier-v2` |
 | Retention floors | 31 days after a carrier stops being current; 24 hours for one never committed; 8 uncommitted per funding outpoint | 9.3 | |
 | Grant | keys 4 to 10; the type string; the two fields; the content rules | 10 | `grant-v2` |
-| Group record | keys 4 to 19, `rotateEvery` in blocks; the transitions, epochs never falling; the line, read from the set's entries with every record held; the members root | 11 | `group-v2` |
+| Group record | keys 4 to 19, `rotateEvery` in blocks; the transitions, epochs rising one at a time; the line, read from the set's entries with every record held; the members root | 11 | `group-v2` |
 | Epoch id | `SHA-256(hall \|\| origin \|\| group \|\| epoch \|\| commitment)` | 11.4 | `group-v2` |
 | Custody key | `derive(org, "custody")`; neither a signer nor the recovery key | 11.5 | `org-v2` |
 | Receiving key | the HKDF derivation and its preimage; who checks what | 11.6 | `group-v2` |
@@ -74,6 +74,11 @@ is seen. The registry rows belong in bcommon's registry
 | Admission | depends only on the submission's bytes: a token with its parent (and, for a root token, the spent anchor's transaction); a carrier with its funding tree (and, for a group record, its predecessor). The canonical tip, the fold and the recovery choice are index and reader rules | 6.2, 7.1, 8, 9.2 | |
 
 ## 3. Not frozen
+
+- The envelope that seals to a group's receiving key is not borg's. borg
+  freezes the key (`receive`, section 11.6) and its derivation; the
+  envelope is specified, vectored and frozen in bcommon, shared by every
+  application, when the first application publishes it.
 
 - The principal labels (`borg/principal/<name>`, `borg/recovery/<name>`),
   the hall suffix mapping and the protocol `[2, "borg principal hall"]` are

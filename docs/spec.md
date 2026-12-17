@@ -340,13 +340,16 @@ A step is well formed when, from the step and its parent alone:
    (`authority`);
 5. it creates no anchor and no recovery anchor (`shape`);
 6. **epochs only rise**: for each group it removes an entry of, it adds an
-   entry of the same group whose epoch (from the qualifier) is above every
-   epoch it removes of that group (`rotation`).
+   entry of the same group whose epoch (from the qualifier) is exactly one
+   above the highest epoch it removes of that group, and adds no entry of
+   that group above that (`rotation`).
 
 Rule 6 is what holding a group's permission means for removal: its holder
-removes records only by starting a new epoch. Removing the record that
+removes records only by starting the next epoch. Removing the record that
 rotated therefore never makes an earlier epoch, or its receiving key
-(section 11.6), current again; mending a fork costs a rotation. The root's
+(section 11.6), current again, and since a record's epoch is its
+predecessor's or one more (section 11.2), a holder cannot remove the latest
+rotation at all; mending a fork costs a rotation. The root's
 token is free of rule 6, as of every rule above.
 
 A token that spends a token output and fails any of these is not a token:
@@ -707,14 +710,12 @@ A record at `gseq` above 0 follows its predecessor when:
 
 - it has the same hall, `origin` and group, the next `gseq`, and `prev`
   equal to the predecessor's commitment (`step`);
-- its epoch is the predecessor's or higher, never lower (`step`). It may
-  rise by more than one: a step that removes a rotation adds a record above
-  every epoch it removes (section 6.2, rule 6);
+- its epoch is the predecessor's or one more (`step`);
 - **no removal without a new epoch, and no new epoch with the old
   commitment**: a record that removes anyone, or adds anyone while the
-  predecessor's `rotateOnJoin` is true, has a higher epoch; a record of the
+  predecessor's `rotateOnJoin` is true, has the next epoch; a record of the
   same epoch has the same `commitment`, `epochSeq` and `receive`; a record
-  of a higher epoch has another `commitment`, another `receive`, and
+  of the next epoch has another `commitment`, another `receive`, and
   `epochSeq` equal to its `gseq`
   (`rotation`);
 - its `count` is the predecessor's, plus its adds, less its removes
@@ -741,11 +742,19 @@ organization), **the whole group fails closed** (`group-line`): it has no
 members and keys nothing, for every reader. It is mended by removing
 entries until one line is left.
 
-The group's permission is the whole of the group: its holder can add
-anyone, break the line, or remove the record that made a rotation, which
-makes the earlier epoch current again in the chain's state. So a member or
-a writer keeps, per group, the highest `gseq` and epoch it has seen, and
-refuses to key content under, or take as current, anything lower.
+The group's permission is the whole of the group (R7): its holder can add
+anyone and break the line, and it removes records only by starting the next
+epoch (section 6.2, rule 6). An add is not held to the line, so a holder
+can also add an entry at a high epoch, up to 2^32 - 1, with no carrier
+behind it. Readers then have no group (an entry without its record), and no
+step can remove that entry, since a removal adds the next epoch above it:
+the group is blocked, member removal and rotation included, until the
+root's token removes the entry. That is accepted: the permission is the
+whole group, and **retiring or mending a group is a root action**.
+
+A member or a writer still keeps, per group, the highest `gseq` and epoch
+it has seen, and refuses to key content under, or take as current,
+anything lower: the root's token is free of rule 6.
 
 ### 11.4 The epoch id
 
@@ -782,14 +791,14 @@ d = HKDF-SHA-256(ikm = k,
 
 `n` is the order of secp256k1. Should `d` be zero, the info takes one more
 byte, 1, then 2, and so on. Every record of the epoch carries the public
-half in `receive`. The epoch id is not in the preimage: it hashes the
-carrier's commitment, which covers `receive`.
+half in `receive`. The salt binds the key to the hall, the organization,
+the group and the epoch.
 
 | Rule | Who checks it |
 | --- | --- |
 | `receive` is a canonical key, not the anyone key | a host, from the record |
 | `receive` is the predecessor's in the same epoch and another in a higher epoch | a host, from the record and its predecessor (section 11.2) |
-| Epochs only rise, so removing a rotation starts a new epoch | a host, from the step (section 6.2, rule 6) |
+| Epochs rise one at a time, and removing a record starts the next epoch | a host, from the step (section 6.2, rule 6) |
 | `receive` derives from the epoch key | a member, after it opens a wrap; one that does not derive makes the group `group-line` for that member, who raises it |
 | The age limit | a reader: the height of the first token whose `groups` set holds an entry of the epoch, against its header tip. A carrier is never mined and `created` is a claim, so no host can check an age |
 | The epoch key stays in the member's borg client | tooling |
@@ -1060,7 +1069,7 @@ conforming implementation reaches from them.
 | File | Pins |
 | --- | --- |
 | `org-v2.json` | the record and the locks for 0, 1 and 8 signers, quorum 1 and 2; near misses: a recovery key that is the custody key, 9 signers, unsorted keys, quorum 0 with signers, quorum on the no-signer form; the tagged scripts and the custody key |
-| `step-v2.json` | each row of the permission table admitted and refused; drops; changes only the root makes; a wrong `origin`, `hall` or `opaque`; a sighash byte other than `0x41`; a re-encoded unlock; unlocks with pushes added; an input signed by a signer `by` does not name; a `by` position with no signer; a record key above 17 added, kept, dropped or changed; a group record removed with and without a higher epoch; quorum 2 |
+| `step-v2.json` | each row of the permission table admitted and refused; drops; changes only the root makes; a wrong `origin`, `hall` or `opaque`; a sighash byte other than `0x41`; a re-encoded unlock; unlocks with pushes added; an input signed by a signer `by` does not name; a `by` position with no signer; a record key above 17 added, kept, dropped or changed; a group record removed with the next epoch, with none, with the same, with two above and between two removed; a junk entry at epoch 2^32 - 1; quorum 2 |
 | `fold-v2.json` | a step that folds, one that does not, sets judged alone; a resolved and an unresolved root token and its mending; `base` on a voided token |
 | `spine-v2.json` | a root step, a resume, a halt and the resume past it, a handover; each clause of the root token rules refused from bytes; a spender or a parent the view lacks; a root step on a token that is not a well-formed step |
 | `recovery-v2.json` | each clause of the recovery token rules refused from bytes; a recovery token the view lacks; the choice at 1,007, 1,008 and 1,009 blocks, under a one-block reorganization, a token that plainly loses, recovering to self with the dead key's losing token, descent for a reader on a voided root token |
