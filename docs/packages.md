@@ -11,7 +11,7 @@ as `borg`. Everything else stays under
 
 | Package | What it is |
 | --- | --- |
-| `github.com/lightwebinc/borg/borgrec` | The byte-level contract ([spec.md](spec.md)): records, tokens, wraps, the folds, the registry values and the bounds. No network. |
+| `github.com/lightwebinc/borg/borgrec` | The byte-level contract, version 2 ([spec.md](spec.md)): records, scripts, the step rules, the fold, the walk, the registry values and the bounds. No network. |
 | `github.com/lightwebinc/borg/reader` | A client that asks overlay hosts the `ls_borg` questions and verifies every answer against the caller's own headers. |
 | `github.com/lightwebinc/borg/enforce` | The decision procedure of [spec.md](spec.md) section 13 behind one call: `Enforcer` for a service deciding on a requester's behalf, fail-closed, with the signed receipt returned; `Decider` for a service that decides for itself, with no wallet and no receipt, for any organization. |
 | `github.com/lightwebinc/borg/module` | The host module in Go, on bcommon's engine-neutral module contract: `tm_borg_` managers, `ls_borg` (also an ordered replayer), the terms route. A host calls `New` with its environment and runs `Mounted.Start`. |
@@ -24,33 +24,43 @@ any tag.
 
 **`borgrec`**
 
-- Group records: `Group`, `DecodeGroup`, `Group.BeginsEpoch`,
-  `CheckGroupTransition`, `Fold`, `RejoinUnrotated`, `MembersRoot`,
-  `GroupFold`, and the `Status*` values.
-- A group's chain from its records alone: `Link`, `FoldGroup`, `GroupChain`
-  and `Epoch` (each epoch's id, commitment, seq, txid and height). It asks
-  no host and verifies no proof.
-- Epoch keys: `EpochID`, `WrapRecord`, `DecodeWrap`, `Entry`, `CheckEntry`,
-  `ParseEntry`, `CheckEpochToken`, `Unwrap`, `ReleaseKeyID`.
-- Tokens: `ReadToken`, `StoredToken`, `ChainToken`.
-- The signer key (spec section 7.4): `SignerKey`, which anyone derives
-  from the organization's public key, and `SignerPrivate`, which only the
-  organization's identity key derives. An application run from the
-  organization's home opens the group's epoch keys with it, through the
-  wraps the organization makes to its own signer key.
-- Policy records (spec section 5A): `Policy`, `DecodePolicy`,
-  `Policy.IsBinding`, `Policy.BoundToGroup`, `PolicyRole`, `PolicyBinding`,
-  `PolicyRoot`, and on the organization record the policy keys and
-  `Successor`.
-- The permission grammar: `Permission`, `ParsePermission`, `Asked`,
-  `Permission.Grants`, `GrantsAny`, `Intersect` and `CheckRoleName`.
-- Effective permissions (spec section 5A.4): `Subject`, `Effective` and
-  `Allows`, which fold records the caller has already verified. They reach
-  no host and check no proof; what a service must establish first is the
-  `Subject` doc comment.
-- The registry values (protocol name, key ids, tags, magics, derivations,
-  topic prefix and lookup service), `CheckHall`, the bounds (`Max*`, `Min*`,
-  `*Len`), the `Err*` values and `Reason`.
+`borgrec` is version 2 of the contract. The other packages in this table
+still build on version 1 (`internal/borgrec1`) until each is replaced, so
+today nothing in `reader`, `enforce` or `module` takes a `borgrec` value.
+
+- The organization record: `Org`, `Signer`, `DecodeOrg`, `Org.Encode`,
+  `Org.IsRoot`, `Org.IsRecovery`.
+- Sets: `SetKind`, `SetField`, `Entry`, `State`, `SetRoot`, `EmptyRoot`,
+  `Fold`, `Resolve`, the qualifier builders (`RollQualifier`,
+  `PolicyQualifier`, `GroupQualifier`) and `CheckQualifier`.
+- Scripts: `TokenScript`, `AnchorScript`, `RecoveryScript`, `FundingScript`,
+  `ChainFundingScript`, `CarrierScript`, `Classify`, `ReadTokenScript`.
+- Tokens from bytes: `ReadToken`, `CheckFirstTx`, `CheckChainFunding`,
+  `CheckStepTx`, `CheckRootTx`, `CheckRecoveryTx`, `VerifyInput`, and the
+  record rules beneath them (`CheckStep`, `CheckRoot`, `CheckAnchor`,
+  `CheckRecoveryToken`, `Changes`).
+- The walk, over a `View` the caller supplies: `Walk`, `Walked`, `Descends`,
+  `Folder`, `Sets`, and the recovery rules `Choose`, `Settled`, `Final` and
+  `Fresh`. They ask no host and verify no proof.
+- Carriers: `CheckCarrierTx`, `ReadCarrierRecord`, `Carrier`,
+  `Carrier.Entry`, `Carrier.Counts`, `Head`.
+- Grants: `Grant`, `DecodeGrant`, `BuildGrant`, `Grant.OpenFields`,
+  `Grant.CheckReveal`, `ParseScope`, `IsMembership`, `ParseExpiry`.
+- Group records: `Group`, `DecodeGroup`, `CheckGroupTransition`,
+  `ReadGroup`, `GroupState`, `MembersRoot`, `EpochID`.
+- Epoch keys and wraps: `SampleKey`, `Commitment`, `SymmetricKey`, `Wrap`,
+  `Unwrap`, `WrapRecord`, `DecodeWrap`, `CheckEntry`, `CheckEpochRecord`,
+  `ReleaseKeyID`.
+- Policy: `Policy`, `OrgRef`, `DecodePolicy`, `Effective`, `Subject`,
+  `PolicyRecord`, `Allows`, and the permission grammar (`Permission`,
+  `ParsePermission`, `Asked`, `GrantsAny`, `Intersect`, `CheckRoleName`).
+- The sealed index: `Page`, `DecodePage`, `IndexEntry`, `Pack`, `PagePlain`,
+  `ParsePlain`, `SealingKey`.
+- The custody key: `CustodyKey`, which anyone derives from the root's public
+  key, and `CustodyPrivate`, which only the root's identity key derives.
+- The registry values (protocol names, key ids, tags, magics, derivations,
+  topic prefix and lookup service), `CheckHall`, the bounds, the `Err*`
+  values and `Reason`.
 
 **`reader`**
 

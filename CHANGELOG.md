@@ -5,6 +5,18 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- **Version 2 of the contract** ([docs/spec.md](docs/spec.md)). One chain
+  per organization, carriers committed through four sets, signers with
+  `borg/` permissions in the record, an anchor spine, a recovery key, and
+  organizations named by `[hall, origin]`. `borgrec` is the version 2
+  package, with vectors in the `-v2` files. Version 2 replaces version 1
+  whole; no record of version 1 is admitted beside it.
+- The version 1 contract moved to `internal/borgrec1`. The host module, the
+  reader, enforcement and the `borg` command still build on it until each
+  is replaced.
+
 ### Fixed
 
 - An image built for arm64 carried amd64 binaries (the published
