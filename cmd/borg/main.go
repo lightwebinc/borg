@@ -79,6 +79,15 @@ the organization (the wallet's identity key is its root):
                                 organization's members (another hall too)
   unbind <commitment>           take a policy record off the set
   policy list                   the policy set as the reader verifies it
+  index show|step -app-home DIR [-name N]
+                                an app's principal (bcommon): one step on the
+                                grid (find, mint or join; commit when due)
+  index record -app-home DIR -app A -unit U -key KEY -label L
+                                queue a unit for the sealed index
+  index pair "<hall> <origin>" -app-home DIR
+                                a device joins another's index; prints its key
+  index admit <device key> -app-home DIR
+                                on the root's device: admit a paired device
   close -confirm CLOSE          close the chain: no signers, every set empty
 
   version                       print the version
@@ -267,6 +276,20 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 		s, rest := sub()
 		if s == "define" {
 			return cmdRoleDefine(ctx, g, rest)
+		}
+	case "index":
+		s, rest := sub()
+		switch s {
+		case "step":
+			return cmdIndexStep(ctx, g, rest, false)
+		case "show":
+			return cmdIndexStep(ctx, g, rest, true)
+		case "record":
+			return cmdIndexRecord(ctx, g, rest)
+		case "pair":
+			return cmdIndexPair(ctx, g, rest)
+		case "admit":
+			return cmdIndexAdmit(ctx, g, rest)
 		}
 	case "bind":
 		return cmdBind(ctx, g, args)

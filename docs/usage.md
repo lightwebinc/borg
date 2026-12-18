@@ -67,6 +67,28 @@ Refusals: a signer when the organization has no recovery key; a grant
 without its reveal in a transparent organization (R145); `close` without
 `-confirm CLOSE`.
 
+## The index grid
+
+Every b-app keeps an organization of one (bcommon `principal`): its devices
+seal the app's units into index pages and commit them on a grid, each device
+at the grid point (every 36 blocks) plus its place among the signers. The
+`index` commands act on an application home (`-app-home DIR`), as the app
+would. The device key stays where `principal` keeps it, in that home. The
+spine's journal (`borg-spine.jsonl`) and fee coins (`fee-coins.jsonl`) are
+kept there too.
+
+| Command | What it does |
+| --- | --- |
+| `index show -app-home DIR` | one step, then the hall, root, device, code, position, queued and committed counts |
+| `index step -app-home DIR` | one step: find, mint or join the organization; commit what the grid makes due |
+| `index record -app-home DIR -app A -unit U -key KEY -label L` | queue a unit |
+| `index pair "<hall> <origin>" -app-home DIR` | a device with its own wallet joins another's index; prints its key |
+| `index admit <device key> -app-home DIR` | on a device of the root's wallet: admit a paired device |
+
+A second device on the root's wallet joins by itself on its first step. A
+device with another wallet pairs with the code `index show` prints, and the
+root admits it.
+
 ## Global flags
 
 | Flag | Meaning |

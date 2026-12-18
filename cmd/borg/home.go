@@ -183,6 +183,7 @@ type env struct {
 	hosts   []*hostclient.Client
 	headers reader.Headers
 	spends  reader.Spends
+	funder  engine2.Funder
 	rd      map[string]*reader.Reader
 	now     func() time.Time
 	unlock  func()
@@ -413,7 +414,7 @@ func (g *global) open(ctx context.Context) (*env, error) {
 		e.close()
 		return nil, err
 	}
-	e.w, e.net, e.hosts, e.headers, e.spends, e.now = b.w, b.net, b.hosts, b.headers, b.spends, b.now
+	e.w, e.net, e.hosts, e.headers, e.spends, e.funder, e.now = b.w, b.net, b.hosts, b.headers, b.spends, b.funder, b.now
 	if e.now == nil {
 		e.now = time.Now
 	}
