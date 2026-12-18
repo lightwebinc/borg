@@ -50,6 +50,40 @@ type world struct {
 	// hold, when set, keeps what is broadcast in the mempool until mine.
 	hold bool
 	pool []*transaction.Transaction
+	// late, while set, keeps every new fee coin from the node until see:
+	// a wallet's payment not yet there. A transaction spending one, or a
+	// transaction the node answered so, is "missing inputs".
+	late   bool
+	unseen map[chainhash.Hash]bool
+}
+
+// coin is a fee coin made: the node has it unless late.
+func (x *world) coin(id chainhash.Hash) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.late {
+		x.unseen[id] = true
+	}
+}
+
+// see brings every fee coin to the node.
+func (x *world) see() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.late, x.unseen = false, map[chainhash.Hash]bool{}
+}
+
+// missing says an input of tx is not at the node.
+func (x *world) missing(tx *transaction.Transaction) bool {
+	for _, in := range tx.Inputs {
+		if in.SourceTXID == nil {
+			continue
+		}
+		if x.unseen[*in.SourceTXID] {
+			return true
+		}
+	}
+	return false
 }
 
 // pooled is the held transaction id, or nil.
@@ -78,7 +112,7 @@ func newWorld(t *testing.T, n int) *world {
 	w := readertest.New()
 	w.Tip = 100
 	w.SendTx = true
-	x := &world{w: w, txs: map[[32]byte]*transaction.Transaction{}}
+	x := &world{w: w, txs: map[[32]byte]*transaction.Transaction{}, unseen: map[chainhash.Hash]bool{}}
 	for i := 0; i < n; i++ {
 		h := borgtest.NewHTTPHost(w)
 		t.Cleanup(h.Close)
@@ -119,6 +153,12 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 	if _, ok := x.txs[id]; ok || x.pooled(id) != nil {
 		return nil
 	}
+	if x.missing(tx) {
+		// it is not at the node; what spends it is not either
+		x.unseen[chainhash.Hash(id)] = true
+		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
+	}
+	delete(x.unseen, chainhash.Hash(id))
 	// first spender wins, as a node's mempool
 	all := append([]*transaction.Transaction(nil), x.pool...)
 	for _, o := range x.txs {
@@ -191,6 +231,8 @@ type coins struct {
 	mu sync.Mutex
 	k  *ec.PrivateKey
 	n  int
+	// x, when set, hears of each coin (world.late)
+	x *world
 }
 
 func (c *coins) Fee(context.Context) (mint.Input, *script.Script, error) {
@@ -205,6 +247,9 @@ func (c *coins) Fee(context.Context) (mint.Input, *script.Script, error) {
 	u := script.Script{script.Op0}
 	src.AddInput(&transaction.TransactionInput{SourceTXID: &id, SequenceNumber: 0xffffffff, UnlockingScript: &u})
 	src.AddOutput(&transaction.TransactionOutput{Satoshis: 100000, LockingScript: lock})
+	if c.x != nil {
+		c.x.coin(*src.TxID())
+	}
 	un, _ := p2pkh.Unlock(c.k, nil)
 	return mint.Input{Tx: src, Vout: 0, Unlocker: un}, lock, nil
 }
@@ -953,4 +998,91 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// TestMintOnUnseenFeeCoin (D11): the fee coins are not yet at the node, so
+// the chain tree and the seq 0 token are "missing inputs". Mint returns
+// the origin (both journaled), a second Mint returns the same origin and
+// pays for nothing, and Resend sends both once the coins are there.
+func TestMintOnUnseenFeeCoin(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	x.late = true
+	f := &coins{k: priv(9), x: x}
+	c, err := New(Options{Journal: filepath.Join(t.TempDir(), "spine.jsonl"), Funder: f, Fees: fees, Net: x,
+		Hosts: x.clients(), Headers: x.w.Headers(), Spends: x.w.Spends()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Shut() })
+	root, d1 := rootKey(t, 1), priv(3).PubKey()
+	m := principal.Mint{Hall: hall, Root: root, Recovery: priv(2).PubKey(), Device: d1}
+	o, err := c.Mint(ctx, m)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	if len(c.Waiting()) != 1 {
+		t.Fatalf("waiting %+v, want the seq 0 token", c.Waiting())
+	}
+	paid := f.n
+	again, err := c.Mint(ctx, m)
+	if err != nil || again != o {
+		t.Fatalf("mint again: %s %v, want %s", again, err, o)
+	}
+	if f.n != paid {
+		t.Fatalf("mint again paid %d more coins", f.n-paid)
+	}
+	if err := c.Resend(ctx); !errors.Is(err, engine2.ErrUnsent) {
+		t.Fatalf("resend before the coins: %v, want ErrUnsent", err)
+	}
+	x.see()
+	if err := c.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if w := c.Waiting(); len(w) != 0 {
+		t.Fatalf("still waiting: %+v", w)
+	}
+	if m := only(t, must(c.Origins(ctx, hall, root.Public, d1)), o); m.Tokens != 1 || !m.HasDevice {
+		t.Fatalf("minted: %+v", m)
+	}
+}
+
+// TestNothingBuiltOnAWaitingToken: while the root's admit token waits for
+// its block the hosts still read the tip before it, so another Admit, a
+// Close or a Commit would spend the same tip. Each answers ErrWaiting and
+// builds nothing; after the block they act.
+func TestNothingBuiltOnAWaitingToken(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	c := newChain(t, x)
+	root, d1, d2, d3 := rootKey(t, 1), priv(3).PubKey(), priv(4).PubKey(), priv(5).PubKey()
+	o, err := c.Mint(ctx, principal.Mint{Hall: hall, Root: root, Recovery: priv(2).PubKey(), Device: d1})
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	x.hold = true
+	if err := c.Admit(ctx, hall, o, root, d2); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	tokens := len(c.Journal().List(func(e state2.Entry) bool { return e.Kind == state2.KindToken }))
+	e := principal.Entry{App: "bweb", Unit: "site-a", Key: d1.Compressed(), Label: "Site A", Added: 1}
+	for what, err := range map[string]error{
+		"admit":  c.Admit(ctx, hall, o, root, d3),
+		"close":  c.Close(ctx, hall, o, root),
+		"commit": c.Commit(ctx, hall, o, priv(3), []principal.Entry{e}),
+	} {
+		if !errors.Is(err, ErrWaiting) {
+			t.Fatalf("%s on a waiting token: %v, want ErrWaiting", what, err)
+		}
+	}
+	if n := len(c.Journal().List(func(e state2.Entry) bool { return e.Kind == state2.KindToken })); n != tokens {
+		t.Fatalf("%d tokens journaled, want %d", n, tokens)
+	}
+	x.mine()
+	if err := c.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if err := c.Admit(ctx, hall, o, root, d3); err != nil {
+		t.Fatalf("admit after the block: %v", err)
+	}
 }

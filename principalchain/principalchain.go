@@ -41,7 +41,9 @@ import (
 // and Commit count such a token as sent and return success: the token is
 // journaled, and building it again would only conflict with it. Resend
 // answers ErrWaiting (errors.Is) while one waits, and sends it once it
-// is mined.
+// is mined. While this journal holds a token of an organization the hosts
+// have not taken, Admit, Close and Commit on it answer ErrWaiting and
+// build nothing: the hosts read the chain as it was before that token.
 var ErrWaiting = engine2.ErrUnmined
 
 // sent is SendToken's answer with a token waiting for its block counted
@@ -150,6 +152,58 @@ func (c *Chain) Resend(ctx context.Context) error { return c.e.Resend(ctx) }
 
 // Confirm is the engine's confirmation pass.
 func (c *Chain) Confirm(ctx context.Context) (int, error) { return c.e.Confirm(ctx) }
+
+// Waiting is the tokens this journal holds that the hosts have not yet
+// taken: unsent, waiting for their block, or mined and not yet hosted.
+// Until they are taken the hosts read the chain as it was before them.
+func (c *Chain) Waiting() []state2.Entry {
+	var out []state2.Entry
+	for _, e := range c.j.Unsent() {
+		if e.Kind == state2.KindToken {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// waitingOn is ErrWaiting when this journal holds a token of [hall,
+// origin] the hosts have not yet taken. The hosts' view lags it: a token
+// built on what they read now would spend the same parent as the one
+// waiting, and lose to it.
+func (c *Chain) waitingOn(hall string, origin [borgrec.OriginLen]byte) error {
+	o := hex.EncodeToString(origin[:])
+	for _, e := range c.Waiting() {
+		if e.Hall == hall && e.Origin == o {
+			return fmt.Errorf("principalchain: token %s of %s %s: %w", e.Txid, hall, o, ErrWaiting)
+		}
+	}
+	return nil
+}
+
+// minted is the origin of a seq 0 token of root in hall that this journal
+// holds and the hosts have not yet taken: a mint already made, which a
+// second Mint returns instead of paying for another.
+func (c *Chain) minted(hall string, root []byte) (principal.Origin, bool) {
+	for _, e := range c.Waiting() {
+		if e.Hall != hall || e.Seq != 0 {
+			continue
+		}
+		_, tx, ok := c.j.Get(e.Txid)
+		if !ok || tx == nil || len(tx.Outputs) == 0 || tx.Outputs[0].LockingScript == nil {
+			continue
+		}
+		t, err := borgrec.ReadTokenScript(*tx.Outputs[0].LockingScript)
+		if err != nil || !bytes.Equal(t.Org.Org, root) {
+			continue
+		}
+		o, err := principal.ParseOrigin(e.Origin)
+		if err != nil {
+			continue
+		}
+		return o, true
+	}
+	return principal.Origin{}, false
+}
 
 func (c *Chain) min() int {
 	if c.o.Min <= 0 {
@@ -410,8 +464,14 @@ func (c *Chain) Mint(ctx context.Context, m principal.Mint) (principal.Origin, e
 	if err != nil {
 		return principal.Origin{}, err
 	}
+	if o, ok := c.minted(m.Hall, rk.Pub()); ok {
+		return o, nil
+	}
+	// A tree the node did not take yet (its fee coin not yet there:
+	// "missing inputs") is journaled, and Resend sends it: the mint goes
+	// on, on it, rather than fail and be paid for again.
 	ctree, err := c.e.ChainTree(ctx, rk, 1)
-	if err != nil {
+	if err != nil && !errors.Is(err, engine2.ErrUnsent) {
 		return principal.Origin{}, err
 	}
 	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
@@ -436,7 +496,10 @@ func (c *Chain) Mint(ctx context.Context, m principal.Mint) (principal.Origin, e
 	if err != nil {
 		return principal.Origin{}, err
 	}
-	if err := sent(c.e.SendToken(ctx, m.Hall, origin, first, ctree)); err != nil {
+	// The seq 0 token spends only its own fresh tree, so no other token
+	// races it: one the node did not take yet (its tree not there yet) is
+	// as sent as one waiting for its block. Resend sends it.
+	if err := sent(c.e.SendToken(ctx, m.Hall, origin, first, ctree)); err != nil && !errors.Is(err, engine2.ErrUnsent) {
 		return principal.Origin{}, err
 	}
 	return principal.Origin(origin), nil
@@ -470,6 +533,9 @@ func (c *Chain) Admit(ctx context.Context, hall string, origin principal.Origin,
 	}
 	rk, err := c.rootKeys(root)
 	if err != nil {
+		return err
+	}
+	if err := c.waitingOn(hall, origin); err != nil {
 		return err
 	}
 	org, err := c.read(ctx, hall, origin)
@@ -514,6 +580,9 @@ func (c *Chain) Admit(ctx context.Context, hall string, origin principal.Origin,
 func (c *Chain) Close(ctx context.Context, hall string, origin principal.Origin, root *contextkey.Key) error {
 	rk, err := c.rootKeys(root)
 	if err != nil {
+		return err
+	}
+	if err := c.waitingOn(hall, origin); err != nil {
 		return err
 	}
 	org, err := c.read(ctx, hall, origin)

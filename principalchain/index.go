@@ -301,6 +301,9 @@ func (c *Chain) Commit(ctx context.Context, hall string, origin principal.Origin
 	if len(principal.Dedupe(entries)) != len(entries) {
 		return ErrDuplicate
 	}
+	if err := c.waitingOn(hall, origin); err != nil {
+		return err
+	}
 	dk, err := engine2.FromPrivate(device)
 	if err != nil {
 		return err

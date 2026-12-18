@@ -89,6 +89,9 @@ func (w *World) Unmined(o [borgrec.OriginLen]byte) { w.pending[o] = true }
 // Withhold makes every host withhold a mined transaction.
 func (w *World) Withhold(txid [32]byte) { w.withheld[txid] = true }
 
+// Release undoes Withhold.
+func (w *World) Release(txid [32]byte) { delete(w.withheld, txid) }
+
 // Publish makes a carrier answerable by hosts; tree is its funding tree.
 func (w *World) Publish(c, tree *transaction.Transaction) [32]byte {
 	cc, err := transaction.NewTransactionFromBytes(c.Bytes())
