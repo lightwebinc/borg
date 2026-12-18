@@ -164,6 +164,22 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 		if ok && t.Status != state2.Sent && t.Status != state2.Mined {
 			return fmt.Errorf("engine2: carrier %s: %w", id, ErrPending)
 		}
+		// the hosts admit a carrier with its funding tree proven (the
+		// carrier shape: the carrier and its tree, nothing else), so it
+		// waits for the tree's block
+		if ok && t.Status != state2.Mined {
+			th, err := chainhash.NewHashFromHex(ent.Tree)
+			if err != nil {
+				return err
+			}
+			st, err := e.Net.Status(ctx, *th)
+			if err != nil || !st.Mined {
+				return fmt.Errorf("engine2: carrier %s: tree %s not yet mined: %w", id, ent.Tree, ErrPending)
+			}
+			if err := e.J.Mark(ent.Tree, state2.Mined, st.Height); err != nil {
+				return err
+			}
+		}
 	}
 	if ent.Kind != state2.KindCarrier && ent.Status != state2.Broadcast && ent.Status != state2.Mined {
 		if err := e.Net.Broadcast(ctx, tx); err != nil {
@@ -649,7 +665,9 @@ func (e *Engine) free(ctx context.Context, issuer *Keys) (*transaction.Transacti
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := e.send(ctx, state2.Entry{Kind: state2.KindTree, Issuer: id}, tx); err != nil {
+	// a tree the network did not take yet is journaled: a carrier on it
+	// waits for its block (ErrPending), and confirm sends both
+	if err := e.send(ctx, state2.Entry{Kind: state2.KindTree, Issuer: id}, tx); err != nil && !errors.Is(err, ErrUnsent) {
 		return nil, 0, err
 	}
 	return tx, 0, nil
