@@ -62,7 +62,7 @@ record output. Tokens are never spent by the host's view: it learns spends
 only from tokens it admits.
 
 **Refusals.** Each refusal carries a reason label, the record rules' labels
-of spec section 3.1 and these of the host:
+of the spec ([spec.md](spec.md), section 2 and each rule) and these of the host:
 
 | Reason | Meaning | Final |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ commits it.
 `ls_borg` answers a BRC-24 lookup whose query is one JSON question.
 Fields are strict: an unknown field, a field the class does not take, or
 hexadecimal that is not lowercase is refused. Every class names the
-organization by `hall` and `origin` (the first token's txid), but
+organization by `hall` and `origin` (the 36-byte outpoint the first token spends, 72 lowercase hex digits), but
 `origins` and `token`. Every class is free.
 
 | Class | Fields | Answer |
