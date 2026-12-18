@@ -1,14 +1,12 @@
 package module
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -16,58 +14,38 @@ import (
 	bmodule "github.com/lightwebinc/bcommon/module"
 	"github.com/lightwebinc/bcommon/replay"
 
-	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
+	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/index"
 )
 
-// Ordered replay (bcommon module.Replayer): how this host repairs a gap on
-// a hall's topic from a sibling host, as spec section 11.6 says a host is
-// given a chain ("by replay, from the publisher or from anyone who reads a
-// sibling host ... A replayer assembles each token's BEEF itself: the token
-// from the org-seq or group-seq answer at seq, and its parent from the
-// answer at seq - 1; at seq 0 the parent is the chain tree, which no host
-// keeps, so it comes from the publisher or from a chain source by its txid,
-// with its proof") and section 12 says a host that missed something is
-// filled, never by an unordered synchronization of unspent outputs. The
-// questions are the free classes of section 10.2, asked of the peer's
-// ls_borg; everything answered is admitted here through the host's
-// ordinary path, so every rule of section 11.1 holds.
+// Ordered replay (bcommon module.Replayer): how this host fills a hall's
+// topic from a sibling host, never by an unordered synchronization of
+// unspent outputs. Everything answered is admitted here through the
+// host's ordinary path, so every admission rule holds. A walk is four
+// phases, each finished before the next reads the index:
 //
-// A walk is seven phases, each finished before the next reads the index:
+//  1. tokens: for each organization the host knows in the hall (it holds
+//     a token or a carrier of it), the peer's canonical path from the
+//     first token (path), page by page. Each token is answered in the
+//     submission its rule reads, assembled from the path: its parent, a
+//     root step's anchor transaction (the latest root token before it),
+//     and a first token's chain tree from the host's chain source
+//     (BORG_ASSET_URL or BORG_CHAIN; without one, a gap);
+//  2. voided: the tokens the held ones name as prev or base that the host
+//     lacks, asked by txid (token), each after its parent: a resume or a
+//     recovery may fold on a voided token;
+//  3. carriers: for each such organization, every entry of the state after
+//     the tip whose carrier the host lacks, asked by commitment (carrier),
+//     group records in gseq order, each past gseq 0 with its predecessor;
+//  4. wraps: the wraps the group records of each organization name that
+//     the host lacks (carrier).
 //
-//  1. groups: for each organization the host knows in the hall (from the
-//     tokens and carriers it holds), the peer's groups pages (groups,
-//     groups-after); a group the host holds no token of is kept for the
-//     group tokens phase;
-//  2. org tokens: each known organization's chain, the peer's latest (org),
-//     then each seq below it the host holds no token at (org-seq);
-//  3. group tokens: the same for every group the host holds a token of or
-//     phase 1 found (group, group-seq). Each token is answered in the BEEF
-//     of the token and its parent with minimal paths, held to section 11.1
-//     before it is answered, parents first; a first token takes its parent,
-//     the chain tree (the outpoint its input 0 spends, as the
-//     organization's tooling builds it), from the chain view
-//     (BORG_ASSET_URL or BORG_CHAIN);
-//  4. roll: for each known organization, the grant carriers of the peer's
-//     roll (roll, roll-after), which a host keeps while the roll holds them;
-//  5. policy: likewise the policy carriers of the peer's policy set
-//     (policy, policy-after);
-//  6. wraps: for each group the host holds a token of, the held wraps of
-//     its current epoch, and of an earlier epoch whose ending token the host
-//     first saw inside the retention floor less a day (wraps, wraps-after):
-//     older wraps have left every host by their floor, and asking for them
-//     every walk would ask for nothing, ever more often;
-//  7. sweeps: the sweeps of each held carrier's funding outpoint the host
-//     has no sweep of (sweep).
-//
-// What no free class leads to is not replayed: an organization the host
-// knows nothing of, a grant that left the roll, a retired policy record, a
-// superseded or retracted wrap, a sweep that spends nothing a held carrier
-// spends, a token the peer holds unrooted, and a chain's first token once
-// the chain view no longer serves its chain tree with a proof; the
-// organization's own fill does.
+// What no class leads to is not replayed: an organization the host knows
+// nothing of, a voided token no held token names as prev or base, a carrier
+// no current entry commits, and an uncommitted carrier.
 
 // KindsReplayed are the kinds a walk answers objects as.
-var KindsReplayed = []string{replay.KindToken, "grant", "policy", "wrap", "sweep"}
+var KindsReplayed = []string{replay.KindToken, "carrier"}
 
 var _ bmodule.Replayer = (*Service)(nil)
 
@@ -81,358 +59,342 @@ func (s *Service) Replay(ctx context.Context, r *bmodule.ReplayRequest) (*bmodul
 		return nil, errors.New("ls_borg: the index is not restored yet")
 	}
 	w := replay.New(r)
-	return w.Run(ctx, s.replayGroups(hall), s.replayOrgTokens(hall), s.replayGroupTokens(hall), s.replayRoll(hall), s.replayPolicy(hall),
-		s.replayWraps(hall), s.replaySweeps(hall))
+	w.MaxBEEF = s.o.MaxBEEF
+	return w.Run(ctx, s.replayTokens(hall), s.replayVoided(hall), s.replayCarriers(hall, false), s.replayCarriers(hall, true))
 }
 
-func short(h string) string {
-	if len(h) > 12 {
-		return h[:12]
+// known are the organizations the host knows in hall, by origin hex.
+func (s *Service) known(hall string) []string {
+	seen := map[string]bool{}
+	for _, k := range s.Index.KnownOrgs(hall) {
+		seen[hex.EncodeToString(k.Origin[:])] = true
 	}
-	return h
-}
-
-// knownOrgs are the organizations the host knows in hall: those it holds a
-// token or a carrier of.
-func (s *Service) knownOrgs(hall string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	orgs := map[string]bool{}
-	for _, ch := range s.chains {
-		if ch.hall == hall && len(ch.byTxid) > 0 {
-			orgs[ch.org] = true
-		}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
 	}
-	for _, e := range s.carriers {
-		if e.hall == hall {
-			orgs[e.org] = true
-		}
-	}
-	return sortedKeys(orgs)
-}
-
-// ---- phase 1: the peer's groups of the organizations the host knows
-
-func (s *Service) replayGroups(hall string) replay.Phase {
-	return replay.Phase{Name: "groups",
-		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.knownOrgs(hall), nil },
-		Do: func(ctx context.Context, w *replay.Walk, org string, page *string) (bool, error) {
-			for {
-				q := map[string]string{"hall": hall, "groupsOf": org}
-				if *page != "" {
-					q["after"] = *page
-				}
-				outs, err := w.Ask(ctx, borgrec.LookupService, q)
-				if err != nil {
-					return false, err
-				}
-				last := ""
-				for _, o := range outs {
-					t, err := borgrec.ReadToken(o.Tx)
-					if err != nil || t.Group == nil || t.Group.Hall != hall || hex.EncodeToString(t.Group.Org) != org {
-						continue
-					}
-					g := hex.EncodeToString(t.Group.Group[:])
-					if g > last {
-						last = g
-					}
-					w.Find("group|" + org + "|" + g)
-				}
-				if last == "" || last <= *page {
-					return true, nil
-				}
-				*page = last
-			}
-		}}
-}
-
-// ---- phases 2 and 3: tokens
-
-// groupItems are the groups the host holds a token of in hall, and those
-// the walk found, as org|group.
-func (s *Service) groupItems(hall string, w *replay.Walk) []string {
-	s.mu.Lock()
-	keys := map[string]bool{}
-	for _, ch := range s.chains {
-		if ch.hall == hall && ch.group != "" && len(ch.byTxid) > 0 {
-			keys[ch.org+"|"+ch.group] = true
-		}
-	}
-	s.mu.Unlock()
-	if w != nil {
-		for _, k := range w.Found("group|") {
-			keys[strings.TrimPrefix(k, "group|")] = true
-		}
-	}
-	return sortedKeys(keys)
-}
-
-func (s *Service) replayOrgTokens(hall string) replay.Phase {
-	return replay.Phase{Name: "org-tokens",
-		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.knownOrgs(hall), nil },
-		Do: func(ctx context.Context, w *replay.Walk, org string, page *string) (bool, error) {
-			return w.Tokens(ctx, s.chainOf(hall, org, ""), page)
-		}}
-}
-
-func (s *Service) replayGroupTokens(hall string) replay.Phase {
-	return replay.Phase{Name: "group-tokens",
-		Items: func(_ context.Context, w *replay.Walk) ([]string, error) { return s.groupItems(hall, w), nil },
-		Do: func(ctx context.Context, w *replay.Walk, item string, page *string) (bool, error) {
-			org, group, _ := strings.Cut(item, "|")
-			return w.Tokens(ctx, s.chainOf(hall, org, group), page)
-		}}
-}
-
-// chainOf is one chain for the walk's Tokens: the organization's (group
-// "") or one group's.
-func (s *Service) chainOf(hall, org, group string) *replay.Chain {
-	q := map[string]string{"hall": hall, "org": org}
-	name := "hall " + hall + " org " + short(org)
-	kind := borgrec.KindOrg
-	if group != "" {
-		q["group"] = group
-		name += " group " + short(group)
-		kind = borgrec.KindGroup
-	}
-	key := chainKey(hall, org, group)
-	return &replay.Chain{
-		Name:    name,
-		LatestQ: func() (string, map[string]string) { return borgrec.LookupService, q },
-		AtSeq: func(seq uint64) (string, map[string]string) {
-			at := map[string]string{"seq": strconv.FormatUint(seq, 10)}
-			for k, v := range q {
-				at[k] = v
-			}
-			return borgrec.LookupService, at
-		},
-		Held:  func(seq uint64) []chainhash.Hash { return s.heldTokens(key, seq) },
-		Local: s.localToken,
-		Read: func(tx *transaction.Transaction) (*replay.Token, error) {
-			return readChainToken(tx, kind, hall, org, group)
-		},
-		Trees: s.trees,
-		Check: func(ctx context.Context, beef []byte) error {
-			a, err := borgrec.Admit(ctx, beef, nil, borgrec.Host{Hall: hall, Headers: s.headers, MaxBEEF: s.maxBEEF, MaxSweepInputs: s.maxSweep})
-			if err != nil {
-				return fmt.Errorf("%s: %w", borgrec.Reason(err), err)
-			}
-			if a.Kind != borgrec.TxOrgToken && a.Kind != borgrec.TxGroupToken {
-				return fmt.Errorf("it would be admitted as a %s", a.Kind)
-			}
-			return nil
-		},
-	}
-}
-
-// heldTokens are the txids of the tokens the host holds of a chain at seq.
-func (s *Service) heldTokens(key string, seq uint64) []chainhash.Hash {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ch := s.chains[key]
-	if ch == nil {
-		return nil
-	}
-	var out []chainhash.Hash
-	for _, t := range ch.bySeq[seq] {
-		if h, err := chainhash.NewHashFromHex(t.txid); err == nil {
-			out = append(out, *h)
-		}
-	}
+	sort.Strings(out)
 	return out
 }
 
-// localToken is a token the host holds, as the engine stores it: alone,
-// with its proof (spec section 11.6).
-func (s *Service) localToken(ctx context.Context, txid chainhash.Hash) (*transaction.Transaction, error) {
-	s.mu.Lock()
-	storage := s.storage
-	var vout uint32
-	found := false
-	for _, ch := range s.chains {
-		if t := ch.byTxid[txid.String()]; t != nil {
-			vout, found = t.vout, true
-			break
-		}
+func orgOf(hall, origin string) (index.Org, bool) {
+	b, err := hex.DecodeString(origin)
+	if err != nil || len(b) != borgrec.OriginLen {
+		return index.Org{}, false
 	}
-	s.mu.Unlock()
-	if !found || storage == nil {
-		return nil, nil
-	}
-	o, err := storage.FindOutput(ctx, &transaction.Outpoint{Txid: txid, Index: vout}, "")
-	if err != nil || o == nil || o.Beef == nil {
-		return nil, err
-	}
-	return parseFor(o.Beef, txid)
+	k := index.Org{Hall: hall}
+	copy(k.Origin[:], b)
+	return k, true
 }
 
-// readChainToken reads a token of one chain from its transaction alone:
-// its seq, the token it spends, and at seq 0 the chain tree its input 0
-// spends, as the organization's tooling builds a first token (the
-// assembled BEEF is then held to section 11.1, whose rule 8 checks that an
-// input spends a funding output of that tree locked to the chain key).
-func readChainToken(tx *transaction.Transaction, kind borgrec.Kind, hall, org, group string) (*replay.Token, error) {
-	t, err := borgrec.ReadToken(tx)
+func (s *Service) replayTokens(hall string) replay.Phase {
+	return replay.Phase{
+		Name:  "tokens",
+		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.known(hall), nil },
+		Do: func(ctx context.Context, w *replay.Walk, origin string, page *string) (bool, error) {
+			q := map[string]string{"class": index.ClassPath, "hall": hall, "origin": origin}
+			if *page != "" {
+				q["token"] = *page
+			}
+			outs, err := w.Ask(ctx, borgrec.LookupService, q)
+			if err != nil {
+				return false, err
+			}
+			// The path's transactions by txid, this page's, and the host's
+			// own for what an earlier page answered.
+			byID := map[[32]byte]*transaction.Transaction{}
+			var order [][32]byte
+			for _, o := range outs {
+				if o.Vout != borgrec.VoutToken {
+					continue
+				}
+				id := [32]byte(o.Txid)
+				byID[id] = o.Tx
+				order = append(order, id)
+			}
+			txOf := func(id [32]byte) *transaction.Transaction {
+				if t := byID[id]; t != nil {
+					return t
+				}
+				t, _ := s.Index.Tx(id)
+				return t
+			}
+			var lastRoot [32]byte
+			for i, id := range order {
+				tx := byID[id]
+				tok, err := borgrec.ReadToken(tx)
+				if err != nil {
+					w.Gap(fmt.Sprintf("path %s answered %x, not a token", origin[:12], id[:6]))
+					return true, nil
+				}
+				o := tok.Org
+				if i == 0 && *page != "" {
+					// The page starts where the last one ended: answered.
+					lastRoot = s.lastRootBefore(txOf, id)
+					continue
+				}
+				want, err := w.Wanted(ctx, chainhash.Hash(id))
+				if err != nil {
+					return false, err
+				}
+				if want {
+					read, after, gap := s.reads(ctx, tx, o, txOf, lastRoot)
+					if gap != "" {
+						w.Gap(gap)
+						return true, nil
+					}
+					beef, err := index.SubmissionBEEF(append(read, tx)...)
+					if err != nil {
+						w.Gap(err.Error())
+						return true, nil
+					}
+					obj := bmodule.ReplayObject{Txid: chainhash.Hash(id), BEEF: beef, Kind: replay.KindToken}
+					for _, a := range after {
+						if w.SentNow(a) {
+							obj.After = append(obj.After, a)
+						}
+					}
+					if err := w.Emit(obj); err != nil {
+						return false, err
+					}
+				}
+				if o.IsRoot() {
+					lastRoot = id
+				}
+				*page = hex.EncodeToString(id[:])
+			}
+			more := len(outs) > 0 && bytes.Contains(outs[len(outs)-1].Context, []byte(`"more":true`))
+			if !more {
+				*page = ""
+			}
+			return !more, nil
+		},
+	}
+}
+
+// lastRootBefore is the latest root token at or before id on its prev
+// chain, from the transactions given.
+func (s *Service) lastRootBefore(txOf func([32]byte) *transaction.Transaction, id [32]byte) [32]byte {
+	for n := 0; n < borgrec.MaxSafe; n++ {
+		tx := txOf(id)
+		if tx == nil {
+			return [32]byte{}
+		}
+		tok, err := borgrec.ReadToken(tx)
+		if err != nil {
+			return [32]byte{}
+		}
+		if tok.Org.IsRoot() {
+			return id
+		}
+		id = tok.Org.Prev
+	}
+	return [32]byte{}
+}
+
+// reads are the transactions a token's rule reads, parents first, and the
+// txids of those a walk may have answered (its After); gap says why there
+// are none.
+func (s *Service) reads(ctx context.Context, tx *transaction.Transaction, o *borgrec.Org, txOf func([32]byte) *transaction.Transaction, lastRoot [32]byte) ([]*transaction.Transaction, []chainhash.Hash, string) {
+	if o.Seq == 0 {
+		if s.trees == nil {
+			return nil, nil, "a first token, and no chain source for its chain tree"
+		}
+		in := tx.Inputs[0]
+		raw, err := s.trees.TxRaw(ctx, in.SourceTXID.String())
+		if err != nil {
+			return nil, nil, fmt.Sprintf("the chain tree %s: %v", in.SourceTXID, err)
+		}
+		tree, err := transaction.NewTransactionFromBytes(raw)
+		if err != nil {
+			return nil, nil, fmt.Sprintf("the chain tree %s: %v", in.SourceTXID, err)
+		}
+		if tree.MerklePath, _, err = s.trees.Proof(ctx, in.SourceTXID.String()); err != nil || tree.MerklePath == nil {
+			return nil, nil, fmt.Sprintf("the chain tree %s has no proof", in.SourceTXID)
+		}
+		return []*transaction.Transaction{tree}, nil, ""
+	}
+	parent := txOf(o.Prev)
+	if parent == nil {
+		return nil, nil, fmt.Sprintf("the parent of %x is not held", o.Prev[:6])
+	}
+	read := []*transaction.Transaction{parent}
+	after := []chainhash.Hash{chainhash.Hash(o.Prev)}
+	if o.IsRoot() && !o.IsRecovery() && index.KindOf(tx, o) == index.TokRootStep && lastRoot != o.Prev {
+		anchor := txOf(lastRoot)
+		if anchor == nil {
+			return nil, nil, fmt.Sprintf("the anchor transaction of %x is not held", borgrec.Txid(tx))
+		}
+		read = append([]*transaction.Transaction{anchor}, read...)
+		after = append(after, chainhash.Hash(lastRoot))
+	}
+	return read, after, ""
+}
+
+// replayVoided is phase 2: the tokens the held ones name as prev or base
+// that the host lacks, voided tokens no path answers, asked by txid
+// (token), each answered after its parent. Without them a fold on a voided
+// base leaves every set unresolved.
+func (s *Service) replayVoided(hall string) replay.Phase {
+	return replay.Phase{
+		Name:  "voided",
+		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.known(hall), nil },
+		Do: func(ctx context.Context, w *replay.Walk, origin string, _ *string) (bool, error) {
+			k, ok := orgOf(hall, origin)
+			if !ok {
+				return true, nil
+			}
+			fetched := map[[32]byte]*transaction.Transaction{}
+			txOf := func(id [32]byte) *transaction.Transaction {
+				if t := fetched[id]; t != nil {
+					return t
+				}
+				t, _ := s.Index.Tx(id)
+				return t
+			}
+			var visit func(id [32]byte, depth int) error
+			visit = func(id [32]byte, depth int) error {
+				if depth > borgrec.MaxSafe || fetched[id] != nil || s.Index.HasToken(id) || w.Sent(chainhash.Hash(id)) {
+					return nil
+				}
+				tx, err := s.askToken(ctx, w, hall, id)
+				if err != nil {
+					return err
+				}
+				tok, rerr := borgrec.ReadToken(tx)
+				if tx == nil || rerr != nil || tok.Org.Hall != hall || tok.Org.Origin != k.Origin {
+					w.Gap(fmt.Sprintf("token %x: the peer has none of this organization", id[:6]))
+					return nil
+				}
+				fetched[id] = tx
+				o := tok.Org
+				if o.Seq > 0 && txOf(o.Prev) == nil {
+					if err := visit(o.Prev, depth+1); err != nil {
+						return err
+					}
+				}
+				read, after, gap := s.reads(ctx, tx, o, txOf, s.lastRootBefore(txOf, o.Prev))
+				if gap != "" {
+					w.Gap(gap)
+					return nil
+				}
+				beef, err := index.SubmissionBEEF(append(read, tx)...)
+				if err != nil {
+					w.Gap(err.Error())
+					return nil
+				}
+				obj := bmodule.ReplayObject{Txid: chainhash.Hash(id), BEEF: beef, Kind: replay.KindToken}
+				for _, a := range after {
+					if w.SentNow(a) {
+						obj.After = append(obj.After, a)
+					}
+				}
+				return w.Emit(obj)
+			}
+			for _, id := range s.Index.MissingRefs(k) {
+				if err := visit(id, 0); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		},
+	}
+}
+
+// askToken asks the peer for a token by txid.
+func (s *Service) askToken(ctx context.Context, w *replay.Walk, hall string, id [32]byte) (*transaction.Transaction, error) {
+	outs, err := w.Ask(ctx, borgrec.LookupService, map[string]string{"class": index.ClassToken, "hall": hall, "token": hex.EncodeToString(id[:])})
 	if err != nil {
 		return nil, err
 	}
-	if t.Kind != kind {
-		return nil, errors.New("ls_borg: a token of another kind")
-	}
-	var seq uint64
-	var prev [32]byte
-	switch kind {
-	case borgrec.KindOrg:
-		if t.Org.Hall != hall || hex.EncodeToString(t.Org.Org) != org {
-			return nil, errors.New("ls_borg: a token of another organization")
+	for _, o := range outs {
+		if [32]byte(o.Txid) == id && o.Vout == borgrec.VoutToken && o.Tx != nil {
+			return o.Tx, nil
 		}
-		seq, prev = t.Org.Seq, t.Org.Prev
-	default:
-		if t.Group.Hall != hall || hex.EncodeToString(t.Group.Org) != org || hex.EncodeToString(t.Group.Group[:]) != group {
-			return nil, errors.New("ls_borg: a token of another group")
-		}
-		seq, prev = t.Group.Seq, t.Group.Prev
 	}
-	if seq > 0 {
-		return &replay.Token{Seq: seq, Prev: chainhash.Hash(prev)}, nil
-	}
-	if len(tx.Inputs) == 0 || tx.Inputs[0].SourceTXID == nil {
-		return nil, errors.New("ls_borg: a first token with no input")
-	}
-	return &replay.Token{Tree: transaction.Outpoint{Txid: *tx.Inputs[0].SourceTXID, Index: tx.Inputs[0].SourceTxOutIndex}}, nil
+	return nil, nil
 }
 
-// ---- phases 4 and 5: the roll's grants and the policy set's records
-
-// pages asks a paged class for every output, kind naming them: q the first
-// page, and each next page after the last txid answered, until a page
-// holds fewer than the class's 64 outputs (one output a carrier, so a
-// short page is the last).
-func pages(ctx context.Context, w *replay.Walk, kind string, q map[string]string, page *string) (bool, error) {
-	for {
-		ask := map[string]string{}
-		for k, v := range q {
-			ask[k] = v
-		}
-		if *page != "" {
-			ask["after"] = *page
-		}
-		outs, err := w.Each(ctx, kind, borgrec.LookupService, ask, nil)
-		if err != nil {
-			return false, err
-		}
-		last := ""
-		for _, o := range outs {
-			if id := o.Txid.String(); id > last {
-				last = id
+// replayCarriers is phase 3 (the state's entries) or, with wraps, phase 4
+// (the wraps the group records name).
+func (s *Service) replayCarriers(hall string, wraps bool) replay.Phase {
+	name := "carriers"
+	if wraps {
+		name = "wraps"
+	}
+	return replay.Phase{
+		Name:  name,
+		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.known(hall), nil },
+		Do: func(ctx context.Context, w *replay.Walk, origin string, _ *string) (bool, error) {
+			k, ok := orgOf(hall, origin)
+			if !ok {
+				return true, nil
 			}
-		}
-		if last == "" || last <= *page || len(outs) < PageSize {
+			for _, id := range s.Index.Lacking(ctx, k, wraps) {
+				if s.Index.HasCarrier(id) || w.Sent(chainhash.Hash(id)) {
+					continue
+				}
+				if err := s.replayCarrier(ctx, w, hall, origin, id); err != nil {
+					return false, err
+				}
+			}
 			return true, nil
-		}
-		*page = last
+		},
 	}
 }
 
-// PageSize is the most outputs a page of the roll, policy and wraps
-// classes holds (spec section 10.2).
-const PageSize = 64
-
-func (s *Service) replayRoll(hall string) replay.Phase {
-	return replay.Phase{Name: "roll",
-		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.knownOrgs(hall), nil },
-		Do: func(ctx context.Context, w *replay.Walk, org string, page *string) (bool, error) {
-			return pages(ctx, w, "grant", map[string]string{"hall": hall, "roll": org}, page)
-		}}
+// replayCarrier asks for one carrier and answers it in its submission:
+// its funding tree, and a group record's predecessor with its tree.
+func (s *Service) replayCarrier(ctx context.Context, w *replay.Walk, hall, origin string, id [32]byte) error {
+	c, tree, err := s.askCarrier(ctx, w, hall, origin, id)
+	if err != nil || c == nil {
+		return err
+	}
+	txs := []*transaction.Transaction{tree}
+	var after []chainhash.Hash
+	if rec, err := index.ReadCarrier(c); err == nil && rec.Kind == borgrec.KindGroup && rec.Group.Seq > 0 {
+		pred, predTree, err := s.askCarrier(ctx, w, hall, origin, rec.Group.Prev)
+		if err != nil || pred == nil {
+			return err
+		}
+		txs = []*transaction.Transaction{predTree, pred}
+		if borgrec.Txid(predTree) != borgrec.Txid(tree) {
+			txs = append(txs, tree)
+		}
+		after = append(after, chainhash.Hash(rec.Group.Prev))
+	}
+	beef, err := index.SubmissionBEEF(append(txs, c)...)
+	if err != nil {
+		w.Gap(err.Error())
+		return nil
+	}
+	obj := bmodule.ReplayObject{Txid: chainhash.Hash(id), BEEF: beef, Kind: "carrier"}
+	for _, a := range after {
+		if w.SentNow(a) {
+			obj.After = append(obj.After, a)
+		}
+	}
+	return w.Emit(obj)
 }
 
-func (s *Service) replayPolicy(hall string) replay.Phase {
-	return replay.Phase{Name: "policy",
-		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.knownOrgs(hall), nil },
-		Do: func(ctx context.Context, w *replay.Walk, org string, page *string) (bool, error) {
-			return pages(ctx, w, "policy", map[string]string{"hall": hall, "policy": org}, page)
-		}}
-}
-
-// ---- phase 6: wraps
-
-// wrapEpochs are, as org|group|epoch, the epochs of hall's groups whose
-// wraps the host keeps: each group's current epoch, and an earlier one
-// whose ending token (the first the host saw of a later epoch) it first saw
-// inside the retention floor less a day.
-func (s *Service) wrapEpochs(hall string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cutoff := s.unix() - (s.retention - int64((24*time.Hour)/time.Second))
-	keys := map[string]bool{}
-	for _, ch := range s.chains {
-		if ch.hall != hall || ch.group == "" || len(ch.byTxid) == 0 {
+// askCarrier asks the peer for a carrier by commitment and reads its
+// funding tree from the BEEF answered.
+func (s *Service) askCarrier(ctx context.Context, w *replay.Walk, hall, origin string, id [32]byte) (*transaction.Transaction, *transaction.Transaction, error) {
+	outs, err := w.Ask(ctx, borgrec.LookupService, map[string]string{"class": index.ClassCarrier, "hall": hall, "origin": origin, "commitment": hex.EncodeToString(id[:])})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, o := range outs {
+		if [32]byte(o.Txid) != id || len(o.Tx.Inputs) != 1 {
 			continue
 		}
-		var latest uint64
-		ended := map[uint64]int64{}
-		epochs := map[uint64]bool{}
-		for _, t := range ch.byTxid {
-			if t.grpRec.Epoch > latest {
-				latest = t.grpRec.Epoch
-			}
-			epochs[t.grpRec.Epoch] = true
+		tree := o.Tx.Inputs[0].SourceTransaction
+		if tree == nil || tree.MerklePath == nil {
+			w.Gap(fmt.Sprintf("carrier %x answered without its proven funding tree", id[:6]))
+			return nil, nil, nil
 		}
-		for e := range epochs {
-			for _, t := range ch.byTxid {
-				if t.grpRec.Epoch <= e {
-					continue
-				}
-				seen, ok := s.tokenSeen[t.txid]
-				if !ok {
-					seen = s.unix()
-				}
-				if at, has := ended[e]; !has || seen < at {
-					ended[e] = seen
-				}
-			}
-		}
-		for e := range epochs {
-			if e == latest || ended[e] > cutoff {
-				keys[ch.org+"|"+ch.group+"|"+strconv.FormatUint(e, 10)] = true
-			}
-		}
+		return o.Tx, tree, nil
 	}
-	return sortedKeys(keys)
-}
-
-func (s *Service) replayWraps(hall string) replay.Phase {
-	return replay.Phase{Name: "wraps",
-		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.wrapEpochs(hall), nil },
-		Do: func(ctx context.Context, w *replay.Walk, item string, page *string) (bool, error) {
-			p := strings.Split(item, "|")
-			return pages(ctx, w, "wrap", map[string]string{"hall": hall, "org": p[0], "group": p[1], "epoch": p[2]}, page)
-		}}
-}
-
-// ---- phase 7: sweeps
-
-func (s *Service) replaySweeps(hall string) replay.Phase {
-	return replay.Phase{Name: "sweeps",
-		Items: func(context.Context, *replay.Walk) ([]string, error) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			ops := map[string]bool{}
-			for _, e := range s.carriers {
-				if e.hall != hall {
-					continue
-				}
-				if r := s.rows[e.op]; r != nil && len(r.sweeps) > 0 {
-					continue
-				}
-				ops[e.op] = true
-			}
-			out := sortedKeys(ops)
-			sort.Strings(out)
-			return out, nil
-		},
-		Do: func(ctx context.Context, w *replay.Walk, op string, _ *string) (bool, error) {
-			_, err := w.Each(ctx, "sweep", borgrec.LookupService, map[string]string{"hall": hall, "spent": op}, nil)
-			return err == nil, err
-		}}
+	w.Gap(fmt.Sprintf("carrier %x: the peer has none", id[:6]))
+	return nil, nil, nil
 }

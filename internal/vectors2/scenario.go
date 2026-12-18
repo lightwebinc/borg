@@ -249,6 +249,9 @@ func build() (*gen, error) {
 		"group-v2":     "Group records. In a line case, input.entries are the current entries of the groups set under the group's identifier, each with its record or null where the reader has not got the carrier; expect is the group read from them, or the refusal group-line.",
 		"page-v2":      "Index pages: the sealing key, a sealed page, and the canonical packing.",
 		"qualifier-v2": "A carrier against the entry that would commit it. expect.counts is false when the carrier's own fields do not give the entry's set, qualifier or organization.",
+		"refusal-v2":   "Admission (docs/host.md). hex.beef is a submission to the topic of input.hall, judged against the headers of index-v2's first case at the header tip input.tip; expect.verdict is ok or the refusal label, expect.notYet whether that refusal is not final, and for an admission the outputs admitted and the kind.",
+		"index-v2":     "The index, one host fed the submissions in order. The headers are the roots in the first case's input.roots; input.tip is the header tip when the case's submission (hex.beef, if any) is admitted and the views reported. expect.views are the organizations' views after it, by origin.",
+		"query-v2":     "ls_borg's questions, asked of the host after every index-v2 case, at the last case's tip. expect.verdict is ok or the refusal question; expect.answer an output list (each output's txid, index and context) or a freeform result.",
 	} {
 		g.files[name] = &file{Vectors: name, Note: note + " Token transactions carry no funding input and no change."}
 	}
@@ -260,6 +263,7 @@ func build() (*gen, error) {
 	g.originVectors()
 	g.carrierVectors()
 	g.clauseVectors()
+	g.hostVectors()
 	return g, g.err
 }
 

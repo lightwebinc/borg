@@ -152,11 +152,9 @@ or a member's client ([usage.md](usage.md)).
 | Limit | Default | Hard cap | Why | Plane and unicast |
 | --- | --- | --- | --- | --- |
 | BEEF bound (`BORG_MAX_BEEF`) | 262144 bytes | at least 262144 (a floor, never lowered) | A token of 64 additions and 64 removals with its parent, or a carrier from a 1000-output tree, fits | Same |
-| Sweep inputs (`BORG_MAX_SWEEP_INPUTS`) | 1024 | at least 1024 | A sweep of a whole 1000-output tree is admitted | Same |
 | Tokens kept per seq of a chain | 8: those not `pending` first, then the lowest txids | host policy | Bounds what a fork can make a host keep. A `pending` token turned away is read back from storage once its predecessor is decided | Same |
 | Superseded carriers kept per funding output | 8 wraps, 64 grants | host policy | Evidence that an output was used twice, bounded | Same |
 | Retention of what a host no longer answers (`BORG_RETENTION_DAYS`) | 31 days | at least 31 (spec section 11.3) | Longer retention of ended epochs' wraps is what a host sells | Same |
-| Spends of outpoints no carrier used (`BORG_SPEND_TABLE`) | 65536, oldest dropped first | at least 65536 | A sweep can arrive before the carrier it retracts | Same |
 | Outpoint rows (`borg-rows.jsonl`) | kept for the host's life | none | It is what keeps a retracted carrier retracted across restarts; back it up ([host.md](host.md)) | Same |
 | Carrier lines held in memory | one per carrier an outpoint's row keeps: its winner and the superseded ones within the evidence bound, about 1 KB each | at most 65 per outpoint (64 grants or policy records, 8 wraps, plus the winner), so bounded by the outpoints a host has seen rather than by what was offered on them | A carrier the row will not keep is refused before anything is written, and one pushed out later loses its line. `borg_carrier_lines` counts those held and `borg_carrier_lines_forgotten` those the rows stopped keeping; the journal is append-only and is not compacted, so a carrier pushed out after it was written keeps its line ([host.md](host.md)) | Same |
 | BRC-104 sessions the terms route keeps (`BORG_SESSIONS`, `BORG_SESSION_TTL`) | 10000, each forgotten after 600 s idle | host policy | A handshake is unauthenticated: the store must not grow without end. Past the cap the least recently used goes and its client shakes hands again | Not on the plane |

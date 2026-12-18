@@ -1,26 +1,24 @@
-// Package module is the borg overlay module in Go: tm_borg_<name>_<suffix>
-// for each configured hall and ls_borg for all of them, written to
-// bcommon's engine-neutral contract (github.com/lightwebinc/bcommon/module)
-// so that any Go overlay host that carries the adapter mounts it. It is the
-// twin of the TypeScript module under host/src (frozen), built from the Go
-// core: the admission rules are borgrec.Admit, the folds and statuses
-// borgrec's, the questions borgrec's classes, and the index the TypeScript
-// module's chains, outpoint rows, bounded spend table and retention, with
-// its journal byte for byte. Its lookup service is also a bcommon
-// module.Replayer: a host repairs a hall it missed part of by ordered
-// replay from a sibling host (spec section 11.6), never by an unordered
-// synchronization of unspent outputs.
+// Package module is the borg overlay module in Go for version 2 of the
+// contract: tm_borg_<name>_<suffix> for each configured hall and ls_borg
+// for all of them, written to bcommon's engine-neutral contract
+// (github.com/lightwebinc/bcommon/module) so that any Go overlay host that
+// carries the adapter mounts it. The rules, the index and the questions
+// are package index's (docs/host.md); this package is the seam: the topic
+// managers raise every refusal, the lookup service indexes what the engine
+// stores and answers from the index, hydrating each output from the
+// engine's storage, the journal rebuilds the index at start, and ordered
+// replay fills a hall from a sibling host (bcommon module.Replayer), never
+// an unordered synchronization of unspent outputs.
 //
-// Configuration is the TypeScript module's, read from the environment when
-// the host calls the factory (docs/host.md): BORG_HALLS, BORG_STATE_DIR,
-// BORG_HEADERS_URL (OVERLAY_CHAIN_TRACKER_URL when that is a native
-// source), BORG_RETENTION_DAYS, BORG_MAX_BEEF, BORG_MAX_SWEEP_INPUTS,
-// BORG_SPEND_TABLE, BORG_LISTEN, BORG_PRICES, BORG_PAYEE_KEY,
-// BORG_SESSIONS, BORG_SESSION_TTL, the handshake and response budgets,
-// BORG_ARCADE_URL, BORG_ASSET_URL (also the chain source a replay reads a
-// chain's first parent from), BORG_CHAIN, BORG_WOC_KEY and the
-// BORG_ACCEPT_* rule, and one of its own, BORG_JOURNAL_SYNC_MS (the rows
-// journal's group commit window). Every mistake is an error, and the host
+// Configuration is read from the environment when the host calls the
+// factory (docs/host.md): BORG_HALLS, BORG_STATE_DIR, BORG_HEADERS_URL
+// (OVERLAY_CHAIN_TRACKER_URL when that is a native source),
+// BORG_RETENTION_DAYS, BORG_MAX_BEEF, BORG_JOURNAL_SYNC_MS, and the terms
+// route's: BORG_LISTEN, BORG_PRICES (no version 2 class is priceable),
+// BORG_PAYEE_KEY, BORG_SESSIONS, BORG_SESSION_TTL, the handshake and
+// response budgets, BORG_ARCADE_URL, BORG_ASSET_URL (also the chain source
+// a replay reads a chain's first parent from), BORG_CHAIN, BORG_WOC_KEY
+// and the BORG_ACCEPT_* rule. Every mistake is an error, and the host
 // refuses to start.
 package module
 
@@ -40,21 +38,17 @@ import (
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/termsroute"
 
-	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
+	"github.com/lightwebinc/bcommon/chaintoken"
+
+	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/index"
 )
 
-// The floors an operator cannot go under (docs/spec.md sections 11.1 to
-// 11.3).
-const (
-	// FloorDays is the retention floor, from the moment the floor's clock
-	// starts (spec section 11.3).
-	FloorDays = 31
-	// MinSpendTable is the floor of the bounded table of spends of
-	// outpoints no carrier used (spec section 11.1).
-	MinSpendTable = 65536
-)
+// FloorDays is the retention floor of a committed carrier after it
+// leaves its organization's state (docs/host.md, "Retention").
+const FloorDays = 31
 
-// The rows journal's group commit window (BORG_JOURNAL_SYNC_MS): lines are
+// The journal's group commit window (BORG_JOURNAL_SYNC_MS): lines are
 // written at once and fsynced together this often, off the lookup
 // service's lock; 0 fsyncs each line before the admission goes on, as the
 // TypeScript module does. The default and the bound are a timed
@@ -66,14 +60,12 @@ const (
 
 // Config is the module's configuration.
 type Config struct {
-	Halls          []string
-	StateDir       string
-	HeadersURL     string
-	RetentionDays  int
-	MaxBEEF        int
-	MaxSweepInputs int
-	SpendTable     int
-	// JournalSync is the rows journal's group commit window; 0 syncs every
+	Halls         []string
+	StateDir      string
+	HeadersURL    string
+	RetentionDays int
+	MaxBEEF       int
+	// JournalSync is the journal's group commit window; 0 syncs every
 	// line.
 	JournalSync time.Duration
 	// Listen is the terms route's host:port; empty for none.
@@ -86,11 +78,12 @@ type Config struct {
 	Accept   termsroute.AcceptConfig
 }
 
-// Classes are the lookup classes as the route prices them.
+// Classes are the lookup classes as the route prices them: every one is
+// free, because readers decide authority on them.
 var Classes = func() []termsroute.PricedClass {
-	out := make([]termsroute.PricedClass, len(borgrec.Classes))
-	for i, c := range borgrec.Classes {
-		out[i] = termsroute.PricedClass{Name: c.Name, Free: c.Free}
+	out := make([]termsroute.PricedClass, len(index.Classes))
+	for i, c := range index.Classes {
+		out[i] = termsroute.PricedClass{Name: c, Free: true}
 	}
 	return out
 }()
@@ -155,7 +148,7 @@ func ParseConfig(getenv func(string) string) (*Config, error) {
 	}
 	c := &Config{Halls: halls, StateDir: getenv("BORG_STATE_DIR")}
 	if c.StateDir == "" || !filepath.IsAbs(c.StateDir) {
-		return nil, errors.New("BORG_STATE_DIR is required: an absolute directory kept for the host's life, where the outpoint rows live")
+		return nil, errors.New("BORG_STATE_DIR is required: an absolute directory kept for the host's life, where the journal lives")
 	}
 	src, err := headers.ModuleSource(getenv, "BORG_HEADERS_URL")
 	if err != nil {
@@ -168,9 +161,7 @@ func ParseConfig(getenv func(string) string) (*Config, error) {
 		def, min int
 	}{
 		{&c.RetentionDays, "BORG_RETENTION_DAYS", FloorDays, FloorDays},
-		{&c.MaxBEEF, "BORG_MAX_BEEF", borgrec.DefaultMaxBEEF, borgrec.DefaultMaxBEEF},
-		{&c.MaxSweepInputs, "BORG_MAX_SWEEP_INPUTS", borgrec.DefaultMaxSweepInputs, borgrec.DefaultMaxSweepInputs},
-		{&c.SpendTable, "BORG_SPEND_TABLE", MinSpendTable, MinSpendTable},
+		{&c.MaxBEEF, "BORG_MAX_BEEF", chaintoken.DefaultMaxBEEF, chaintoken.DefaultMaxBEEF},
 	}
 	for _, x := range ints {
 		if *x.dst, err = integer(x.name, getenv(x.name), x.def, x.min); err != nil {
