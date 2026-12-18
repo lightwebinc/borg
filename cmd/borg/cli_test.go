@@ -426,3 +426,37 @@ func TestRestoreFindsOrg(t *testing.T) {
 	r.want(exitRefused, "roots 2 organizations", "org", "show")
 	r.want(exitOK, "name     beta", "org", "show", "-name", "beta")
 }
+
+// TestRestoreReadFailsRecordsNothing: with two organizations under the
+// wallet, a read of one that fails for now (not "no organization") stops
+// discovery: exit 3 and nothing recorded, never the other one.
+func TestRestoreReadFailsRecordsNothing(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	out := r.must("org", "create", "acme", "-public")
+	var a string
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "origin" {
+			a = f[1]
+		}
+	}
+	r.home = filepath.Join(t.TempDir(), "old")
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "old")
+	t.Cleanup(func() { discoverFault = nil })
+	discoverFault = func(o [borgrec.OriginLen]byte) error {
+		if fmt.Sprintf("%x", o) == a {
+			return errors.New("host timeout")
+		}
+		return nil
+	}
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	r.want(exitIncomplete, "could not be read now", "org", "show", "-name", "old")
+	s, err := readSettings(r.home)
+	if err != nil || len(s.Orgs) != 0 {
+		t.Fatalf("recorded %v %v", s.Orgs, err)
+	}
+	discoverFault = nil
+	r.want(exitOK, "name     old", "org", "show", "-name", "old")
+}

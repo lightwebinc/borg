@@ -500,7 +500,21 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 	var names []string
 	for _, o := range os {
 		org, err := e.reader(hall).Read(ctx, hall, o)
-		if err != nil || org.Walk == nil || org.Walk.TipOrg == nil || !bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()) {
+		if discoverFault != nil {
+			if ferr := discoverFault(o); ferr != nil {
+				org, err = nil, ferr
+			}
+		}
+		switch {
+		case errors.Is(err, reader.ErrNoOrg):
+			continue // a host named an origin no chain stands behind
+		case err != nil:
+			// a read that fails for now may be this wallet's own: record
+			// nothing rather than another organization
+			return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, o, err)
+		case org.Walk == nil || org.Walk.TipOrg == nil:
+			return none, incomplete("this home has no organization in %s, and the origin %x has no verified state yet", hall, o)
+		case !bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()):
 			continue
 		}
 		if e.find != "" && org.Walk.TipOrg.Name != e.find {
@@ -521,6 +535,9 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 	}
 	return none, refused("this wallet roots %d organizations in %s; name one with org show -name:\n  %s", len(found), hall, strings.Join(names, "\n  "))
 }
+
+// discoverFault, set by tests, fails the read of an origin.
+var discoverFault func(o [borgrec.OriginLen]byte) error
 
 // keep records the organization's origin in the home.
 func (e *env) keep(hall string, o [borgrec.OriginLen]byte) error {
