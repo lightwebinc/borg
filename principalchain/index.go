@@ -301,14 +301,15 @@ func (c *Chain) Commit(ctx context.Context, hall string, origin principal.Origin
 	if len(principal.Dedupe(entries)) != len(entries) {
 		return ErrDuplicate
 	}
-	if err := c.waitingOn(hall, origin); err != nil {
-		return err
-	}
 	dk, err := engine2.FromPrivate(device)
 	if err != nil {
 		return err
 	}
+	// held first: a step waiting below may need it for a rebuild
 	c.hold(dk)
+	if err := c.waitingOn(hall, origin); err != nil {
+		return err
+	}
 	org, err := c.read(ctx, hall, origin)
 	if err != nil {
 		return err

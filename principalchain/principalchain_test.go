@@ -233,10 +233,17 @@ type coins struct {
 	n  int
 	// x, when set, hears of each coin (world.late)
 	x *world
+	// fail, when set, is the answer to every call from the failAt-th on
+	fail   error
+	failAt int
 }
 
 func (c *coins) Fee(context.Context) (mint.Input, *script.Script, error) {
 	c.mu.Lock()
+	if c.fail != nil && c.n+1 >= c.failAt {
+		c.mu.Unlock()
+		return mint.Input{}, nil, c.fail
+	}
 	c.n++
 	n := c.n
 	c.mu.Unlock()
@@ -1084,5 +1091,133 @@ func TestNothingBuiltOnAWaitingToken(t *testing.T) {
 	}
 	if err := c.Admit(ctx, hall, o, root, d3); err != nil {
 		t.Fatalf("admit after the block: %v", err)
+	}
+}
+
+func chainOn(t *testing.T, x *world, f *coins) *Chain {
+	t.Helper()
+	c, err := New(Options{Journal: filepath.Join(t.TempDir(), "spine.jsonl"), Funder: f, Fees: fees, Net: x,
+		Hosts: x.clients(), Headers: x.w.Headers(), Spends: x.w.Spends()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Shut() })
+	return c
+}
+
+// TestMintAfterUnsentVoided: fee coins that never reach the node. The
+// mint's tree is "missing inputs" every time; once no node has taken it
+// for RebroadcastAfter blocks it is void, the seq 0 token on it too, and
+// Mint, no longer finding that mint waiting, builds a fresh one.
+func TestMintAfterUnsentVoided(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	x.late = true
+	c := chainOn(t, x, &coins{k: priv(9), x: x})
+	m := principal.Mint{Hall: hall, Root: rootKey(t, 1), Recovery: priv(2).PubKey(), Device: priv(3).PubKey()}
+	o, err := c.Mint(ctx, m)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	_ = c.Resend(ctx) // the clock starts
+	x.blocks(6)
+	_ = c.Resend(ctx)
+	if w := c.Waiting(); len(w) != 0 {
+		t.Fatalf("after 6 blocks with no node taking the mint: waiting %+v", w)
+	}
+	x.see()
+	again, err := c.Mint(ctx, m)
+	if err != nil {
+		t.Fatalf("mint again: %v", err)
+	}
+	if again == o {
+		t.Fatal("mint again returned the voided mint")
+	}
+	if err := c.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	only(t, must(c.Origins(ctx, hall, m.Root.Public, m.Device)), again)
+}
+
+// TestMintReusesSpareTree: a Mint that fails after its chain tree (the
+// funder fails the next fee) leaves the tree journaled with no token on
+// it; the next Mint uses that tree rather than build and pay for another.
+func TestMintReusesSpareTree(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	f := &coins{k: priv(9), fail: errors.New("wallet locked"), failAt: 2}
+	c := chainOn(t, x, f)
+	m := principal.Mint{Hall: hall, Root: rootKey(t, 1), Recovery: priv(2).PubKey(), Device: priv(3).PubKey()}
+	if _, err := c.Mint(ctx, m); err == nil {
+		t.Fatal("mint with a failing funder succeeded")
+	}
+	f.mu.Lock()
+	f.fail = nil
+	f.mu.Unlock()
+	o, err := c.Mint(ctx, m)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	rk, _ := c.rootKeys(m.Root)
+	trees := c.Journal().Trees("chain:" + hex.EncodeToString(rk.Pub()))
+	if len(trees) != 1 {
+		t.Fatalf("%d chain trees journaled, want 1", len(trees))
+	}
+	if o != principal.Origin(borgrec.Outpoint([32]byte(must(chainhash.NewHashFromHex(trees[0].Txid))[:]), 0)) {
+		t.Fatal("the origin is not the first tree's")
+	}
+}
+
+// TestHoldBeforeResend: a process that resends before it acts holds its
+// keys first (Hold): a step whose parent's twin was adopted is rebuilt by
+// the device key held, where a process that never held it waits. Commit
+// holds its device key before it answers ErrWaiting.
+func TestHoldBeforeResend(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	c := newChain(t, x)
+	root := rootKey(t, 1)
+	o, err := c.Mint(ctx, principal.Mint{Hall: hall, Root: root, Recovery: priv(2).PubKey(), Device: priv(3).PubKey()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.blocks(1)
+	org := must(c.read(ctx, hall, o))
+	first := must(c.tx(ctx, hall, org.Walk.Tip))
+	e := principal.Entry{App: "bweb", Unit: "site/example.com", Key: priv(3).PubKey().Compressed(), Label: "Site", Added: 1}
+	if err := c.Commit(ctx, hall, o, priv(3), []principal.Entry{e}); err != nil {
+		t.Fatal(err)
+	}
+	x.blocks(1)
+	step := must(c.tx(ctx, hall, must(c.read(ctx, hall, o)).Walk.Tip))
+	twin, _ := transaction.NewTransactionFromHex(first.Hex())
+	bs := twin.Inputs[0].UnlockingScript.Bytes()
+	twin.Inputs[0].UnlockingScript = script.NewFromBytes(append([]byte{0x4c}, bs...))
+	parents := map[chainhash.Hash]*transaction.Transaction{*first.TxID(): twin}
+
+	d := newChain(t, x)
+	if _, _, err := d.rebuild(ctx, state2.Entry{}, step, parents); !errors.Is(err, errNoKey) {
+		t.Fatalf("before Hold: %v, want errNoKey", err)
+	}
+	if err := d.Hold(root, priv(3)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.rebuild(ctx, state2.Entry{}, step, parents); err != nil {
+		t.Fatalf("after Hold: %v", err)
+	}
+
+	// Commit on a waiting token holds the device key all the same
+	x.hold = true
+	if err := c.Admit(ctx, hall, o, root, priv(4).PubKey()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Commit(ctx, hall, o, priv(5), []principal.Entry{e}); !errors.Is(err, ErrWaiting) {
+		t.Fatalf("commit on a waiting token: %v", err)
+	}
+	c.mu.Lock()
+	held := c.keys[hex.EncodeToString(priv(5).PubKey().Compressed())] != nil
+	c.mu.Unlock()
+	if !held {
+		t.Fatal("Commit answered ErrWaiting without holding its device key")
 	}
 }

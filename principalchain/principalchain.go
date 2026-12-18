@@ -180,6 +180,27 @@ func (c *Chain) waitingOn(hall string, origin [borgrec.OriginLen]byte) error {
 	return nil
 }
 
+// spareChainTree is a live chain tree of rk in this journal whose origin
+// output no live entry spends.
+func (c *Chain) spareChainTree(rk *engine2.Keys) (*transaction.Transaction, bool) {
+	spent := map[string]bool{}
+	for _, e := range c.j.List(func(e state2.Entry) bool { return e.Status != state2.Void && e.Hex != "" }) {
+		if _, tx, ok := c.j.Get(e.Txid); ok && tx != nil {
+			for _, in := range tx.Inputs {
+				if in.SourceTXID != nil {
+					spent[fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex)] = true
+				}
+			}
+		}
+	}
+	for _, e := range c.j.Trees("chain:" + hex.EncodeToString(rk.Pub())) {
+		if _, tx, ok := c.j.Get(e.Txid); ok && tx != nil && !spent[e.Txid+":0"] {
+			return tx, true
+		}
+	}
+	return nil, false
+}
+
 // minted is the origin of a seq 0 token of root in hall that this journal
 // holds and the hosts have not yet taken: a mint already made, which a
 // second Mint returns instead of paying for another.
@@ -245,6 +266,32 @@ func (c *Chain) rootKeys(k *contextkey.Key) (*engine2.Keys, error) {
 	return ks, nil
 }
 
+// Hold keeps keys for rebuilds before anything is sent: the root key (a
+// wallet or a private key) and device keys. Resend rebuilds a journaled
+// token whose parent was replaced (a twin adopted) with the keys that
+// signed it; one this process has not seen waits (errNoKey). A process
+// that resends before it mints, admits or commits (borg's index verbs)
+// holds its keys first, or such a token would wait for ever. A nil root
+// is skipped.
+func (c *Chain) Hold(root *contextkey.Key, devices ...*ec.PrivateKey) error {
+	if root != nil {
+		if _, err := c.rootKeys(root); err != nil {
+			return err
+		}
+	}
+	for _, d := range devices {
+		if d == nil {
+			continue
+		}
+		dk, err := engine2.FromPrivate(d)
+		if err != nil {
+			return err
+		}
+		c.hold(dk)
+	}
+	return nil
+}
+
 // hold keeps ks for rebuilds.
 func (c *Chain) hold(ks *engine2.Keys) {
 	c.mu.Lock()
@@ -269,10 +316,14 @@ func (c *Chain) read(ctx context.Context, hall string, origin principal.Origin) 
 		return nil, err
 	}
 	if org.Walk == nil || org.Walk.TipOrg == nil || org.Sets == nil {
-		return nil, fmt.Errorf("principalchain: %s %s: no verified state", hall, origin)
+		return nil, fmt.Errorf("%w: %s %s", ErrNoState, hall, origin)
 	}
 	return org, nil
 }
+
+// ErrNoState is an organization the reader walked to no verified state:
+// on a token not yet mined, as a rule.
+var ErrNoState = errors.New("principalchain: no verified state")
 
 // tx is a transaction of hall: from the journal when this home built it,
 // else from the first host holding it, its txid checked.
@@ -467,12 +518,15 @@ func (c *Chain) Mint(ctx context.Context, m principal.Mint) (principal.Origin, e
 	if o, ok := c.minted(m.Hall, rk.Pub()); ok {
 		return o, nil
 	}
-	// A tree the node did not take yet (its fee coin not yet there:
-	// "missing inputs") is journaled, and Resend sends it: the mint goes
-	// on, on it, rather than fail and be paid for again.
-	ctree, err := c.e.ChainTree(ctx, rk, 1)
-	if err != nil && !errors.Is(err, engine2.ErrUnsent) {
-		return principal.Origin{}, err
+	// A chain tree an earlier Mint left with no token on it (it failed
+	// after the tree) is used again rather than paid for twice. A tree the
+	// node did not take yet (its fee coin not yet there: "missing inputs")
+	// is journaled, and Resend sends it: the mint goes on, on it.
+	ctree, ok := c.spareChainTree(rk)
+	if !ok {
+		if ctree, err = c.e.ChainTree(ctx, rk, 1); err != nil && !errors.Is(err, engine2.ErrUnsent) {
+			return principal.Origin{}, err
+		}
 	}
 	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
 	ent, err := c.grant(ctx, m.Hall, origin, rk, m.Device, true)
