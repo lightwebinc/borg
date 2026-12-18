@@ -73,7 +73,7 @@ func beginSigner(ctx context.Context, e *env) (*op, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	origin, err := e.origin(hall)
+	origin, err := e.origin(ctx, hall)
 	if err != nil {
 		return nil, 0, err
 	}

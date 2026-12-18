@@ -188,3 +188,69 @@ func direct(tx *transaction.Transaction, srcs []*transaction.Transaction) bool {
 	}
 	return true
 }
+
+// unmined hides the proofs of the transactions it names.
+type unmined struct {
+	nodeapi.ProofSource
+	hide map[chainhash.Hash]bool
+}
+
+func (u unmined) Proof(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error) {
+	id, err := chainhash.NewHashFromHex(txid)
+	if err != nil {
+		return nil, 0, err
+	}
+	if u.hide[*id] {
+		return nil, 0, nodeapi.ErrNotMined
+	}
+	return u.ProofSource.Proof(ctx, txid)
+}
+
+// TestHostWantsMinedTree: the v2 host refuses a carrier whose funding tree
+// is not yet proven (the lab's group create: "BEEF: missing previous
+// transaction"), and admits the same carrier once it is: the engine holds
+// a carrier until its tree mines (TestCarrierWaitsForMinedTree).
+func TestHostWantsMinedTree(t *testing.T) {
+	h := vectors2.BuildHost()
+	roots := map[uint32]chainhash.Hash{}
+	for hs, rs := range h.B.Roots() {
+		n, _ := strconv.ParseUint(hs, 10, 32)
+		r, err := chainhash.NewHashFromHex(rs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[uint32(n)] = *r
+	}
+	hdr := hosttest.NewHeaders(t, vectors2.HostTip, roots)
+	host := hosttest.New(t, hosttest.Options{
+		Modules: []string{name},
+		Settings: map[string]string{
+			"OVERLAY_TOPICS": borgrec.Topic(vectors2.Hall),
+			"BORG_HALLS":     vectors2.Hall,
+			"BORG_STATE_DIR": t.TempDir(),
+		},
+		Headers: hdr,
+	})
+	ctx := context.Background()
+	for _, s := range h.Steps {
+		if s.BEEF == nil || len(s.Txs) != 2 {
+			continue
+		}
+		tx, tree := s.Txs[1], s.Txs[0]
+		if tx.LockTime != borgrec.CarrierLockTime {
+			continue
+		}
+		net := func(p nodeapi.ProofSource) *netadapter.Net {
+			return &netadapter.Net{Hosts: []*hostclient.Client{{Base: host.URL()}}, Min: 1, Headers: h.B, Proofs: []nodeapi.ProofSource{p}}
+		}
+		hidden := net(unmined{proofs{h.B}, map[chainhash.Hash]bool{*tree.TxID(): true}})
+		if err := hidden.Submit(ctx, vectors2.Hall, tx, tree); err == nil {
+			t.Fatalf("%s: a carrier on an unproven tree was admitted", s.Name)
+		}
+		if err := net(proofs{h.B}).Submit(ctx, vectors2.Hall, tx, tree); err != nil {
+			t.Fatalf("%s on its mined tree: %v", s.Name, err)
+		}
+		return
+	}
+	t.Fatal("no carrier step in the scenario")
+}

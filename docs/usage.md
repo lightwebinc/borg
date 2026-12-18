@@ -30,7 +30,7 @@ The home is `-home`, else `$BORG_HOME`, else `~/.borg`.
 | `hall new <name>` | a hall `<name>_<suffix>`, its topic and the `BORG_HALLS` line; the home's hall if it has none |
 | `confirm` | send what the journal holds unsent, confirm what was sent; exit 3 while any is unconfirmed |
 | `org create <name> [-public] [-recovery KEY]` | the chain tree and the first token; opaque unless `-public` |
-| `org show` | the organization as the reader verifies it |
+| `org show [-name NAME]` | the organization as the reader verifies it. A home with none in the hall (a wallet restored into an empty home) finds it through the hosts: the origins under the wallet's identity key, each read and verified, kept only when the wallet is its root; one is recorded in the home, several are refused until `-name` picks one |
 | `org add <key>... -group G [-expiry DUR]` | grant each key not yet a member (default one year), add it to G in a new epoch |
 | `org remove <key>... [-group G]` | leave G in a new epoch; without `-group`, every group and the roll |
 | `group create <name> [-member KEY]... [-rotate-on-join=false]` | a group with a fresh epoch key wrapped to each member |

@@ -187,7 +187,7 @@ func cmdOrgRecover(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return err
 	}
-	origin, err := e.origin(hall)
+	origin, err := e.origin(ctx, hall)
 	if err != nil {
 		return err
 	}

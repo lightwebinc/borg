@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -194,6 +195,9 @@ type env struct {
 	now     func() time.Time
 	unlock  func()
 	stdout  io.Writer
+	stderr  io.Writer
+	// find narrows discovery to an organization of this name
+	find string
 }
 
 func (e *env) close() {
@@ -417,7 +421,7 @@ func (g *global) open(ctx context.Context) (*env, error) {
 	if err != nil {
 		return nil, fmt.Errorf("home %s: %w", dir, err)
 	}
-	e := &env{dir: dir, s: s, unlock: unlock, rd: map[string]*reader.Reader{}, stdout: g.stdout}
+	e := &env{dir: dir, s: s, unlock: unlock, rd: map[string]*reader.Reader{}, stdout: g.stdout, stderr: g.stderr}
 	if s.Network != "" && s.Network != headers.Mainnet {
 		g.say("borg: network %s: headers are held to its proof-of-work floor, not main's", s.Network)
 	}
@@ -462,11 +466,11 @@ func (e *env) hall() (string, error) {
 }
 
 // origin is the organization this home made in the hall.
-func (e *env) origin(hall string) ([borgrec.OriginLen]byte, error) {
+func (e *env) origin(ctx context.Context, hall string) ([borgrec.OriginLen]byte, error) {
 	var o [borgrec.OriginLen]byte
 	h, ok := e.s.Orgs[hall]
 	if !ok {
-		return o, usage("this home has no organization in %s: run borg org create", hall)
+		return e.discover(ctx, hall)
 	}
 	b, err := hex.DecodeString(h)
 	if err != nil || len(b) != len(o) {
@@ -475,6 +479,65 @@ func (e *env) origin(hall string) ([borgrec.OriginLen]byte, error) {
 	copy(o[:], b)
 	return o, nil
 }
+
+// discover finds the organization of a home that holds none in hall (a
+// wallet restored into an empty home): the hosts' origins class for the
+// wallet's identity key, at least Min of them answering, each origin then
+// read and verified through the hosts (the reader's rule: two or more
+// agreeing) and kept only when its root is this wallet's. Exactly one is
+// recorded in the home; none, or more than one (narrow with org show
+// -name), is refused.
+func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byte, error) {
+	var none [borgrec.OriginLen]byte
+	if len(e.hosts) == 0 {
+		return none, usage("this home has no organization in %s: run borg org create", hall)
+	}
+	os, err := hostclient.OriginsOf(ctx, e.hosts, hall, e.root.Pub(), hostclient.Options{Min: e.s.Min})
+	if err != nil {
+		return none, incomplete("this home has no organization in %s, and the hosts could not be asked for one: %v", hall, err)
+	}
+	var found [][borgrec.OriginLen]byte
+	var names []string
+	for _, o := range os {
+		org, err := e.reader(hall).Read(ctx, hall, o)
+		if discoverFault != nil {
+			if ferr := discoverFault(o); ferr != nil {
+				org, err = nil, ferr
+			}
+		}
+		switch {
+		case errors.Is(err, reader.ErrNoOrg):
+			continue // a host named an origin no chain stands behind
+		case err != nil:
+			// a read that fails for now may be this wallet's own: record
+			// nothing rather than another organization
+			return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, o, err)
+		case org.Walk == nil || org.Walk.TipOrg == nil:
+			return none, incomplete("this home has no organization in %s, and the origin %x has no verified state yet", hall, o)
+		case !bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()):
+			continue
+		}
+		if e.find != "" && org.Walk.TipOrg.Name != e.find {
+			continue
+		}
+		found = append(found, o)
+		names = append(names, fmt.Sprintf("%x %s", o, org.Walk.TipOrg.Name))
+	}
+	switch len(found) {
+	case 0:
+		return none, usage("this home has no organization in %s, and the hosts verify none under this wallet: run borg org create", hall)
+	case 1:
+		if err := e.keep(hall, found[0]); err != nil {
+			return none, err
+		}
+		_, _ = fmt.Fprintf(e.stderr, "borg: found the organization %x in %s through the hosts; recorded in this home\n", found[0], hall)
+		return found[0], nil
+	}
+	return none, refused("this wallet roots %d organizations in %s; name one with org show -name:\n  %s", len(found), hall, strings.Join(names, "\n  "))
+}
+
+// discoverFault, set by tests, fails the read of an origin.
+var discoverFault func(o [borgrec.OriginLen]byte) error
 
 // keep records the organization's origin in the home.
 func (e *env) keep(hall string, o [borgrec.OriginLen]byte) error {
