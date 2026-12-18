@@ -70,6 +70,11 @@ the organization (the wallet's identity key is its root):
   org recover -recovery-wallet URL [-from TXID] [-to-wallet URL] [-new-recovery KEY]
                                 a recovery token: recover-to-self, or to a new root
   org handover -to-wallet URL   the root moves to another wallet's key
+  org use <origin>              on a device's home: the organization it signs for
+  org step -drop-signer KEY...  on a device's home: a signer's step dropping
+                                signers (itself too), within borg/drop/signer
+  org halt -confirm HALT        on a device's home: spend the tip's token
+                                output to no token (quorum 1); the root resumes
   signer add <key> -permission P...
                                 name a signer (quorum 1); refused without a
                                 recovery key
@@ -249,6 +254,12 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 			return cmdOrgRecover(ctx, g, rest)
 		case "handover":
 			return cmdOrgHandover(ctx, g, rest)
+		case "use":
+			return cmdOrgUse(ctx, g, rest)
+		case "step":
+			return cmdOrgStep(ctx, g, rest)
+		case "halt":
+			return cmdOrgHalt(ctx, g, rest)
 		}
 	case "group":
 		s, rest := sub()

@@ -2317,6 +2317,55 @@ func TestResendPastVoided(t *testing.T) {
 	}
 }
 
+// TestHalt: a signer of a quorum-1 chain spends the token output to no
+// token; the unlock passes the interpreter. A stranger, too few or too
+// many keys, and keys out of signer order are refused before signing.
+func TestHalt(t *testing.T) {
+	ctx := context.Background()
+	e := newEngine(t, newDev())
+	root, dev1, dev2, other := keys(t, 1), keys(t, 2), keys(t, 3), keys(t, 9)
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Signers: Signers(perms, dev1.Pub(), dev2.Pub()), Quorum: 1, Created: 1798761600, Origin: origin}.Org()
+	apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
+	first, err := e.First(ctx, root, ctree, 0, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Builder.Halt(ctx, first, o, other); err == nil {
+		t.Fatal("a stranger halted the chain")
+	}
+	if _, err := e.Builder.Halt(ctx, first, o, dev1, dev2); err == nil {
+		t.Fatal("two keys on a quorum of 1")
+	}
+	h, err := e.Halt(ctx, first, o, dev2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, "halt", h)
+	if *h.Inputs[0].SourceTXID != *first.TxID() || h.Inputs[0].SourceTxOutIndex != borgrec.VoutToken {
+		t.Fatal("the halt does not spend the token output")
+	}
+	if _, err := borgrec.ReadTokenScript(*h.Outputs[0].LockingScript); err == nil {
+		t.Fatal("a halt's output reads as a token")
+	}
+	q2 := *o
+	q2.Quorum = 2
+	lo, hi := dev1, dev2
+	if Position(o.Signers, lo.Pub()) > Position(o.Signers, hi.Pub()) {
+		lo, hi = hi, lo
+	}
+	if _, err := e.Builder.Halt(ctx, first, &q2, hi, lo); err == nil {
+		t.Fatal("keys out of signer order")
+	}
+	if _, err := e.Builder.Halt(ctx, first, &q2, dev1); err == nil {
+		t.Fatal("one key on a quorum of 2")
+	}
+}
+
 // TestCarrierWaitsForMinedTree: a carrier on a funding tree broadcast but
 // not yet mined is pending, not sent (the hosts refuse it without the
 // tree's proof: the lab's group create); once the tree mines, Resend sends

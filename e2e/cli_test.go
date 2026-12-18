@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -130,6 +131,7 @@ func TestCommandOnDevchain(t *testing.T) {
 	}
 	_, wallet1 := newWallet(0x41)
 	_, wallet2 := newWallet(0x42)
+	_, wallet3 := newWallet(0x43)
 	if _, err := chain.Generate(testchain.Maturity, "1BitcoinEaterAddressDontSendf59kuE"); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +159,7 @@ func TestCommandOnDevchain(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	home := filepath.Join(t.TempDir(), "home")
-	run := func(args ...string) string {
+	runOn := func(home string, args ...string) string {
 		t.Helper()
 		c := exec.Command(bin, append([]string{"-home", home}, args...)...)
 		c.Env = []string{"HOME=" + t.TempDir()}
@@ -167,6 +169,7 @@ func TestCommandOnDevchain(t *testing.T) {
 		}
 		return string(out)
 	}
+	run := func(args ...string) string { t.Helper(); return runOn(home, args...) }
 	run("-hall", hall, "-wallet", wallet1, "-hosts", strings.Join(hosts, ","), "-chain", "asset:"+cs.URL,
 		"-header-url", cs.URL, "-settle", "rpc:"+cs.URL+"/rpc", "-devchain", "init")
 	run("org", "create", "acme", "-recovery", key(2))
@@ -197,6 +200,37 @@ func TestCommandOnDevchain(t *testing.T) {
 		t.Fatalf("after rotate:\n%s", out)
 	}
 	run("confirm")
+
+	// D5 on real hosts: a device paired by its own wallet halts the chain
+	// from its own home; the root resumes past the halt, dropping it.
+	run("device", "pair", "-device-wallet", wallet3)
+	dev := filepath.Join(t.TempDir(), "device")
+	runOn(dev, "-hall", hall, "-wallet", wallet3, "-hosts", strings.Join(hosts, ","), "-chain", "asset:"+cs.URL,
+		"-header-url", cs.URL, "-settle", "rpc:"+cs.URL+"/rpc", "-devchain", "init")
+	var origin, tip string
+	for _, l := range strings.Split(run("org", "show"), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "origin" {
+			origin = f[1]
+		} else if len(f) > 1 && f[0] == "tip" {
+			tip = f[1]
+		}
+	}
+	used := runOn(dev, "org", "use", origin)
+	m := regexp.MustCompile(`key ([0-9a-f]{66})`).FindStringSubmatch(used)
+	if m == nil {
+		t.Fatalf("org use:\n%s", used)
+	}
+	runOn(dev, "org", "halt", "-confirm", "HALT")
+	run("confirm")
+	if out := run("org", "show"); !strings.Contains(out, "status   halted") || !strings.Contains(out, "ALERT    halted") {
+		t.Fatalf("after the halt:\n%s", out)
+	}
+	run("org", "resume", "-base", tip, "-drop-signer", m[1])
+	run("confirm")
+	out = run("org", "show")
+	if !strings.Contains(out, "status   live") || strings.Contains(out, "signer   "+m[1]) || strings.Contains(out, "ALERT") {
+		t.Fatalf("after the resume:\n%s", out)
+	}
 }
 
 func key(b byte) string {
