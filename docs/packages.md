@@ -16,6 +16,7 @@ as `borg`. Everything else stays under
 | `github.com/lightwebinc/borg/reader` | Reads an organization of version 2 to its canonical tip ([spec.md](spec.md) sections 7 and 8) and its state, trusting no host: every transaction is held to the caller's headers, every move of the walk is a spend the caller's spend source answers. |
 | `github.com/lightwebinc/borg/enforce` | Effective permissions ([spec.md](spec.md) section 13.4) behind one call: `Enforcer` for one organization, with a receipt naming the root token the verdict rested on; `Decider` for any organization, with no receipt. Both fail closed. |
 | `github.com/lightwebinc/borg/hostclient` | The `ls_borg` questions of version 2 over HTTP, and submission (BRC-22): a `Client` per host, bound to a hall it fills `reader.Host`; host lists built from several independent bases, never one by default; `origins` as the union over hosts. It parses and bounds answers and verifies nothing: that is the reader's. |
+| `github.com/lightwebinc/borg/principalchain` | bcommon `principal.Chain` on version 2: an organization of one minted, admitted to, closed and read through the engine, with its sealed index (the index group and `Commit`) |
 | `github.com/lightwebinc/borg/nodespend` | A `reader.Spends` over a node's chain views (bcommon `nodeapi`): the spender with its proof, or "unspent" as of the block the node named before it was asked; several sources as one. |
 | `github.com/lightwebinc/borg/module` | The host module in Go, on bcommon's engine-neutral module contract: `tm_borg_` managers, `ls_borg` (also an ordered replayer), the terms route. A host calls `New` with its environment and runs `Mounted.Start`. |
 
@@ -236,6 +237,29 @@ file.
   nothing.
 - Errors: `ErrHost` (the host refused, its words kept), `ErrAnswer`,
   `ErrFewHosts`.
+
+**`principalchain`**
+
+- `Chain` implements bcommon `principal.Chain` over the engine, its
+  journal, the reader and the host client; `New` takes the journal path,
+  a fee funder, the engine's `Net`, the hall's hosts and the caller's
+  headers and spends.
+- `Origins`: every host asked, at least `Min` answering; `Hosts` counts
+  those whose origins equal the union. Each origin is read whole.
+- `Mint`: the chain tree, a device grant, the index group (epoch 0, the
+  root's custody key and the device, the key wrapped to both by the root)
+  and the opaque `seq` 0 token; the device holds `DevicePermissions` and
+  the index group's permission.
+- `Admit`: a grant, the device wrapped into the index group's current
+  epoch (the root opens it through its custody key), and a root token
+  naming the device a signer. A device already a signer is left alone.
+- `Close`: a root token with no signers and every set empty.
+- `Commit`: the entries sealed into pages under the current epoch key the
+  device opens from its own wrap (canonical packing), published by the
+  device and committed in one step it signs. Pages are appended; the index
+  is their union. `Index` reads it back as a device.
+- Rebuilds: a root step by the root key, a step by the device keys, each
+  as held by this process; a key it does not hold waits.
 
 **`nodespend`**
 

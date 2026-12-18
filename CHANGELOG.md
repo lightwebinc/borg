@@ -6,6 +6,10 @@ until 1.0, a minor release may change the configuration.
 ## Unreleased
 
 ### Added
+- `principalchain`: bcommon `principal.Chain` on version 2: mint, admit,
+  close and read an organization of one, with the sealed index (the index
+  group, sealed pages, `Commit`, `Index`). Needs bcommon past v0.53.0
+  (pinned to a pseudo-version of main until it is tagged).
 
 - `borgtest`: the test kit for applications that read version 2, over
   borg's own test world and builders. `borgtest.HTTPHost` serves the
