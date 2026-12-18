@@ -26,17 +26,23 @@ import (
 )
 
 // dev is a local chain: the readertest world, mining every broadcast in a
-// block of its own, and its hosts holding every carrier submitted.
+// block of its own (or, with hold, keeping it in a mempool until mine),
+// and its hosts holding every carrier submitted.
 type dev struct {
-	w      *readertest.World
-	height uint32
-	trees  map[[32]byte]*transaction.Transaction
-	sent   int
-	fail   error
+	w       *readertest.World
+	height  uint32
+	trees   map[[32]byte]*transaction.Transaction // mined
+	at      map[[32]byte]uint32
+	pool    map[[32]byte]*transaction.Transaction // broadcast, not mined
+	spentBy map[string][32]byte                   // outpoint to spender, set by a test
+	sent    int
+	fail    error
+	hold    bool
 }
 
 func newDev() *dev {
-	return &dev{w: readertest.New(), height: 101, trees: map[[32]byte]*transaction.Transaction{}}
+	return &dev{w: readertest.New(), height: 101, trees: map[[32]byte]*transaction.Transaction{}, at: map[[32]byte]uint32{},
+		pool: map[[32]byte]*transaction.Transaction{}, spentBy: map[string][32]byte{}}
 }
 
 func (d *dev) Broadcast(_ context.Context, tx *transaction.Transaction) error {
@@ -44,11 +50,30 @@ func (d *dev) Broadcast(_ context.Context, tx *transaction.Transaction) error {
 		return d.fail
 	}
 	d.sent++
-	d.w.Mine(tx, d.height)
-	d.height++
-	d.trees[borgrec.Txid(tx)] = tx
+	if d.hold {
+		d.pool[borgrec.Txid(tx)] = tx
+		return nil
+	}
+	d.mineOne(tx)
 	return nil
 }
+
+func (d *dev) mineOne(tx *transaction.Transaction) {
+	d.w.Mine(tx, d.height)
+	id := borgrec.Txid(tx)
+	d.trees[id], d.at[id] = tx, d.height
+	delete(d.pool, id)
+	d.height++
+}
+
+// mine mines the mempool, a block each.
+func (d *dev) mine() {
+	for _, tx := range d.pool {
+		d.mineOne(tx)
+	}
+}
+
+func (d *dev) tip(context.Context) (uint32, error) { return d.height, nil }
 
 func (d *dev) Submit(_ context.Context, _ string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	if d.fail != nil {
@@ -60,9 +85,28 @@ func (d *dev) Submit(_ context.Context, _ string, tx *transaction.Transaction, s
 	return nil
 }
 
-func (d *dev) Known(_ context.Context, id chainhash.Hash) (bool, error) {
-	_, ok := d.trees[[32]byte(id)]
-	return ok, nil
+func (d *dev) Status(_ context.Context, id chainhash.Hash) (TxStatus, error) {
+	if _, ok := d.trees[[32]byte(id)]; ok {
+		return TxStatus{Known: true, Mined: true, Height: d.at[[32]byte(id)]}, nil
+	}
+	_, ok := d.pool[[32]byte(id)]
+	return TxStatus{Known: ok}, nil
+}
+
+func (d *dev) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
+	if by, ok := d.spentBy[fmt.Sprintf("%s:%d", id, vout)]; ok {
+		return chainhash.Hash(by), true, nil
+	}
+	for _, m := range []map[[32]byte]*transaction.Transaction{d.trees, d.pool} {
+		for txid, tx := range m {
+			for _, in := range tx.Inputs {
+				if in.SourceTXID != nil && *in.SourceTXID == id && in.SourceTxOutIndex == vout {
+					return chainhash.Hash(txid), true, nil
+				}
+			}
+		}
+	}
+	return chainhash.Hash{}, false, nil
 }
 
 // coins is a funder of P2PKH coins of 100,000 satoshis under one key.
@@ -664,6 +708,8 @@ func TestResendVoidsRefusedAndKeepsSources(t *testing.T) {
 	d.fail = nil
 	r := &refusing{dev: d, refuse: map[string]bool{bad.TxID().String(): true}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
 	e.Net = r
+	// another transaction spends bad's fee input on the chain
+	d.spentBy[fmt.Sprintf("%s:%d", bad.Inputs[0].SourceTXID, bad.Inputs[0].SourceTxOutIndex)] = [32]byte{9}
 	if err := e.Resend(ctx); !errors.Is(err, ErrRefused) {
 		t.Fatalf("resend: %v, want the refusal reported", err)
 	}
@@ -998,5 +1044,206 @@ func TestRelease(t *testing.T) {
 		if in.UnlockingScriptTemplate != nil {
 			t.Fatalf("input %d keeps a template", i)
 		}
+	}
+}
+
+// TestVoidOnlyOnProvenConflict: a refused broadcast the chain does not
+// know stays to be sent while nothing spends its inputs; once another
+// transaction spends one, it is void; a later confirmation that finds it
+// mined undoes the void.
+func TestVoidOnlyOnProvenConflict(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	ctree, first, origin := firstToken(ctx, t, e)
+	r := &refusing{dev: d, refuse: map[string]bool{first.TxID().String(): true}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
+	e.Net = r
+	if err := e.SendToken(ctx, hall, origin, first, ctree); !errors.Is(err, ErrRefused) {
+		t.Fatalf("send: %v", err)
+	}
+	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Built {
+		t.Fatalf("refused with no conflict: %+v, want built", en)
+	}
+	fee := first.Inputs[len(first.Inputs)-1]
+	d.spentBy[fmt.Sprintf("%s:%d", fee.SourceTXID, fee.SourceTxOutIndex)] = [32]byte{7}
+	if err := e.Resend(ctx); !errors.Is(err, ErrRefused) {
+		t.Fatalf("resend: %v", err)
+	}
+	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Void {
+		t.Fatalf("refused with a conflict: %+v, want void", en)
+	}
+	// it was mined after all (the conflict answer was wrong)
+	d.mineOne(first)
+	n, err := e.Confirm(ctx)
+	if err != nil || n == 0 {
+		t.Fatalf("confirm: %d %v", n, err)
+	}
+	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Mined || en.Height == 0 {
+		t.Fatalf("after confirm: %+v, want mined", en)
+	}
+	found := false
+	for _, n := range notes {
+		found = found || (n.What == "unvoid" && n.Txid == first.TxID().String())
+	}
+	if !found {
+		t.Fatalf("no unvoid notice: %v", notes)
+	}
+}
+
+// TestConfirmAndRebroadcast: the pass marks mined with heights; a
+// broadcast the mempool dropped is sent again after RebroadcastAfter
+// blocks, not before.
+func TestConfirmAndRebroadcast(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	d.hold = true
+	e := newEngine(t, d)
+	e.Tip, e.RebroadcastAfter = d.tip, 3
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	tree, err := e.ChainTree(ctx, keys(t, 1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.Confirm(ctx); err != nil || n != 0 {
+		t.Fatalf("confirm before mining: %d %v", n, err)
+	}
+	delete(d.pool, borgrec.Txid(tree)) // evicted
+	sent := d.sent
+	d.height += 2
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d.sent != sent {
+		t.Fatal("rebroadcast before RebroadcastAfter blocks")
+	}
+	d.height++
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d.sent != sent+1 {
+		t.Fatal("no rebroadcast after eviction")
+	}
+	if len(notes) != 1 || notes[0].What != "rebroadcast" {
+		t.Fatalf("notices %v", notes)
+	}
+	// dropped again at once: the clock restarted at the rebroadcast
+	delete(d.pool, borgrec.Txid(tree))
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d.sent != sent+1 {
+		t.Fatal("rebroadcast again before RebroadcastAfter blocks from the last")
+	}
+	d.pool[borgrec.Txid(tree)] = tree
+	d.mine()
+	if n, err := e.Confirm(ctx); err != nil || n != 1 {
+		t.Fatalf("confirm after mining: %d %v", n, err)
+	}
+	en, _, _ := e.J.Get(tree.TxID().String())
+	if en.Status != state2.Mined || en.Height != d.at[borgrec.Txid(tree)] {
+		t.Fatalf("%+v", en)
+	}
+	if len(e.J.Unconfirmed()) != 0 {
+		t.Fatal("still unconfirmed")
+	}
+}
+
+// TestCarrierWaitsForItsTree: a carrier whose tree is not yet sent is
+// held at built (the hosts would refuse it for a parent they have not
+// seen), and goes once the tree has.
+func TestCarrierWaitsForItsTree(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	iss := keys(t, 7)
+	tree, err := e.FundingTree(ctx, iss, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.Add(state2.Entry{Kind: state2.KindTree, Issuer: hex.EncodeToString(iss.Pub())}, tree); err != nil {
+		t.Fatal(err)
+	}
+	tr, v, err := e.NextOutput(ctx, iss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if borgrec.Txid(tr) != borgrec.Txid(tree) {
+		t.Fatal("not the journaled tree")
+	}
+	c, err := e.PublishOn(ctx, hall, [borgrec.OriginLen]byte{}, iss, policy(t, iss, 1), tr, v)
+	if !errors.Is(err, ErrPending) {
+		t.Fatalf("carrier on an unsent tree: %v", err)
+	}
+	if en, _, _ := e.J.Get(c.TxID().String()); en.Status != state2.Built {
+		t.Fatalf("carrier %+v, want built", en)
+	}
+	if err := e.Resend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if en, _, _ := e.J.Get(c.TxID().String()); en.Status != state2.Sent {
+		t.Fatalf("carrier after its tree went: %+v", en)
+	}
+}
+
+// TestConfirmUnvoidsKnown: a void entry the network turns out to hold (in
+// the mempool) is back to broadcast.
+func TestConfirmUnvoidsKnown(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	d.hold = true
+	e := newEngine(t, d)
+	tree, err := e.ChainTree(ctx, keys(t, 1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.MarkNote(tree.TxID().String(), state2.Void, 0, "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if en, _, _ := e.J.Get(tree.TxID().String()); en.Status != state2.Broadcast {
+		t.Fatalf("%+v, want broadcast", en)
+	}
+}
+
+// TestResendPastAPendingCarrier: a carrier waiting on a tree that will not
+// go does not hold back what follows it.
+func TestResendPastAPendingCarrier(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	iss := keys(t, 7)
+	tree, err := e.FundingTree(ctx, iss, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.Add(state2.Entry{Kind: state2.KindTree, Issuer: hex.EncodeToString(iss.Pub())}, tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.MarkNote(tree.TxID().String(), state2.Void, 0, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.Reserve(hex.EncodeToString(iss.Pub()), tree.TxID().String(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.PublishOn(ctx, hall, [borgrec.OriginLen]byte{}, iss, policy(t, iss, 1), tree, 0); !errors.Is(err, ErrPending) {
+		t.Fatalf("%v", err)
+	}
+	later, err := e.Builder.ChainTree(ctx, keys(t, 2), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.Add(state2.Entry{Kind: state2.KindTree, Issuer: "y"}, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Resend(ctx); !errors.Is(err, ErrPending) {
+		t.Fatalf("resend: %v, want the pending carrier reported", err)
+	}
+	if en, _, _ := e.J.Get(later.TxID().String()); en.Status != state2.Sent {
+		t.Fatalf("the entry after the pending carrier: %+v", en)
 	}
 }
