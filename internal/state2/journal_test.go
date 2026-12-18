@@ -47,11 +47,18 @@ func TestFoldAndReopen(t *testing.T) {
 	if err := j.Mark("nope", Sent, 0); err == nil {
 		t.Fatal("marked a transaction never journaled")
 	}
+	// mined, and the hosts never took it: still to go to them
+	if u := j.Unsent(); len(u) != 1 || u[0].Txid != a.TxID().String() {
+		t.Fatalf("unsent %v, want the unhosted mined token", u)
+	}
+	if err := j.MarkHosted(a.TxID().String(), ""); err != nil {
+		t.Fatal(err)
+	}
 	_ = j.Close()
 	j = open(t, p)
 	defer func() { _ = j.Close() }()
 	e, got, ok := j.Get(a.TxID().String())
-	if !ok || e.Status != Mined || e.Height != 7 || got.TxID().String() != a.TxID().String() {
+	if !ok || e.Status != Mined || e.Height != 7 || !e.Hosted || got.TxID().String() != a.TxID().String() {
 		t.Fatalf("after reopen: %+v %v", e, ok)
 	}
 	if sp := j.Spine("h", "o"); len(sp) != 1 {
@@ -141,5 +148,52 @@ func TestReleaseAndReserveAgain(t *testing.T) {
 	}
 	if err := j.Release("t", 0, "late"); err == nil {
 		t.Fatal("released an output a carrier took")
+	}
+}
+
+// TestSpineInSeqOrder: a token journaled late (rebuilt) still takes its
+// place by its record's sequence number.
+func TestSpineInSeqOrder(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "j"))
+	defer func() { _ = j.Close() }()
+	for i, seq := range []uint64{0, 2, 1} {
+		if err := j.Add(Entry{Kind: KindToken, Hall: "h", Origin: "o", Seq: seq}, tx(uint32(i+1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sp := j.Spine("h", "o")
+	for i, e := range sp {
+		if e.Seq != uint64(i) {
+			t.Fatalf("spine %v, want seq order", sp)
+		}
+	}
+}
+
+// TestNotWritten: a write refused before it began is ErrNotWritten; a
+// failed fsync is not (the line may be on disk).
+func TestNotWritten(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "j"))
+	if err := j.Add(Entry{Kind: KindTree}, tx(1)); err != nil {
+		t.Fatal(err)
+	}
+	file := j.f
+	null, err := os.OpenFile("/dev/null", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skip(err)
+	}
+	j.f = null // writes go through, fsync fails
+	err = j.Add(Entry{Kind: KindTree}, tx(2))
+	if err == nil || errors.Is(err, ErrNotWritten) {
+		t.Fatalf("fsync failure: %v, want an error that may have written", err)
+	}
+	// every later write is refused before it begins
+	if err := j.Add(Entry{Kind: KindTree}, tx(3)); !errors.Is(err, ErrNotWritten) {
+		t.Fatalf("after a bad fsync: %v", err)
+	}
+	j.f = file
+	_ = null.Close()
+	_ = j.Close()
+	if err := j.Add(Entry{Kind: KindTree}, tx(4)); !errors.Is(err, ErrNotWritten) || !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed: %v", err)
 	}
 }

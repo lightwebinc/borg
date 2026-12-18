@@ -430,6 +430,21 @@ func TestLifecycle(t *testing.T) {
 	if len(sp) != 5 || sp[0].Txid != first.TxID().String() || sp[4].Txid != res.TxID().String() {
 		t.Fatalf("spine %v", sp)
 	}
+	if sp[1].Seq != 1 {
+		t.Fatalf("the step has seq %d", sp[1].Seq)
+	}
+	for i := 1; i < len(sp); i++ {
+		if sp[i].Seq < sp[i-1].Seq {
+			t.Fatalf("spine out of seq order: %v", sp)
+		}
+	}
+	// mined after the hosts took them: nothing left to send
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.J.Unsent()); n != 0 {
+		t.Fatalf("%d unsent once mined", n)
+	}
 }
 
 // TestStepRefusesWrongKeys: a key not at the position `by` names is
@@ -1299,7 +1314,7 @@ func TestAdoptTwin(t *testing.T) {
 		t.Fatalf("ours %+v, want void", en)
 	}
 	en, _, ok := e.J.Get(twin.TxID().String())
-	if !ok || en.Status != state2.Mined || en.Kind != state2.KindToken || en.Origin != originHex(origin) {
+	if !ok || en.Status != state2.Mined || !en.Hosted || en.Kind != state2.KindToken || en.Origin != originHex(origin) {
 		t.Fatalf("twin %+v, want adopted, mined", en)
 	}
 	if len(notes) == 0 || notes[len(notes)-1].What != "adopt" || notes[len(notes)-1].Twin != twin.TxID().String() {
@@ -1447,5 +1462,780 @@ func TestResendPastAPendingCarrier(t *testing.T) {
 	}
 	if en, _, _ := e.J.Get(later.TxID().String()); en.Status != state2.Sent {
 		t.Fatalf("the entry after the pending carrier: %+v", en)
+	}
+}
+
+// adoptChain is a first token with one signer, a step on it, both
+// journaled and unsent, and a twin of the first token mined, the first
+// refused: what Resend adopts.
+func adoptChain(ctx context.Context, t *testing.T, d *dev, e *Engine) (first, twin, step *transaction.Transaction, rebuild Rebuilder) {
+	t.Helper()
+	root, dev1 := keys(t, 1), keys(t, 2)
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Signers: Signers(perms, dev1.Pub()), Quorum: 1, Created: 1798761600, Origin: origin}.Org()
+	apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
+	if first, err = e.First(ctx, root, ctree, 0, o); err != nil {
+		t.Fatal(err)
+	}
+	var l Lists
+	l.Put(borgrec.SetRoll, borgrec.Entry{Commitment: sha256.Sum256([]byte("g")), Qualifier: dev1.Pub()})
+	stepOn := func(ctx context.Context, parent *transaction.Transaction) (*transaction.Transaction, error) {
+		n := NextStep(parent, o, 1)
+		apply(t, l, n, [4]borgrec.State{{}, {}, {}, {}})
+		return e.Step(ctx, parent, o, n, dev1)
+	}
+	if step, err = stepOn(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if twin, err = transaction.NewTransactionFromHex(first.Hex()); err != nil {
+		t.Fatal(err)
+	}
+	b := twin.Inputs[0].UnlockingScript.Bytes()
+	twin.Inputs[0].UnlockingScript = script.NewFromBytes(append([]byte{0x4c}, b...))
+	d.mineOne(twin)
+	for _, x := range []*transaction.Transaction{first, step} {
+		src := ctree
+		if x == step {
+			src = first
+		}
+		if err := e.J.Add(state2.Entry{Kind: state2.KindToken, Hall: hall, Origin: originHex(origin), Seq: seqOf(state2.KindToken, x), Sources: hexes([]*transaction.Transaction{src})}, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rebuild = func(ctx context.Context, _ state2.Entry, old *transaction.Transaction, parents map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		parent := parents[*old.Inputs[0].SourceTXID]
+		tx, err := stepOn(ctx, parent)
+		return tx, []*transaction.Transaction{parent}, err
+	}
+	return first, twin, step, rebuild
+}
+
+// TestAdoptRebuildsSuccessor: the step built on a token whose twin is
+// mined is rebuilt on the twin (spec 5.2) and sent; the twin, mined,
+// still goes to the hosts; the spine is the twin then the new step.
+func TestAdoptRebuildsSuccessor(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	first, twin, step, rebuild := adoptChain(ctx, t, d, e)
+	var built *transaction.Transaction
+	e.Rebuild = func(ctx context.Context, old state2.Entry, oldTx *transaction.Transaction, parents map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		tx, srcs, err := rebuild(ctx, old, oldTx, parents)
+		built = tx
+		return tx, srcs, err
+	}
+	r := &refusing{dev: d, refuse: map[string]bool{first.TxID().String(): true}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
+	e.Net = r
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if en, _, _ := e.J.Get(twin.TxID().String()); en.Status != state2.Mined || !en.Hosted {
+		t.Fatalf("twin %+v, want mined and hosted", en)
+	}
+	if _, ok := r.subs[twin.TxID().String()]; !ok {
+		t.Fatal("the mined twin never went to the hosts")
+	}
+	old, _, _ := e.J.Get(step.TxID().String())
+	if old.Status != state2.Void {
+		t.Fatalf("old step %+v, want void", old)
+	}
+	var nid string
+	for _, n := range notes {
+		if n.What == "rebuild" && n.Txid == step.TxID().String() {
+			nid = n.Twin
+		}
+	}
+	nw, ntx, ok := e.J.Get(nid)
+	if !ok || nw.Status != state2.Sent || nw.Seq != 1 || !spends(ntx, twin.TxID().String()) {
+		t.Fatalf("rebuilt step %+v, want sent on the twin", nw)
+	}
+	run(t, "rebuilt", built)
+	sp := e.J.Spine(hall, old.Origin)
+	if len(sp) != 2 || sp[0].Txid != twin.TxID().String() || sp[1].Txid != nid {
+		t.Fatalf("spine %v", sp)
+	}
+}
+
+// TestAdoptVoidsSuccessorWithNoRebuilder: with no Rebuild the successor
+// is void, with a notice, never sent on a parent that will not be mined.
+func TestAdoptVoidsSuccessorWithNoRebuilder(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	first, _, step, _ := adoptChain(ctx, t, d, e)
+	sent := d.sent
+	e.Net = &refusing{dev: d, refuse: map[string]bool{first.TxID().String(): true}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if en, _, _ := e.J.Get(step.TxID().String()); en.Status != state2.Void {
+		t.Fatalf("step %+v, want void", en)
+	}
+	if d.sent != sent {
+		t.Fatal("the dead step was broadcast")
+	}
+	found := false
+	for _, n := range notes {
+		found = found || (n.What == "void" && n.Txid == step.TxID().String())
+	}
+	if !found {
+		t.Fatalf("notices %v", notes)
+	}
+}
+
+// TestMinedBeforeHostsStillHosted: a token mined while its hosts were
+// down is marked mined and still sent to them, once.
+func TestMinedBeforeHostsStillHosted(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	ctree, first, origin := firstToken(ctx, t, e)
+	e.Net = &hostsDown{dev: d}
+	if err := e.SendToken(ctx, hall, origin, first, ctree); err == nil {
+		t.Fatal("hosts down, and the send succeeded")
+	}
+	if n, err := e.Confirm(ctx); err != nil || n == 0 {
+		t.Fatalf("confirm: %d %v", n, err)
+	}
+	r := &refusing{dev: d, refuse: map[string]bool{}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
+	e.Net = r
+	before := d.sent
+	if err := e.Resend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.subs[first.TxID().String()]; !ok || d.sent != before {
+		t.Fatalf("subs %v, broadcasts %d: want hosts only", r.subs, d.sent-before)
+	}
+	en, _, _ := e.J.Get(first.TxID().String())
+	if en.Status != state2.Mined || !en.Hosted || en.Height == 0 {
+		t.Fatalf("%+v, want mined and hosted", en)
+	}
+	if len(e.J.Unsent()) != 0 {
+		t.Fatal("still unsent")
+	}
+}
+
+// spends reports tx spending an output of txid.
+func spends(tx *transaction.Transaction, txid string) bool {
+	for _, in := range tx.Inputs {
+		if in.SourceTXID != nil && in.SourceTXID.String() == txid {
+			return true
+		}
+	}
+	return false
+}
+
+// releasing is a funder that takes fee inputs back.
+type releasing struct {
+	*coins
+	back []string
+}
+
+func (r *releasing) ReleaseFee(_ context.Context, txid chainhash.Hash, vout uint32) error {
+	r.back = append(r.back, fmt.Sprintf("%s:%d", txid, vout))
+	return nil
+}
+
+// cascade is a chain whose first token's twin is mined: the first token,
+// a step on it, and a root step on the step with the first token's
+// anchor, all journaled and unsent. rebuild rebuilds any of them from its
+// own record on whatever replaced its parents, and counts its calls.
+type cascade struct {
+	first, twin, step, rs *transaction.Transaction
+	origin                [borgrec.OriginLen]byte
+	calls                 map[string]int
+	rebuild               Rebuilder
+}
+
+func newCascade(ctx context.Context, t *testing.T, d *dev, e *Engine) *cascade {
+	t.Helper()
+	root, dev1 := keys(t, 1), keys(t, 2)
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &cascade{origin: borgrec.Outpoint(borgrec.Txid(ctree), 0), calls: map[string]int{}}
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Signers: Signers(perms, dev1.Pub()), Quorum: 1, Created: 1798761600, Origin: c.origin}.Org()
+	apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
+	if c.first, err = e.First(ctx, root, ctree, 0, o); err != nil {
+		t.Fatal(err)
+	}
+	n := NextStep(c.first, o, 1)
+	var l Lists
+	l.Put(borgrec.SetRoll, borgrec.Entry{Commitment: sha256.Sum256([]byte("g")), Qualifier: dev1.Pub()})
+	apply(t, l, n, [4]borgrec.State{{}, {}, {}, {}})
+	if c.step, err = e.Step(ctx, c.first, o, n, dev1); err != nil {
+		t.Fatal(err)
+	}
+	r := NextRoot(c.step, n, borgrec.Txid(c.step), borgrec.ByRoot)
+	if c.rs, err = e.RootStep(ctx, root, root, c.step, n, c.first, r); err != nil {
+		t.Fatal(err)
+	}
+	if c.twin, err = transaction.NewTransactionFromHex(c.first.Hex()); err != nil {
+		t.Fatal(err)
+	}
+	b := c.twin.Inputs[0].UnlockingScript.Bytes()
+	c.twin.Inputs[0].UnlockingScript = script.NewFromBytes(append([]byte{0x4c}, b...))
+	d.mineOne(c.twin)
+	srcs := map[*transaction.Transaction][]*transaction.Transaction{c.first: {ctree}, c.step: {c.first}, c.rs: {c.step, c.first}}
+	for _, x := range []*transaction.Transaction{c.first, c.step, c.rs} {
+		if err := e.J.Add(state2.Entry{Kind: state2.KindToken, Hall: hall, Origin: originHex(c.origin), Seq: seqOf(state2.KindToken, x), Sources: hexes(srcs[x])}, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the parent of input i: what replaced it, else the journal's
+	parentOf := func(old *transaction.Transaction, i int, parents map[chainhash.Hash]*transaction.Transaction) *transaction.Transaction {
+		id := *old.Inputs[i].SourceTXID
+		if p, ok := parents[id]; ok {
+			return p
+		}
+		_, p, _ := e.J.Get(id.String())
+		return p
+	}
+	c.rebuild = func(ctx context.Context, _ state2.Entry, old *transaction.Transaction, parents map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		c.calls[old.TxID().String()]++
+		ot, err := borgrec.ReadTokenScript(*old.Outputs[0].LockingScript)
+		if err != nil {
+			return nil, nil, err
+		}
+		p := parentOf(old, 0, parents)
+		pt, err := borgrec.ReadTokenScript(*p.Outputs[0].LockingScript)
+		if err != nil {
+			return nil, nil, err
+		}
+		nr := *ot.Org
+		nr.Prev = borgrec.Txid(p)
+		if b, ok := parents[chainhash.Hash(nr.Base)]; ok {
+			nr.Base = borgrec.Txid(b)
+		} else if nr.Base == [32]byte(*old.Inputs[0].SourceTXID) {
+			nr.Base = borgrec.Txid(p)
+		}
+		if nr.IsRoot() {
+			a := parentOf(old, 1, parents)
+			tx, err := e.RootStep(ctx, root, root, p, pt.Org, a, &nr)
+			return tx, []*transaction.Transaction{p, a}, err
+		}
+		tx, err := e.Step(ctx, p, pt.Org, &nr, dev1)
+		return tx, []*transaction.Transaction{p}, err
+	}
+	return c
+}
+
+func (c *cascade) refuseFirst(d *dev) *refusing {
+	return &refusing{dev: d, refuse: map[string]bool{c.first.TxID().String(): true}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
+}
+
+// replacement is the live entry that replaced txid, or "".
+func replacement(e *Engine, txid string) (state2.Entry, *transaction.Transaction) {
+	for _, x := range e.J.List(func(x state2.Entry) bool { return x.Replaces == txid && x.Status != state2.Void }) {
+		_, tx, _ := e.J.Get(x.Txid)
+		return x, tx
+	}
+	return state2.Entry{}, nil
+}
+
+// TestRebuildRootStepOnBothParents: a root step spending a step and the
+// first token's anchor, both replaced, is rebuilt once, on both new
+// parents; the whole cascade is sent and passes the interpreter.
+func TestRebuildRootStepOnBothParents(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	c := newCascade(ctx, t, d, e)
+	e.Rebuild = c.rebuild
+	e.Net = c.refuseFirst(d)
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	s2, stx := replacement(e, c.step.TxID().String())
+	r2, rtx := replacement(e, c.rs.TxID().String())
+	if stx == nil || rtx == nil {
+		t.Fatal("not rebuilt")
+	}
+	if c.calls[c.rs.TxID().String()] != 1 || c.calls[c.step.TxID().String()] != 1 {
+		t.Fatalf("rebuild calls %v, want one each", c.calls)
+	}
+	if *rtx.Inputs[0].SourceTXID != *stx.TxID() || *rtx.Inputs[1].SourceTXID != *c.twin.TxID() {
+		t.Fatal("the root step is not on the new step and the twin's anchor")
+	}
+	if s2.Status != state2.Sent || r2.Status != state2.Sent {
+		t.Fatalf("rebuilt %s %s, want sent", s2.Status, r2.Status)
+	}
+	for _, id := range []string{c.first.TxID().String(), c.step.TxID().String(), c.rs.TxID().String()} {
+		if en, _, _ := e.J.Get(id); en.Status != state2.Void {
+			t.Fatalf("%s %s, want void", id, en.Status)
+		}
+	}
+	// the rebuilt transactions are valid on their new parents
+	stx.Inputs[0].SourceTransaction = c.twin
+	rtx.Inputs[0].SourceTransaction, rtx.Inputs[1].SourceTransaction = stx, c.twin
+	if _, err := borgrec.CheckStepTx(c.twin, stx); err != nil {
+		t.Fatalf("rebuilt step: %v", err)
+	}
+	if _, resume, err := borgrec.CheckRootTx(stx, c.twin, rtx); err != nil || resume {
+		t.Fatalf("rebuilt root step: %v %v", resume, err)
+	}
+	sp := e.J.Spine(hall, originHex(c.origin))
+	if len(sp) != 3 || sp[0].Txid != c.twin.TxID().String() || sp[1].Txid != s2.Txid || sp[2].Txid != r2.Txid {
+		t.Fatalf("spine %v", sp)
+	}
+}
+
+// TestCascadeResumesAfterCrash: each crash window converges on the next
+// Resend or Confirm, rebuilding nothing twice.
+func TestCascadeResumesAfterCrash(t *testing.T) {
+	ctx := context.Background()
+	twinEntry := func(c *cascade) state2.Entry {
+		return state2.Entry{Kind: state2.KindToken, Hall: hall, Origin: originHex(c.origin), Seq: 0, Replaces: c.first.TxID().String(), Status: state2.Mined, Height: 1, Hosted: true}
+	}
+	for _, w := range []string{"twin journaled, original live", "original void, successors untouched", "step rebuilt, original step live", "the step's rebuild void since"} {
+		t.Run(w, func(t *testing.T) {
+			d := newDev()
+			e := newEngine(t, d)
+			c := newCascade(ctx, t, d, e)
+			e.Rebuild = c.rebuild
+			if err := e.J.Add(twinEntry(c), c.twin); err != nil {
+				t.Fatal(err)
+			}
+			if w != "twin journaled, original live" {
+				if err := e.J.MarkVoid(c.first.TxID().String(), "twin adopted", 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var gone string
+			if w == "step rebuilt, original step live" || w == "the step's rebuild void since" {
+				stx, srcs, err := c.rebuild(ctx, state2.Entry{}, c.step, map[chainhash.Hash]*transaction.Transaction{*c.first.TxID(): c.twin})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := e.J.Add(state2.Entry{Kind: state2.KindToken, Hall: hall, Origin: originHex(c.origin), Seq: 1, Sources: hexes(srcs), Replaces: c.step.TxID().String()}, stx); err != nil {
+					t.Fatal(err)
+				}
+				if w == "the step's rebuild void since" {
+					// the chain of replacements ends void: the step is dead,
+					// and what spends it an orphan
+					gone = stx.TxID().String()
+					if err := e.J.MarkVoid(gone, "x", 0); err != nil {
+						t.Fatal(err)
+					}
+					c.calls[c.step.TxID().String()] = 0
+				}
+			}
+			if w == "original void, successors untouched" {
+				// Resend finishes the cascade before it sends anything:
+				// the step on the void original is never broadcast
+				if err := e.Resend(ctx); err != nil {
+					t.Fatalf("resend: %v", err)
+				}
+				if _, ok := d.trees[borgrec.Txid(c.step)]; ok {
+					t.Fatal("the step on the replaced original was broadcast")
+				}
+				if c.calls[c.step.TxID().String()] != 1 {
+					t.Fatalf("resend did not sweep: %v", c.calls)
+				}
+			}
+			sent := d.sent
+			if _, err := e.Confirm(ctx); err != nil {
+				t.Fatalf("confirm: %v", err)
+			}
+			if d.sent != sent {
+				t.Fatal("confirm broadcast during the sweep")
+			}
+			for _, id := range []string{c.first.TxID().String(), c.step.TxID().String(), c.rs.TxID().String()} {
+				if en, _, _ := e.J.Get(id); en.Status != state2.Void {
+					t.Fatalf("%s %s, want void", id, en.Status)
+				}
+			}
+			if gone != "" {
+				for _, id := range []string{c.step.TxID().String(), c.rs.TxID().String()} {
+					if en, _, _ := e.J.Get(id); !en.Orphan {
+						t.Fatalf("%s %+v, want an orphan", id, en)
+					}
+				}
+				if len(c.calls) != 1 || c.calls[c.rs.TxID().String()] != 0 {
+					t.Fatalf("rebuilt on a dead chain: %v", c.calls)
+				}
+				return
+			}
+			if c.calls[c.step.TxID().String()] != 1 || c.calls[c.rs.TxID().String()] != 1 {
+				t.Fatalf("rebuild calls %v, want one each", c.calls)
+			}
+			_, stx := replacement(e, c.step.TxID().String())
+			_, rtx := replacement(e, c.rs.TxID().String())
+			if stx == nil || rtx == nil || stx.TxID().String() == gone || *rtx.Inputs[0].SourceTXID != *stx.TxID() {
+				t.Fatal("not rebuilt on the live replacements")
+			}
+			if err := e.Resend(ctx); err != nil {
+				t.Fatalf("resend: %v", err)
+			}
+			if c.calls[c.step.TxID().String()] != 1 || c.calls[c.rs.TxID().String()] != 1 {
+				t.Fatalf("rebuilt again: %v", c.calls)
+			}
+		})
+	}
+}
+
+// TestRebuildRefusedIfNotTheSameTransition: a rebuild with another
+// record is refused, its fee given back, the successor and what spends it
+// void, with notices.
+func TestRebuildRefusedIfNotTheSameTransition(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	rel := &releasing{coins: &coins{k: key(0x50)}}
+	e.Funder = rel
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	c := newCascade(ctx, t, d, e)
+	e.Rebuild = func(ctx context.Context, old state2.Entry, oldTx *transaction.Transaction, parents map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		tx, srcs, err := c.rebuild(ctx, old, oldTx, parents)
+		if err != nil {
+			return nil, nil, err
+		}
+		// the same spend with the record's created time moved: not the
+		// same transition
+		ot, _ := borgrec.ReadTokenScript(*tx.Outputs[0].LockingScript)
+		p := parents[*oldTx.Inputs[0].SourceTXID]
+		pt, _ := borgrec.ReadTokenScript(*p.Outputs[0].LockingScript)
+		nr := *ot.Org
+		nr.Name = "Y"
+		bad, berr := e.Step(ctx, p, pt.Org, &nr, keys(t, 2))
+		if berr != nil {
+			// a step may not rename: build with the lists changed instead
+			nr = *ot.Org
+			var l Lists
+			l.Put(borgrec.SetRoll, borgrec.Entry{Commitment: sha256.Sum256([]byte("other")), Qualifier: keys(t, 2).Pub()})
+			apply(t, l, &nr, [4]borgrec.State{{}, {}, {}, {}})
+			if bad, berr = e.Step(ctx, p, pt.Org, &nr, keys(t, 2)); berr != nil {
+				return nil, nil, berr
+			}
+		}
+		_ = srcs
+		return bad, []*transaction.Transaction{p}, nil
+	}
+	e.Net = c.refuseFirst(d)
+	before := len(rel.back)
+	_ = e.Resend(ctx)
+	if en, _, _ := e.J.Get(c.step.TxID().String()); en.Status != state2.Void || !en.Orphan {
+		t.Fatalf("step %+v, want void orphan", en)
+	}
+	if en, _, _ := e.J.Get(c.rs.TxID().String()); en.Status != state2.Void || !en.Orphan {
+		t.Fatalf("root step %+v, want void orphan", en)
+	}
+	if _, tx := replacement(e, c.step.TxID().String()); tx != nil {
+		t.Fatal("a refused rebuild was journaled")
+	}
+	if len(rel.back) != before+1 {
+		t.Fatalf("fees given back %v", rel.back)
+	}
+	voids := 0
+	for _, n := range notes {
+		if n.What == "void" && errors.Is(n.Err, ErrRefused) {
+			voids++
+		}
+	}
+	if voids < 2 {
+		t.Fatalf("notices %v", notes)
+	}
+}
+
+// TestRebuildFeeBackWhenJournalFails: a rebuild the journal cannot take
+// gives its fee input back.
+func TestRebuildFeeBackWhenJournalFails(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	rel := &releasing{coins: &coins{k: key(0x50)}}
+	e.Funder = rel
+	c := newCascade(ctx, t, d, e)
+	e.Rebuild = func(ctx context.Context, old state2.Entry, oldTx *transaction.Transaction, parents map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		tx, srcs, err := c.rebuild(ctx, old, oldTx, parents)
+		_ = e.J.Close()
+		return tx, srcs, err
+	}
+	e.Net = c.refuseFirst(d)
+	if err := e.Resend(ctx); !errors.Is(err, state2.ErrClosed) {
+		t.Fatalf("resend: %v, want the journal's refusal", err)
+	}
+	if len(rel.back) != 1 {
+		t.Fatalf("fees given back %v", rel.back)
+	}
+}
+
+// TestSameTransition: a rebuild must spend the new parents, name them as
+// prev and base, and keep the record.
+func TestSameTransition(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	c := newCascade(ctx, t, d, e)
+	parents := map[chainhash.Hash]*transaction.Transaction{*c.first.TxID(): c.twin}
+	good, _, err := c.rebuild(ctx, state2.Entry{}, c.step, parents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sameTransition(c.step, good, parents, fees); err != nil {
+		t.Fatalf("good: %v", err)
+	}
+	if err := sameTransition(c.step, good, nil, fees); !errors.Is(err, ErrRebuild) {
+		t.Fatalf("prev not mapped: %v", err)
+	}
+	moved, _ := transaction.NewTransactionFromHex(good.Hex())
+	for i, in := range good.Inputs {
+		moved.Inputs[i].SourceTransaction = in.SourceTransaction
+	}
+	moved.Inputs[0].SourceTXID = c.first.TxID()
+	if err := sameTransition(c.step, moved, parents, fees); !errors.Is(err, ErrRebuild) {
+		t.Fatalf("input on the old parent: %v", err)
+	}
+	// inputs mapped right, prev not: the old names the twin as prev, and
+	// the map sends the twin elsewhere
+	old2, _ := transaction.NewTransactionFromHex(good.Hex())
+	old2.Inputs[0].SourceTXID = c.first.TxID()
+	crossed := map[chainhash.Hash]*transaction.Transaction{*c.first.TxID(): c.twin, *c.twin.TxID(): c.first}
+	if err := sameTransition(old2, good, crossed, fees); !errors.Is(err, ErrRebuild) {
+		t.Fatalf("prev not the new parent: %v", err)
+	}
+}
+
+// TestRebuildPassingErrorWaits: a Rebuild that fails for now (a locked
+// wallet) leaves the entry as it is, unsent, for the next sweep; one that
+// refuses for good (ErrRebuild) makes an orphan.
+func TestRebuildPassingErrorWaits(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	c := newCascade(ctx, t, d, e)
+	locked := true
+	e.Rebuild = func(ctx context.Context, old state2.Entry, oldTx *transaction.Transaction, parents map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		if locked {
+			return nil, nil, errors.New("wallet locked")
+		}
+		return c.rebuild(ctx, old, oldTx, parents)
+	}
+	e.Net = c.refuseFirst(d)
+	if err := e.Resend(ctx); !errors.Is(err, errPassing) {
+		t.Fatalf("resend: %v, want the passing failure reported", err)
+	}
+	en, _, _ := e.J.Get(c.step.TxID().String())
+	if en.Status != state2.Built || en.Orphan {
+		t.Fatalf("step %+v, want left built", en)
+	}
+	if _, ok := d.trees[borgrec.Txid(c.step)]; ok {
+		t.Fatal("the step was sent on its replaced parent")
+	}
+	locked = false
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if _, tx := replacement(e, c.step.TxID().String()); tx == nil {
+		t.Fatal("not rebuilt once the wallet opened")
+	}
+
+	// for good: an orphan
+	d2 := newDev()
+	e2 := newEngine(t, d2)
+	c2 := newCascade(ctx, t, d2, e2)
+	e2.Rebuild = func(context.Context, state2.Entry, *transaction.Transaction, map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		return nil, nil, fmt.Errorf("record gone: %w", ErrRebuild)
+	}
+	e2.Net = c2.refuseFirst(d2)
+	_ = e2.Resend(ctx)
+	if en, _, _ := e2.J.Get(c2.step.TxID().String()); !en.Orphan {
+		t.Fatalf("step %+v, want an orphan", en)
+	}
+}
+
+// TestConflictVoidedParentIsDead: a parent voided by a proven conflict,
+// with no replacement, will never be mined: what spends it is an orphan.
+func TestConflictVoidedParentIsDead(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	c := newCascade(ctx, t, d, e)
+	e.Rebuild = c.rebuild
+	if err := e.J.MarkVoid(c.first.TxID().String(), "spent by x", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	for _, id := range []string{c.step.TxID().String(), c.rs.TxID().String()} {
+		if en, _, _ := e.J.Get(id); en.Status != state2.Void || !en.Orphan {
+			t.Fatalf("%s %+v, want an orphan", id, en)
+		}
+	}
+	if len(c.calls) != 0 {
+		t.Fatalf("rebuilt on a dead parent: %v", c.calls)
+	}
+}
+
+// TestReplacementChainFollowed: S replaced by S' (void since) replaced
+// by S”: what spends S is rebuilt on S”.
+func TestReplacementChainFollowed(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	c := newCascade(ctx, t, d, e)
+	e.Rebuild = c.rebuild
+	tok := func(x *transaction.Transaction, seq uint64, replaces string, srcs []*transaction.Transaction) {
+		t.Helper()
+		if err := e.J.Add(state2.Entry{Kind: state2.KindToken, Hall: hall, Origin: originHex(c.origin), Seq: seq, Sources: hexes(srcs), Replaces: replaces}, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tok(c.twin, 0, c.first.TxID().String(), nil)
+	on := map[chainhash.Hash]*transaction.Transaction{*c.first.TxID(): c.twin}
+	s1, src1, err := c.rebuild(ctx, state2.Entry{}, c.step, on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, src2, err := c.rebuild(ctx, state2.Entry{}, c.step, on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.TxID().IsEqual(s2.TxID()) {
+		t.Fatal("two rebuilds, one txid")
+	}
+	tok(s1, 1, c.step.TxID().String(), src1)
+	tok(s2, 1, s1.TxID().String(), src2)
+	for _, id := range []string{c.first.TxID().String(), c.step.TxID().String(), s1.TxID().String()} {
+		if err := e.J.MarkVoid(id, "replaced", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	_, rtx := replacement(e, c.rs.TxID().String())
+	if rtx == nil || *rtx.Inputs[0].SourceTXID != *s2.TxID() {
+		t.Fatal("the root step is not rebuilt on the end of the chain")
+	}
+}
+
+// TestCarrierOnReplacedTreeOrphaned: a carrier on a tree whose twin was
+// adopted is an orphan: never rebuilt, its funding input never released.
+func TestCarrierOnReplacedTreeOrphaned(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	rel := &releasing{coins: &coins{k: key(0x50)}}
+	e.Funder = rel
+	calls := 0
+	e.Rebuild = func(context.Context, state2.Entry, *transaction.Transaction, map[chainhash.Hash]*transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error) {
+		calls++
+		return nil, nil, errors.New("never")
+	}
+	iss := keys(t, 7)
+	tree, err := e.FundingTree(ctx, iss, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.Add(state2.Entry{Kind: state2.KindTree, Issuer: hex.EncodeToString(iss.Pub())}, tree); err != nil {
+		t.Fatal(err)
+	}
+	tr, v, err := e.NextOutput(ctx, iss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr, err := e.PublishOn(ctx, hall, [borgrec.OriginLen]byte{}, iss, policy(t, iss, 1), tr, v)
+	if !errors.Is(err, ErrPending) {
+		t.Fatalf("carrier: %v", err)
+	}
+	twin, _ := transaction.NewTransactionFromHex(tree.Hex())
+	b := twin.Inputs[0].UnlockingScript.Bytes()
+	twin.Inputs[0].UnlockingScript = script.NewFromBytes(append([]byte{0x4c}, b...))
+	if err := e.J.Add(state2.Entry{Kind: state2.KindTree, Issuer: hex.EncodeToString(iss.Pub()), Replaces: tree.TxID().String()}, twin); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.J.MarkVoid(tree.TxID().String(), "twin adopted", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if en, _, _ := e.J.Get(cr.TxID().String()); en.Status != state2.Void || !en.Orphan {
+		t.Fatalf("carrier %+v, want an orphan", en)
+	}
+	if calls != 0 || len(rel.back) != 0 {
+		t.Fatalf("rebuild calls %d, fees back %v", calls, rel.back)
+	}
+}
+
+// TestSameTransitionChange: the change may be there or not, but the fee
+// is capped: the change cannot become fee.
+func TestSameTransitionChange(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	c := newCascade(ctx, t, d, e)
+	parents := map[chainhash.Hash]*transaction.Transaction{*c.first.TxID(): c.twin}
+	good, _, err := c.rebuild(ctx, state2.Entry{}, c.step, parents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the same spend without change, its fee coin just enough
+	noChange := func(extra uint64) *transaction.Transaction {
+		x, _ := transaction.NewTransactionFromHex(good.Hex())
+		for i, in := range good.Inputs {
+			x.Inputs[i].SourceTransaction = in.SourceTransaction
+		}
+		x.Outputs = x.Outputs[:1]
+		want, err := fees.For(x.Size())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fin := x.Inputs[len(x.Inputs)-1]
+		coin := transaction.NewTransaction()
+		for i := uint32(0); i <= fin.SourceTxOutIndex; i++ {
+			coin.AddOutput(&transaction.TransactionOutput{Satoshis: 0, LockingScript: &script.Script{0x51}})
+		}
+		var others uint64
+		for _, in := range x.Inputs[:len(x.Inputs)-1] {
+			others += in.SourceTxOutput().Satoshis
+		}
+		coin.Outputs[fin.SourceTxOutIndex].Satoshis = x.Outputs[0].Satoshis + want + extra - others
+		fin.SourceTransaction = coin
+		return x
+	}
+	if err := sameTransition(c.step, noChange(0), parents, fees); err != nil {
+		t.Fatalf("no change: %v", err)
+	}
+	if err := sameTransition(c.step, noChange(100000), parents, fees); !errors.Is(err, ErrRebuild) {
+		t.Fatalf("change turned to fee: %v", err)
+	}
+	if err := sameTransition(c.step, good, parents, fees); err != nil {
+		t.Fatalf("with change: %v", err)
+	}
+}
+
+// TestRebuildFeeKeptAfterFsyncError: after an fsync error the line may be
+// on disk, so the fee input is not given back.
+func TestRebuildFeeKeptAfterFsyncError(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	rel := &releasing{coins: &coins{k: key(0x50)}}
+	e.Funder = rel
+	c := newCascade(ctx, t, d, e)
+	e.Rebuild = c.rebuild
+	defer func(f func(*state2.Journal, state2.Entry, *transaction.Transaction) error) { journalAdd = f }(journalAdd)
+	journalAdd = func(*state2.Journal, state2.Entry, *transaction.Transaction) error {
+		return errors.New("state2: fsync failed: sync: input/output error")
+	}
+	e.Net = c.refuseFirst(d)
+	if err := e.Resend(ctx); err == nil {
+		t.Fatal("resend hid the journal failure")
+	}
+	if len(rel.back) != 0 {
+		t.Fatalf("fee given back after an fsync error: %v", rel.back)
 	}
 }

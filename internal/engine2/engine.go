@@ -68,8 +68,8 @@ type Notice struct {
 	Kind  string
 	Err   error
 	Hosts bool
-	What  string // "void", "unvoid", "rebroadcast", "hosts", "adopt"
-	Twin  string // for "adopt": the txid adopted in Txid's place
+	What  string // "void", "unvoid", "rebroadcast", "hosts", "adopt", "rebuild"
+	Twin  string // for "adopt": the txid adopted in Txid's place; for "rebuild": the rebuilt txid
 }
 
 // Engine builds, journals and sends.
@@ -87,6 +87,10 @@ type Engine struct {
 	// RebroadcastAfter is the blocks an unmined broadcast waits before it
 	// is sent again; 0 is 6.
 	RebroadcastAfter uint32
+	// Rebuild, when set, rebuilds a journaled successor of an adopted
+	// twin's original on the twin; nil (or its failure) voids the
+	// successor instead, with a notice.
+	Rebuild Rebuilder
 
 	mu sync.Mutex // one tree choice at a time
 }
@@ -112,10 +116,23 @@ func (e *Engine) send(ctx context.Context, ent state2.Entry, tx *transaction.Tra
 		return ErrNoNet
 	}
 	ent.Sources = hexes(sources)
+	ent.Seq = seqOf(ent.Kind, tx)
 	if err := e.J.Add(ent, tx); err != nil {
 		return err
 	}
 	return e.settle(ctx, ent, tx, sources...)
+}
+
+// seqOf is a token's record sequence number (0 for anything else).
+func seqOf(kind string, tx *transaction.Transaction) uint64 {
+	if kind != state2.KindToken || len(tx.Outputs) == 0 || tx.Outputs[0].LockingScript == nil {
+		return 0
+	}
+	t, err := borgrec.ReadTokenScript(*tx.Outputs[0].LockingScript)
+	if err != nil {
+		return 0
+	}
+	return t.Org.Seq
 }
 
 // settle delivers one entry and records the outcome. A mineable entry is
@@ -137,7 +154,7 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 			return fmt.Errorf("engine2: carrier %s: %w", id, ErrPending)
 		}
 	}
-	if ent.Kind != state2.KindCarrier && ent.Status != state2.Broadcast {
+	if ent.Kind != state2.KindCarrier && ent.Status != state2.Broadcast && ent.Status != state2.Mined {
 		if err := e.Net.Broadcast(ctx, tx); err != nil {
 			err = fmt.Errorf("engine2: broadcast %s: %w", id, err)
 			if !errors.Is(err, ErrRefused) {
@@ -164,14 +181,23 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 			if ent.Kind == state2.KindCarrier {
 				return e.void(ctx, ent, id, err)
 			}
-			if merr := e.J.MarkNote(id, state2.Sent, 0, err.Error()); merr != nil {
+			if merr := e.hosted(id, ent.Status, err.Error()); merr != nil {
 				return merr
 			}
 			e.notify(Notice{Txid: id, Kind: ent.Kind, Err: err, Hosts: true, What: "hosts"})
 			return nil
 		}
 	}
-	return e.J.Mark(id, state2.Sent, 0)
+	return e.hosted(id, ent.Status, "")
+}
+
+// hosted records that the hosts took id (or refused it for good, note): a
+// mined entry stays mined, anything else is sent.
+func (e *Engine) hosted(id, status, note string) error {
+	if status == state2.Mined {
+		return e.J.MarkHosted(id, note)
+	}
+	return e.J.MarkNote(id, state2.Sent, 0, note)
 }
 
 // markBroadcast records status with the tip as the start of the
@@ -245,7 +271,7 @@ func (e *Engine) adopt(ctx context.Context, ent state2.Entry, id string, twin *t
 	if err != nil {
 		return fmt.Errorf("engine2: status of twin %s: %w", twin.TxID(), err)
 	}
-	n := state2.Entry{Kind: ent.Kind, Hall: ent.Hall, Origin: ent.Origin, Issuer: ent.Issuer, Tree: ent.Tree, Vout: ent.Vout, Sources: ent.Sources, Status: state2.Broadcast}
+	n := state2.Entry{Kind: ent.Kind, Hall: ent.Hall, Origin: ent.Origin, Issuer: ent.Issuer, Tree: ent.Tree, Vout: ent.Vout, Sources: ent.Sources, Seq: ent.Seq, Replaces: id, Status: state2.Broadcast}
 	if st.Mined {
 		n.Status, n.Height = state2.Mined, st.Height
 	}
@@ -257,7 +283,33 @@ func (e *Engine) adopt(ctx context.Context, ent state2.Entry, id string, twin *t
 		return err
 	}
 	e.notify(Notice{Txid: id, Kind: ent.Kind, What: "adopt", Twin: tid})
-	return nil
+	// a rebuild that fails for now is the next sweep's
+	if _, err := e.sweep(ctx); err != nil && !errors.Is(err, errPassing) {
+		return err
+	}
+	if n.Hall == "" {
+		return nil
+	}
+	// the twin goes to the hosts, mined or not
+	srcs, err := sourcesOf(ent)
+	if err != nil {
+		return err
+	}
+	n.Txid = tid
+	return e.settle(ctx, n, twin, srcs...)
+}
+
+// sourcesOf is an entry's journaled sources.
+func sourcesOf(ent state2.Entry) ([]*transaction.Transaction, error) {
+	srcs := make([]*transaction.Transaction, 0, len(ent.Sources))
+	for _, h := range ent.Sources {
+		s, err := transaction.NewTransactionFromHex(h)
+		if err != nil {
+			return nil, fmt.Errorf("engine2: a source of %s does not parse: %w", ent.Txid, err)
+		}
+		srcs = append(srcs, s)
+	}
+	return srcs, nil
 }
 
 // conflicted reports a spender of one of tx's inputs other than tx: the
@@ -349,7 +401,17 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 	}
 	mined := 0
 	var errs []error
+	pending, err := e.sweep(ctx)
+	if err != nil && !errors.Is(err, errPassing) {
+		return 0, err
+	}
+	if err != nil {
+		errs = append(errs, err)
+	}
 	for _, ent := range e.J.Unconfirmed(tip) {
+		if pending[ent.Txid] {
+			continue
+		}
 		_, tx, ok := e.J.Get(ent.Txid)
 		if !ok || tx == nil {
 			continue
@@ -422,28 +484,59 @@ func (e *Engine) Resend(ctx context.Context) error {
 		return ErrNoNet
 	}
 	var void []error
-	for _, ent := range e.J.Unsent() {
-		_, tx, ok := e.J.Get(ent.Txid)
-		if !ok || tx == nil {
-			return fmt.Errorf("engine2: journaled %s does not parse", ent.Txid)
+	// a rebuild a crash interrupted is finished first, and again before
+	// every entry (an adoption may have replaced its parent); what cannot
+	// be rebuilt yet is not sent on its old parents
+	var waiting error
+	resweep := func() (map[string]bool, error) {
+		pending, err := e.sweep(ctx)
+		if err != nil && !errors.Is(err, errPassing) {
+			return nil, err
 		}
-		srcs := make([]*transaction.Transaction, 0, len(ent.Sources))
-		for _, h := range ent.Sources {
-			s, err := transaction.NewTransactionFromHex(h)
-			if err != nil {
-				return fmt.Errorf("engine2: a source of %s does not parse: %w", ent.Txid, err)
-			}
-			srcs = append(srcs, s)
-		}
-		if err := e.settle(ctx, ent, tx, srcs...); err != nil {
-			if errors.Is(err, ErrRefused) || errors.Is(err, ErrPending) {
-				void = append(void, err)
+		waiting = err
+		return pending, nil
+	}
+	tried := map[string]bool{}
+	for more := true; more; {
+		more = false
+		for _, ent := range e.J.Unsent() {
+			if tried[ent.Txid] {
 				continue
 			}
-			return err
+			pending, err := resweep()
+			if err != nil {
+				return err
+			}
+			if pending[ent.Txid] {
+				continue
+			}
+			tried[ent.Txid], more = true, true
+			// as the journal holds it now: an adoption earlier in the
+			// pass may have voided or rebuilt it
+			cur, tx, ok := e.J.Get(ent.Txid)
+			if !ok || tx == nil {
+				return fmt.Errorf("engine2: journaled %s does not parse", ent.Txid)
+			}
+			if cur.Status == state2.Void || cur.Status == state2.Sent || (cur.Status == state2.Mined && cur.Hosted) {
+				continue
+			}
+			srcs, err := sourcesOf(cur)
+			if err != nil {
+				return err
+			}
+			if err := e.settle(ctx, cur, tx, srcs...); err != nil {
+				if errors.Is(err, ErrRefused) || errors.Is(err, ErrPending) {
+					void = append(void, err)
+					continue
+				}
+				return err
+			}
 		}
 	}
-	return errors.Join(void...)
+	if _, err := resweep(); err != nil {
+		return err
+	}
+	return errors.Join(append(void, waiting)...)
 }
 
 // ChainTree builds and sends root's chain tree of n outputs.

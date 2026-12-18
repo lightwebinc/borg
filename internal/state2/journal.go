@@ -59,6 +59,18 @@ type Entry struct {
 	At uint32 `json:"at,omitempty"`
 	// VoidAt is the chain tip when it was made void.
 	VoidAt uint32 `json:"voidAt,omitempty"`
+	// Seq is a token's record sequence number; on its first line only.
+	Seq uint64 `json:"seq,omitempty"`
+	// Hosted is set once a hall's hosts took it (or refused it for good):
+	// a mined token not yet hosted is still to be sent to them.
+	Hosted bool `json:"hosted,omitempty"`
+	// Replaces is the txid this entry stands in for: a twin adopted, or a
+	// successor rebuilt on new parents; on its first line only. It is how
+	// a rebuild interrupted by a crash converges.
+	Replaces string `json:"replaces,omitempty"`
+	// Orphan is set on a void entry whose parent will never be mined: what
+	// spends it is void too.
+	Orphan bool `json:"orphan,omitempty"`
 }
 
 // Journal is the home's spine file.
@@ -138,6 +150,12 @@ func (j *Journal) fold(e Entry) {
 	if e.VoidAt != 0 {
 		old.VoidAt = e.VoidAt
 	}
+	if e.Hosted {
+		old.Hosted = true
+	}
+	if e.Orphan {
+		old.Orphan = true
+	}
 }
 
 // Close closes the file.
@@ -152,17 +170,28 @@ func (j *Journal) Close() error {
 	return err
 }
 
+// ErrClosed is a write to a closed journal.
+var ErrClosed = errors.New("state2: the journal is closed")
+
+// ErrNotWritten wraps a write that left nothing on disk: refused before
+// it began, or cut back after it failed. An fsync failure is not one: the
+// line may be on disk.
+var ErrNotWritten = errors.New("state2: nothing written")
+
 func (j *Journal) append(e Entry) error {
+	if j.f == nil {
+		return fmt.Errorf("%w: %w", ErrNotWritten, ErrClosed)
+	}
 	if j.bad != nil {
-		return j.bad
+		return fmt.Errorf("%w: %w", ErrNotWritten, j.bad)
 	}
 	b, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
 	at, err := j.f.Seek(0, 1)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
 	if _, err := j.f.Write(append(b, '\n')); err != nil {
 		if terr := j.f.Truncate(at); terr != nil {
@@ -170,7 +199,7 @@ func (j *Journal) append(e Entry) error {
 			return j.bad
 		}
 		_, _ = j.f.Seek(at, 0)
-		return err
+		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
 	if err := j.f.Sync(); err != nil {
 		// After a failed fsync the kernel may have dropped the page: refuse
@@ -210,7 +239,18 @@ func (j *Journal) MarkNote(txid, status string, height uint32, note string) erro
 	if _, ok := j.txs[txid]; !ok {
 		return fmt.Errorf("state2: %s is not journaled", txid)
 	}
-	return j.append(Entry{Txid: txid, Status: status, Height: height, Note: note})
+	return j.append(Entry{Txid: txid, Status: status, Height: height, Note: note, Hosted: status == Sent})
+}
+
+// MarkHosted records that a hall's hosts took txid (or refused it for
+// good, with a note), its status unchanged.
+func (j *Journal) MarkHosted(txid, note string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.txs[txid]; !ok {
+		return fmt.Errorf("state2: %s is not journaled", txid)
+	}
+	return j.append(Entry{Txid: txid, Note: note, Hosted: true})
 }
 
 // MarkAt records a new status with the chain tip it was reached at (a
@@ -237,6 +277,16 @@ func (j *Journal) MarkVoid(txid, note string, at uint32) error {
 		return fmt.Errorf("state2: %s is not journaled", txid)
 	}
 	return j.append(Entry{Txid: txid, Status: Void, Note: note, VoidAt: at})
+}
+
+// MarkOrphan makes txid void because a parent will never be mined.
+func (j *Journal) MarkOrphan(txid, note string, at uint32) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.txs[txid]; !ok {
+		return fmt.Errorf("state2: %s is not journaled", txid)
+	}
+	return j.append(Entry{Txid: txid, Status: Void, Note: note, VoidAt: at, Orphan: true})
 }
 
 // Unconfirmed is every mineable entry (a tree, a token) not yet known
@@ -332,17 +382,27 @@ func (j *Journal) List(keep func(Entry) bool) []Entry {
 	return out
 }
 
-// Unsent is every transaction built and not known sent, in journal order:
-// what to send again after a crash.
+// Unsent is every transaction built and not known sent, and every mined
+// token its hall's hosts have not taken, in journal order: what to send
+// again after a crash.
 func (j *Journal) Unsent() []Entry {
-	return j.List(func(e Entry) bool { return (e.Status == Built || e.Status == Broadcast) && e.Kind != KindReserve })
+	return j.List(func(e Entry) bool {
+		if e.Kind == KindReserve {
+			return false
+		}
+		return e.Status == Built || e.Status == Broadcast || (e.Status == Mined && e.Hall != "" && !e.Hosted)
+	})
 }
 
-// Spine is a chain's tokens in journal order, void ones left out.
+// Spine is a chain's tokens in record sequence order (journal order
+// among equals: a rebuilt token is journaled after what follows its
+// first build), void ones left out.
 func (j *Journal) Spine(hall, origin string) []Entry {
-	return j.List(func(e Entry) bool {
+	out := j.List(func(e Entry) bool {
 		return e.Kind == KindToken && e.Hall == hall && e.Origin == origin && e.Status != Void
 	})
+	sort.SliceStable(out, func(a, b int) bool { return out[a].Seq < out[b].Seq })
+	return out
 }
 
 // UsedVouts is the outputs of tree that carriers spend or reservations
