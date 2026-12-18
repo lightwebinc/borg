@@ -65,8 +65,8 @@ type settings struct {
 	FeeAmount uint64 `json:"fee_amount,omitempty"`
 	// Devchain marks a home on a local devchain: its native header source
 	// is trusted for block hashes through the devchain's asset API.
-	Devchain bool `json:"devchain,omitempty"`
-	Timeout   string `json:"timeout,omitempty"`
+	Devchain bool   `json:"devchain,omitempty"`
+	Timeout  string `json:"timeout,omitempty"`
 	// Orgs are the organizations this home made, by hall: the origin in
 	// hex.
 	Orgs map[string]string `json:"orgs,omitempty"`
@@ -307,7 +307,9 @@ func (h headerChain) IsValidRootForHeight(ctx context.Context, root *chainhash.H
 	return h.c.IsValidRootForHeight(ctx, root, height)
 }
 
-func (h headerChain) CurrentHeight(ctx context.Context) (uint32, error) { return h.c.CurrentHeight(ctx) }
+func (h headerChain) CurrentHeight(ctx context.Context) (uint32, error) {
+	return h.c.CurrentHeight(ctx)
+}
 
 func (h headerChain) HashAt(ctx context.Context, height uint32) (chainhash.Hash, error) {
 	if h.asset == nil {
