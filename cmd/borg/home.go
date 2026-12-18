@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/headers"
@@ -380,7 +381,7 @@ func (g *global) open(ctx context.Context) (*env, error) {
 		return nil, fmt.Errorf("wallet: %w", err)
 	}
 	e.e = &engine2.Engine{Builder: engine2.Builder{Fees: mint.DefaultFees, Funder: b.funder}, J: e.j, Net: e.net,
-		Tip: e.headers.CurrentHeight,
+		Tip: e.headers.CurrentHeight, Carrier: e.carrier,
 		Notify: func(n engine2.Notice) {
 			if n.Err != nil {
 				g.say("borg: %s %s: %v", n.What, n.Txid, n.Err)
@@ -558,4 +559,21 @@ func rpcClient(raw string, getenv func(string) string) (*nodeapi.RPC, error) {
 	}
 	r.URL = u.String()
 	return r, nil
+}
+
+// carrier is a carrier the hosts hold, for a predecessor this home's
+// journal did not build.
+func (e *env) carrier(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, txid [32]byte) (*transaction.Transaction, error) {
+	var errs []error
+	for _, h := range e.hosts {
+		tx, err := h.ForHall(hall).Carrier(ctx, hall, origin, txid)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if tx != nil && borgrec.Txid(tx) == txid {
+			return tx, nil
+		}
+	}
+	return nil, errors.Join(errs...)
 }
