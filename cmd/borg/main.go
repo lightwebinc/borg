@@ -8,7 +8,7 @@
 //
 // Exit codes: 0 done; 1 refused (the evidence or a rule refuses what was
 // asked); 2 usage, configuration, local or transport error; 3 incomplete
-// (sent, not yet seen back). docs/usage.md is the reference.
+// (sent, not yet seen back, or not yet taken by the network). docs/usage.md is the reference.
 package main
 
 import (
@@ -21,6 +21,8 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+
+	"github.com/lightwebinc/borg/internal/engine2"
 )
 
 // version is stamped by the build; "dev" otherwise.
@@ -73,6 +75,7 @@ global flags:
   -min N              the hosts that must take a submission (default 2)
   -chain SPEC         the chain view: asset:URL, woc:main, ... (nodeapi)
   -header-url SPEC    the header source every proof is checked against
+  -network NET        the header source's network: main, test or regtest
   -settle URLS        nodes a transaction is broadcast to: rpc:URL, comma
                       separated
   -fee-amount N       satoshis one wallet payment for fees brings in
@@ -172,6 +175,9 @@ func code(g *global, err error) int {
 		return ee.code
 	}
 	g.say("borg: %v", err)
+	if errors.Is(err, engine2.ErrUnsent) {
+		return exitIncomplete
+	}
 	return exitUsage
 }
 

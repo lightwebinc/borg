@@ -60,6 +60,12 @@ var ErrRefused = errors.New("engine2: refused for good")
 // sent: the hosts would refuse it for a parent they have not seen.
 var ErrPending = errors.New("engine2: waiting for the funding tree")
 
+// ErrUnsent is a journaled transaction no broadcaster took this time, for
+// a passing reason (a node that has not seen its parent yet, a busy or
+// unreachable node): it stays in the journal and the next confirm sends
+// it again.
+var ErrUnsent = errors.New("engine2: not yet taken by the network")
+
 // Notice is something the engine did on its own that its caller should
 // see: an entry made void, a void undone, a rebroadcast, or a transaction
 // the network took and the hosts refused (Hosts).
@@ -163,7 +169,7 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 		if err := e.Net.Broadcast(ctx, tx); err != nil {
 			err = fmt.Errorf("engine2: broadcast %s: %w", id, err)
 			if !errors.Is(err, ErrRefused) {
-				return err
+				return fmt.Errorf("%w: %w", ErrUnsent, err)
 			}
 			st, serr := e.Net.Status(ctx, *tx.TxID())
 			if serr != nil {

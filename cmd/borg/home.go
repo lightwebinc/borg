@@ -63,6 +63,10 @@ type settings struct {
 	Min       int    `json:"min,omitempty"`
 	Chain     string `json:"chain,omitempty"`
 	HeaderURL string `json:"header_url,omitempty"`
+	// Network is the header source's network (main, test or regtest): it
+	// sets the proof-of-work floor a header is held to. Empty is what
+	// the source's kind implies.
+	Network   string `json:"network,omitempty"`
 	Settle    string `json:"settle,omitempty"`
 	FeeAmount uint64 `json:"fee_amount,omitempty"`
 	// Devchain marks a home on a local devchain: its native header source
@@ -83,6 +87,7 @@ func (s *settings) bind(fs *flag.FlagSet) {
 	fs.IntVar(&s.Min, "min", 0, "hosts that must take a submission")
 	fs.StringVar(&s.Chain, "chain", "", "the chain view")
 	fs.StringVar(&s.HeaderURL, "header-url", "", "the header source")
+	fs.StringVar(&s.Network, "network", "", "the header source's network: main, test or regtest")
 	fs.StringVar(&s.Settle, "settle", "", "nodes a transaction is broadcast to")
 	fs.Uint64Var(&s.FeeAmount, "fee-amount", 0, "satoshis one wallet payment for fees brings in")
 	fs.StringVar(&s.Timeout, "timeout", "", "per request")
@@ -95,7 +100,8 @@ func (s settings) over(f settings, set map[string]bool) settings {
 		"hall": func() { s.Hall = f.Hall }, "wallet": func() { s.Wallet = f.Wallet },
 		"hosts": func() { s.Hosts = f.Hosts }, "min": func() { s.Min = f.Min },
 		"chain": func() { s.Chain = f.Chain }, "header-url": func() { s.HeaderURL = f.HeaderURL },
-		"settle": func() { s.Settle = f.Settle }, "fee-amount": func() { s.FeeAmount = f.FeeAmount },
+		"network": func() { s.Network = f.Network },
+		"settle":  func() { s.Settle = f.Settle }, "fee-amount": func() { s.FeeAmount = f.FeeAmount },
 		"timeout": func() { s.Timeout = f.Timeout }, "devchain": func() { s.Devchain = f.Devchain },
 	}
 	for k, fn := range pick {
@@ -229,6 +235,13 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	hc, err := headers.NewSource(s.HeaderURL)
 	if err != nil {
 		return nil, usage("header-url: %v", err)
+	}
+	switch s.Network {
+	case "":
+	case headers.Mainnet, headers.Testnet, headers.Regtest:
+		hc.Network = s.Network
+	default:
+		return nil, usage("network %q: want main, test or regtest", s.Network)
 	}
 	chain, err := nodeapi.ParseChain(s.Chain, nodeapi.ChainOptions{Headers: hc})
 	if err != nil {

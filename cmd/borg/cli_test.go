@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,9 @@ type world struct {
 	txs   map[[32]byte]*transaction.Transaction
 	// hide, when set, keeps the hosts' index as it is (they lag).
 	hide bool
+	// unsent, while above zero, answers that many broadcasts as a node
+	// that has not seen the parent yet.
+	unsent int
 }
 
 func newWorld(t *testing.T, n int) *world {
@@ -82,6 +86,10 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 	id := borgrec.Txid(tx)
 	if _, ok := x.txs[id]; ok {
 		return nil
+	}
+	if x.unsent > 0 {
+		x.unsent--
+		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
 	}
 	// first spender wins, as a node's mempool
 	for other, o := range x.txs {
@@ -274,4 +282,39 @@ func TestUsage(t *testing.T) {
 	r.want(exitUsage, "no home", "org", "show")
 	r.want(exitUsage, "unknown command", "frob")
 	r.want(0, "borg dev", "version")
+}
+
+// TestUnsentIsIncomplete: a node that has not seen a fee coin's parent yet
+// answers missing inputs; the create is journaled, exits 3, and confirm
+// sends it again.
+func TestUnsentIsIncomplete(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	r.must("confirm")
+	if o := r.must("org", "show"); !strings.Contains(o, "name     acme") {
+		t.Fatalf("show: %s", o)
+	}
+}
+
+// TestNetwork: -network sets the header source's proof-of-work floor, and
+// anything but main, test or regtest is refused.
+func TestNetwork(t *testing.T) {
+	s := settings{Wallet: "json+http://127.0.0.1:1", HeaderURL: "arcade:http://127.0.0.1:1", Chain: "asset:http://127.0.0.1:1",
+		Settle: "rpc:http://127.0.0.1:1/", Hosts: "http://127.0.0.1:1,http://127.0.0.2:1", dir: t.TempDir()}
+	s.Network = "regtest"
+	b, err := openBackends(context.Background(), s, nil)
+	if err != nil {
+		t.Fatalf("regtest: %v", err)
+	}
+	if h, ok := b.headers.(headerChain); !ok || h.c.Network != "regtest" {
+		t.Fatalf("regtest: header source network not set")
+	}
+	s.Network = "bogus"
+	_, err = openBackends(context.Background(), s, nil)
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != exitUsage || !strings.Contains(ee.msg, "network") {
+		t.Fatalf("bogus: %v", err)
+	}
 }

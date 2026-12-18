@@ -475,9 +475,11 @@ func cmdOrgCreate(ctx context.Context, g *global, args []string) error {
 	if _, ok := e.s.Orgs[hall]; ok {
 		return refused("this home has an organization in %s already", hall)
 	}
-	ctree, err := e.e.ChainTree(ctx, e.root, 1)
-	if err != nil {
-		return err
+	// A tree the network did not take yet is journaled all the same: the
+	// organization is built on it, and confirm sends both.
+	ctree, unsent := e.e.ChainTree(ctx, e.root, 1)
+	if unsent != nil && (ctree == nil || !errors.Is(unsent, engine2.ErrUnsent)) {
+		return unsent
 	}
 	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
 	rec := engine2.FirstRecord{Hall: hall, Name: pos[0], Root: e.root.Pub(), Recovery: rk, Opaque: !*public,
@@ -492,12 +494,17 @@ func cmdOrgCreate(ctx context.Context, g *global, args []string) error {
 	if err := e.keep(hall, origin); err != nil {
 		return err
 	}
-	if err := e.e.SendToken(ctx, hall, origin, first, ctree); err != nil {
+	if err := e.e.SendToken(ctx, hall, origin, first, ctree); err != nil && !errors.Is(err, engine2.ErrUnsent) {
 		return err
+	} else if unsent == nil {
+		unsent = err
 	}
 	g.out("hall     %s", hall)
 	g.out("origin   %x", origin)
 	g.out("token    %s (seq 0)", first.TxID())
+	if unsent != nil {
+		return incomplete("%v; it is journaled: run borg confirm", unsent)
+	}
 	return nil
 }
 
