@@ -106,6 +106,26 @@ until 1.0, a minor release may change the configuration.
   nothing while a token of the organization waits in the journal (the
   hosts read the tip before it, so a token built on it would conflict);
   `Chain.Waiting` lists such tokens.
+- A built entry no node takes for a passing reason (an input that never
+  arrives, a spend no node names) waited for ever, and every entry behind
+  it. Its first refusal now starts a clock at the tip; after
+  `RebroadcastAfter` blocks (the clock a dropped broadcast has) with no
+  node taking it, it is void with a notice, what spends it is void after
+  it, and its fee coin and reservations are free again. This holds for a
+  home's journal and an application home's spine alike; a mint voided so
+  is minted afresh.
+- `principalchain.Chain.Hold` keeps the root and device keys before
+  anything is sent: the index verbs hold them before their first resend,
+  so a token rebuilt on a twin no longer waits for a key the process never
+  saw. `Commit` holds its device key before it answers `ErrWaiting`.
+- A journal (`state2.Open`: a home's, an application home's spine) is
+  held with an exclusive `flock` until it is closed, and written with
+  `O_APPEND`: a second process opening it is refused (`state2.ErrInUse`)
+  rather than interleave lines with the first.
+- An index verb exits 3 only for a wait; any other error keeps its own
+  exit code, with a waiting token noted. `principalchain.Mint` uses a
+  chain tree an earlier failed Mint left with no token on it, rather than
+  build and pay for a second one.
 - An image built for arm64 carried amd64 binaries (the published
   image is amd64 only). The builder stage set defaults on `TARGETOS`
   and `TARGETARCH`, which replace the platform BuildKit passes. The

@@ -98,8 +98,16 @@ coin had not yet reached the node, a token that waited for its block) and
 confirms what was sent, as `confirm` does for a home. The hosts take a
 token only once it is mined; until then they read the organization as it
 was before it. So while the spine holds a token the hosts have not taken,
-an index verb exits 3: run it again after the next block. Nothing is built
-on the organization meanwhile, and a mint waiting there is not made again.
+an index verb that left one waiting, or failed only because the hosts do
+not hold it yet, exits 3: run it again after the next block. Any other
+error keeps its own exit code. Nothing is built on the organization
+meanwhile, and a mint waiting there is not made again. A transaction no
+node takes for 6 blocks (an input that never arrives) is given up, with a
+notice, and what rests on it with it.
+
+A journal (the home's, or the spine of an application home) is open in one
+process at a time: a second `borg` on the same home or application home is
+refused until the first exits.
 
 ## Global flags
 

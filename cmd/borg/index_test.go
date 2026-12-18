@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/principal"
 	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/reader"
 )
 
 // device is one device of the grid: its own borg home and application
@@ -152,6 +156,18 @@ func TestIndexWaitsForHosts(t *testing.T) {
 	}
 
 	a.run(exitIncomplete, "not yet with the hosts", "index", "step")
+	a.check(t, func(x *indexEnv, g *global) {
+		// a real error keeps its own code while a token waits; a read
+		// before the block is the wait
+		boom := errors.New("boom")
+		if err := x.done(g, boom, nil); err != boom {
+			t.Fatalf("a real error while a token waits: %v", err)
+		}
+		var ee *exitError
+		if err := x.done(g, fmt.Errorf("read: %w", reader.ErrNoOrg), nil); !errors.As(err, &ee) || ee.code != exitIncomplete {
+			t.Fatalf("a read before the block: %v, want exit 3", err)
+		}
+	})
 	paid := fees()
 	// again before the coins are there: the tree is sent again, "missing
 	// inputs" still
@@ -183,6 +199,39 @@ func TestIndexWaitsForHosts(t *testing.T) {
 	r.x.mine()
 	a.run(0, "confirmed", "index", "confirm")
 	c.run(0, "position  ", "index", "show")
+	// the device keys a rebuild needs are read back as principal keeps
+	// them: stored (a, b) and derived again (c, paired)
+	for _, d := range []*device{a, b, c} {
+		d.check(t, func(x *indexEnv, _ *global) {
+			want := ck[1] // c's, as pair printed it: a paired device has none before a step
+			if d != c {
+				want = fmt.Sprintf("%x", x.p.Device().Compressed())
+			}
+			k, err := storedDevice(ctx, x.e, d.appHome, principal.DefaultName)
+			if err != nil || k == nil || fmt.Sprintf("%x", k.PubKey().Compressed()) != want {
+				t.Fatalf("%s: stored device key %v %v, want %s", d.appHome, k, err, want)
+			}
+		})
+	}
+}
+
+// check opens d's index as a verb does and runs f on it.
+func (d *device) check(t *testing.T, f func(*indexEnv, *global)) {
+	t.Helper()
+	var ob, eb strings.Builder
+	g := &global{stdout: &ob, stderr: &eb, getenv: func(string) string { return "" }, set: map[string]bool{}}
+	fs := flag.NewFlagSet("borg", flag.ContinueOnError)
+	g.flags.bind(fs)
+	if err := fs.Parse([]string{"-home", d.home, "-wallet", d.wallet}); err != nil {
+		t.Fatal(err)
+	}
+	fs.Visit(func(f *flag.Flag) { g.set[f.Name] = true })
+	x, err := openIndex(context.Background(), g, d.appHome, principal.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+	f(x, g)
 }
 
 func TestIndexNeedsAppHome(t *testing.T) {
