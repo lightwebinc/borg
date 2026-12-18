@@ -201,7 +201,7 @@ func TestReceiving(t *testing.T) {
 		f.W.Tip = c.tip
 		o := f.read(t, f.reader())
 		got, err := o.Receiving(ctx, id)
-		if !errors.Is(err, c.err) || (err == nil && got.Began != began) {
+		if !errors.Is(err, c.err) || (err == nil && got.Began != began) || (err != nil && got != nil) {
 			t.Fatalf("tip %d: %v %+v", c.tip, err, got)
 		}
 	}

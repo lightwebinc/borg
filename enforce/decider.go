@@ -111,7 +111,7 @@ type Decider struct {
 	// allows is each subject's last allow, with the tip it was read at;
 	// tips the latest tip verified per organization.
 	allows map[cacheKey]lastAllow
-	tips   map[orgKey][32]byte
+	tips   map[orgKey]reader.Held
 }
 
 // ErrStale marks an allow kept through a failed read: the organization
@@ -186,23 +186,30 @@ func (d *Decider) Allows(ctx context.Context, hall string, origin [borgrec.Origi
 	return dec.allow, nil
 }
 
-// remember keeps the tip a completed read verified, and an allow with it.
+// remember keeps the walk a completed read verified, and an allow with
+// it. A read that finishes after a newer one never puts back the older
+// walk, nor an allow read at it (the guard of Reader.hold): a revoked
+// subject cannot stand on it.
 func (d *Decider) remember(k cacheKey, dec decision, now time.Time) {
 	if dec.org == nil || dec.org.Walk == nil {
 		return
 	}
-	tip := dec.org.Walk.Tip
+	w := dec.org.Walk
+	h := reader.Held{Spine: w.Spine, Steps: w.Steps, Tip: w.Tip}
+	ok := orgKey{k.hall, k.origin}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.tips == nil || len(d.tips) >= MaxCached {
-		d.tips = map[orgKey][32]byte{}
+	if old, held := d.tips[ok]; held && reader.Extends(h, old) && !reader.Extends(old, h) {
+		return
 	}
-	d.tips[orgKey{k.hall, k.origin}] = tip
-	if d.allows == nil || len(d.allows) >= MaxCached {
-		d.allows = map[cacheKey]lastAllow{}
+	// The tips and the allows are evicted together: a forgotten tip must
+	// mean no allow stands stale.
+	if d.tips == nil || d.allows == nil || len(d.tips) >= MaxCached || len(d.allows) >= MaxCached {
+		d.tips, d.allows = map[orgKey]reader.Held{}, map[cacheKey]lastAllow{}
 	}
+	d.tips[ok] = h
 	if dec.allow {
-		d.allows[k] = lastAllow{tip: tip, at: now}
+		d.allows[k] = lastAllow{tip: w.Tip, at: now}
 	} else {
 		delete(d.allows, k)
 	}
@@ -226,7 +233,7 @@ func (d *Decider) stale(k cacheKey, dec decision, now time.Time, err error) (boo
 	if !ok || now.Sub(a.at) > d.StaleFor || now.Before(a.at) {
 		return false, err
 	}
-	if tip, ok := d.tips[orgKey{k.hall, k.origin}]; ok && tip != a.tip {
+	if held, ok := d.tips[orgKey{k.hall, k.origin}]; !ok || held.Tip != a.tip {
 		return false, err
 	}
 	// A failed read that still verified a walk to another tip (an

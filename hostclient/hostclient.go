@@ -20,8 +20,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
@@ -54,6 +56,12 @@ const (
 	MaxObject = 1 << 20
 	// DefaultMaxAnswer bounds one answer's bytes.
 	DefaultMaxAnswer = 16 << 20
+	// MaxOutputs bounds the outputs of one answer.
+	MaxOutputs = 1024
+	// MaxContext bounds one output's context bytes.
+	MaxContext = 64 << 10
+	// MaxChain bounds the BEEF bytes one Chain reads across its pages.
+	MaxChain = 64 << 20
 	// MinHosts is the fewest independent hosts Hosts accepts by default.
 	MinHosts = 2
 )
@@ -73,21 +81,35 @@ type Client struct {
 	Base string
 	// HTTP is the request client: its Policy, Timeout and Source choose
 	// among the replicas behind Base. Nil is a hostset.Client with
-	// PolicyFirst and the default timeout.
+	// PolicyFirst and the default timeout. It is read once, on the first
+	// question: the Client asks through its own copy of it.
 	HTTP *hostset.Client
-	// MaxAnswer bounds one answer's bytes; zero is DefaultMaxAnswer.
+	// MaxAnswer bounds one answer's bytes, whatever HTTP's MaxBody says;
+	// zero is DefaultMaxAnswer.
 	MaxAnswer int64
+
+	once sync.Once
+	http *hostset.Client
 }
 
+// hs is the Client's one request client: HTTP's settings, with MaxBody
+// no more than MaxAnswer.
 func (c *Client) hs() *hostset.Client {
-	if c.HTTP != nil {
-		return c.HTTP
-	}
-	n := c.MaxAnswer
-	if n <= 0 {
-		n = DefaultMaxAnswer
-	}
-	return &hostset.Client{MaxBody: n}
+	c.once.Do(func() {
+		n := c.MaxAnswer
+		if n <= 0 {
+			n = DefaultMaxAnswer
+		}
+		h := &hostset.Client{MaxBody: n}
+		if c.HTTP != nil {
+			h.Source, h.Policy, h.Quorum, h.HTTP, h.Timeout = c.HTTP.Source, c.HTTP.Policy, c.HTTP.Quorum, c.HTTP.HTTP, c.HTTP.Timeout
+			if c.HTTP.MaxBody > 0 && c.HTTP.MaxBody < n {
+				h.MaxBody = c.HTTP.MaxBody
+			}
+		}
+		c.http = h
+	})
+	return c.http
 }
 
 // Question is one ls_borg question. Empty fields are left out, as the host
@@ -110,6 +132,8 @@ type Output struct {
 	Txid    [32]byte
 	Vout    uint32
 	Context map[string]any
+	// Size is the answered BEEF's bytes.
+	Size int
 }
 
 // Ask asks the host one question with an output-list answer.
@@ -123,7 +147,10 @@ func (c *Client) Ask(ctx context.Context, q Question) ([]Output, error) {
 	}
 	// One answer per base: hostset's policy picked the replica.
 	if len(res) == 0 {
-		return nil, nil
+		return nil, fmt.Errorf("hostclient: %s: no host answered", c.Base)
+	}
+	if len(res[0].Answer.Outputs) > MaxOutputs {
+		return nil, fmt.Errorf("%w: %s: %d outputs, over %d", ErrAnswer, c.Base, len(res[0].Answer.Outputs), MaxOutputs)
 	}
 	var out []Output
 	for _, o := range res[0].Answer.Outputs {
@@ -144,7 +171,10 @@ func parseOutput(o lookup.Output) (Output, error) {
 	if tx == nil {
 		return Output{}, errors.New("a BEEF with no subject")
 	}
-	p := Output{Tx: tx, Txid: borgrec.Txid(tx), Vout: o.OutputIndex}
+	p := Output{Tx: tx, Txid: borgrec.Txid(tx), Vout: o.OutputIndex, Size: len(o.Beef)}
+	if len(o.Context) > MaxContext {
+		return Output{}, fmt.Errorf("context of %d bytes, over %d", len(o.Context), MaxContext)
+	}
 	if len(o.Context) > 0 {
 		if err := json.Unmarshal(o.Context, &p.Context); err != nil {
 			return Output{}, fmt.Errorf("context: %v", err)
@@ -157,10 +187,13 @@ func hx(b []byte) string { return hex.EncodeToString(b) }
 
 // Chain answers, for reader.Host, from the path class, page by page: the
 // canonical path, which is only a hint (voided tokens are asked by txid).
+// It reads at most MaxPages pages and MaxChain bytes: what it has read by
+// then is answered, and the walk asks the rest by txid.
 func (c *Client) Chain(ctx context.Context, hall string, origin [borgrec.OriginLen]byte) ([]*transaction.Transaction, error) {
 	var out []*transaction.Transaction
 	seen := map[[32]byte]bool{}
 	from := ""
+	total := 0
 	for page := 0; page < MaxPages; page++ {
 		outs, err := c.Ask(ctx, Question{Class: ClassPath, Hall: hall, Origin: hx(origin[:]), Token: from, Limit: MaxPath})
 		if err != nil {
@@ -174,6 +207,12 @@ func (c *Client) Chain(ctx context.Context, hall string, origin [borgrec.OriginL
 			seen[o.Txid] = true
 			out = append(out, o.Tx)
 			fresh++
+		}
+		for _, o := range outs {
+			total += o.Size
+		}
+		if total >= MaxChain {
+			return out, nil
 		}
 		// A page is full when the host says there is more, or when it
 		// answered the whole page bound: ask again from its last token
@@ -281,18 +320,54 @@ func (o Options) min() int {
 	return o.Min
 }
 
-// Clients are one Client per independent base. Repeated bases count once;
-// fewer than Options.Min (MinHosts by default) is ErrFewHosts.
+// Normalize is a base's one spelling: scheme and host lowercased, the
+// host's trailing dot and the scheme's default port dropped, no path
+// slash at the end. Only http and https bases with a host are taken.
+func Normalize(base string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil {
+		return "", fmt.Errorf("hostclient: base %q: %w", base, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if (scheme != "http" && scheme != "https") || host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("hostclient: base %q: want http(s)://host[:port][/path]", base)
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/"), nil
+}
+
+// Clients are one Client per independent base. Bases are counted by their
+// Normalize spelling, so one host spelled twice counts once; a base that
+// does not normalize is an error, and fewer than Options.Min (MinHosts by
+// default) is ErrFewHosts. Distinct names can still be one operator, or
+// one machine: plurality here is of names, and choosing names run by
+// independent operators is the caller's part.
 func Clients(bases []string, o Options) ([]*Client, error) {
 	seen := map[string]bool{}
 	var out []*Client
 	for _, b := range bases {
-		k := strings.TrimRight(strings.ToLower(strings.TrimSpace(b)), "/")
-		if k == "" || seen[k] {
+		if strings.TrimSpace(b) == "" {
+			continue
+		}
+		k, err := Normalize(b)
+		if err != nil {
+			return nil, err
+		}
+		if seen[k] {
 			continue
 		}
 		seen[k] = true
-		out = append(out, &Client{Base: strings.TrimRight(strings.TrimSpace(b), "/"), HTTP: o.HTTP})
+		out = append(out, &Client{Base: k, HTTP: o.HTTP})
 	}
 	if len(out) < o.min() {
 		return nil, fmt.Errorf("%w: %d of %d", ErrFewHosts, len(out), o.min())
@@ -368,21 +443,35 @@ func (c *Client) Origins(ctx context.Context, hall string, key []byte) ([][borgr
 	return nil, fmt.Errorf("hostclient: %s: no host answered", c.Base)
 }
 
-// MaxOrigins bounds one origins answer.
+// MaxOrigins bounds the origins one host contributes: an answer over it
+// is malformed.
 const MaxOrigins = 4096
 
 // OriginsOf asks every client the origins class and answers the union,
 // sorted: a host that withholds an origin is covered by another that
 // answers it, and a host that names a false one costs the caller a read
-// that finds no organization under the key. At least Options.Min hosts
-// (MinHosts by default) must answer; fewer is ErrFewHosts, with each
-// failure joined.
+// that finds no organization under the key. Clients are counted once by
+// their Normalize spelling. A host that fails, or answers malformed (over
+// MaxOrigins included), is unanswered and its answer is dropped: one bad
+// host cannot deny discovery while enough others answer well. At least
+// Options.Min hosts (MinHosts by default) must answer; fewer is
+// ErrFewHosts, with each failure joined.
 func OriginsOf(ctx context.Context, cs []*Client, hall string, key []byte, o Options) ([][borgrec.OriginLen]byte, error) {
 	seen := map[[borgrec.OriginLen]byte]bool{}
+	asked := map[string]bool{}
 	var out [][borgrec.OriginLen]byte
 	var errs []error
 	answered := 0
 	for _, c := range cs {
+		k, err := Normalize(c.Base)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if asked[k] {
+			continue
+		}
+		asked[k] = true
 		os, err := c.Origins(ctx, hall, key)
 		if err != nil {
 			errs = append(errs, err)

@@ -173,28 +173,52 @@ func (f fixed) Spend(context.Context, [borgrec.OriginLen]byte) (reader.Spend, er
 	return f.s, f.err
 }
 
+func proven(tx *transaction.Transaction) reader.Spend {
+	tx.MerklePath = &transaction.MerklePath{BlockHeight: 99}
+	return reader.Spend{Spent: true, Txid: [32]byte(*tx.TxID()), By: tx}
+}
+
+// A "spent" counts only with a spender the reader can check; one honest
+// source is enough, against any number of liars.
 func TestSpenders(t *testing.T) {
 	low := fixed{s: reader.Spend{AsOfHeight: 90}}
 	high := fixed{s: reader.Spend{AsOfHeight: 100}}
 	pend := fixed{s: reader.Spend{AsOfHeight: 80, Pending: true}}
-	spent := fixed{s: reader.Spend{Spent: true, Txid: [32]byte{1}}}
-	withTx := fixed{s: reader.Spend{Spent: true, Txid: [32]byte{1}, By: spendTx(outpoint())}}
+	good := proven(spendTx(outpoint()))
+	withTx := fixed{s: good}
+	bare := fixed{s: reader.Spend{Spent: true, Txid: good.Txid}}
+	unproven := spendTx(outpoint())
+	noProof := fixed{s: reader.Spend{Spent: true, Txid: [32]byte(*unproven.TxID()), By: unproven}}
+	wrongID := fixed{s: reader.Spend{Spent: true, Txid: [32]byte{1}, By: good.By}}
+	var other [32]byte
+	other[0] = 0xee
+	elsewhere := proven(spendTx(borgrec.Outpoint(other, 3)))
+	notSpending := fixed{s: elsewhere}
 	down := fixed{err: errors.New("down")}
+	unspent100 := func(s reader.Spend, e error) bool { return e == nil && !s.Spent && s.AsOfHeight == 100 }
 	for name, c := range map[string]struct {
 		ss   nodespend.Spenders
 		want func(reader.Spend, error) bool
 	}{
-		"highest unspent":       {nodespend.Spenders{low, high}, func(s reader.Spend, e error) bool { return e == nil && s.AsOfHeight == 100 }},
-		"a lagging source last": {nodespend.Spenders{high, low}, func(s reader.Spend, e error) bool { return e == nil && s.AsOfHeight == 100 }},
-		"spent wins":            {nodespend.Spenders{high, spent, low}, func(s reader.Spend, e error) bool { return e == nil && s.Spent }},
-		"spent with its tx":     {nodespend.Spenders{spent, withTx}, func(s reader.Spend, e error) bool { return e == nil && s.By != nil }},
-		"pending kept":          {nodespend.Spenders{high, pend}, func(s reader.Spend, e error) bool { return e == nil && s.AsOfHeight == 100 && s.Pending }},
-		"one down":              {nodespend.Spenders{down, low}, func(s reader.Spend, e error) bool { return e == nil && s.AsOfHeight == 90 }},
-		"all down":              {nodespend.Spenders{down, down}, func(_ reader.Spend, e error) bool { return e != nil }},
-		"none":                  {nodespend.Spenders{}, func(_ reader.Spend, e error) bool { return errors.Is(e, nodespend.ErrNoSource) }},
+		"highest unspent":         {nodespend.Spenders{low, high}, unspent100},
+		"a lagging source last":   {nodespend.Spenders{high, low}, unspent100},
+		"verified spent wins":     {nodespend.Spenders{high, withTx, low}, func(s reader.Spend, e error) bool { return e == nil && s.Spent && s.By == good.By }},
+		"after a bare spent":      {nodespend.Spenders{bare, withTx}, func(s reader.Spend, e error) bool { return e == nil && s.By == good.By }},
+		"bare spent is no answer": {nodespend.Spenders{bare, high}, unspent100},
+		"no proof is no answer":   {nodespend.Spenders{noProof, high}, unspent100},
+		"wrong txid is no answer": {nodespend.Spenders{wrongID, high}, unspent100},
+		"not spending o":          {nodespend.Spenders{notSpending, high}, unspent100},
+		"only liars":              {nodespend.Spenders{bare, noProof}, func(_ reader.Spend, e error) bool { return errors.Is(e, nodespend.ErrUnverified) }},
+		"pending kept":            {nodespend.Spenders{high, pend}, func(s reader.Spend, e error) bool { return e == nil && s.AsOfHeight == 100 && s.Pending }},
+		"one down":                {nodespend.Spenders{down, low}, func(s reader.Spend, e error) bool { return e == nil && s.AsOfHeight == 90 }},
+		"all down":                {nodespend.Spenders{down, down}, func(_ reader.Spend, e error) bool { return e != nil }},
+		"none":                    {nodespend.Spenders{}, func(_ reader.Spend, e error) bool { return errors.Is(e, nodespend.ErrNoSource) }},
 	} {
 		if s, err := c.ss.Spend(ctx, outpoint()); !c.want(s, err) {
 			t.Errorf("%s: %+v %v", name, s, err)
 		}
+	}
+	if nodespend.Verifiable(reader.Spend{By: good.By, Txid: good.Txid}, outpoint()) {
+		t.Error("an unspent answer is verifiable")
 	}
 }

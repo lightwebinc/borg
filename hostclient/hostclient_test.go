@@ -13,6 +13,8 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
+	"github.com/lightwebinc/bcommon/hostset"
+
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/hostclient"
 	"github.com/lightwebinc/borg/internal/readertest"
@@ -309,5 +311,89 @@ func TestChainNoProgress(t *testing.T) {
 	txs, err := client(srv).Chain(ctx, fx.A.Hall, fx.A.Origin)
 	if err != nil || len(txs) != 1 || len(f.asked) != 2 {
 		t.Fatalf("got %d tokens, %d questions, %v", len(txs), len(f.asked), err)
+	}
+}
+
+// One host spelled several ways counts once, for Clients and OriginsOf.
+func TestNormalize(t *testing.T) {
+	for in, want := range map[string]string{
+		"HTTPS://Host.Example.:443/":  "https://host.example",
+		"http://host.example:80":      "http://host.example",
+		"http://host.example:8080/x/": "http://host.example:8080/x",
+		" https://[2001:DB8::1]:443 ": "https://[2001:db8::1]",
+	} {
+		if got, err := hostclient.Normalize(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"ftp://h", "host.example", "https://", "https://u@h", "https://h?q=1", "%zz"} {
+		if _, err := hostclient.Normalize(bad); err == nil {
+			t.Errorf("%q normalized", bad)
+		}
+	}
+	if _, err := hostclient.Clients([]string{"https://a.example", "HTTPS://A.example.:443/"}, hostclient.Options{}); !errors.Is(err, hostclient.ErrFewHosts) {
+		t.Fatalf("one host twice: %v", err)
+	}
+	if _, err := hostclient.Clients([]string{"https://a.example", "ftp://b"}, hostclient.Options{}); err == nil {
+		t.Fatal("a bad base taken")
+	}
+	_, f, s := setup(t)
+	f.origins = []string{strings.Repeat("aa", 36)}
+	u := strings.Replace(s.URL, "http://", "HTTP://", 1) + "/"
+	cs := []*hostclient.Client{client(s), {Base: u}}
+	if _, err := hostclient.OriginsOf(ctx, cs, "h", []byte{2}, hostclient.Options{}); !errors.Is(err, hostclient.ErrFewHosts) || len(f.asked) != 1 {
+		t.Fatalf("one host twice: %v, asked %d", err, len(f.asked))
+	}
+}
+
+// A host that answers malformed is dropped, not fatal: the others' union
+// stands while Min is met. An answer over MaxOrigins is malformed.
+func TestOriginsOfMalformedHost(t *testing.T) {
+	_, f1, s1 := setup(t)
+	_, f2, s2 := setup(t)
+	_, f3, s3 := setup(t)
+	a := strings.Repeat("aa", 36)
+	f1.origins, f2.origins = []string{a}, []string{a}
+	f3.origins = []string{"zz"}
+	cs := []*hostclient.Client{client(s1), client(s3), client(s2)}
+	if got, err := hostclient.OriginsOf(ctx, cs, "h", []byte{2}, hostclient.Options{}); err != nil || len(got) != 1 {
+		t.Fatalf("got %x %v", got, err)
+	}
+	f3.origins = make([]string, hostclient.MaxOrigins+1)
+	for i := range f3.origins {
+		f3.origins[i] = a
+	}
+	if _, err := client(s3).Origins(ctx, "h", []byte{2}); !errors.Is(err, hostclient.ErrAnswer) {
+		t.Fatalf("over MaxOrigins: %v", err)
+	}
+	if _, err := hostclient.OriginsOf(ctx, cs[1:], "h", []byte{2}, hostclient.Options{}); !errors.Is(err, hostclient.ErrFewHosts) {
+		t.Fatalf("one good of two: %v", err)
+	}
+}
+
+// MaxAnswer bounds an answer even when HTTP is set, and one request
+// client serves every question.
+func TestMaxAnswerWithHTTP(t *testing.T) {
+	fx, _, srv := setup(t)
+	c := &hostclient.Client{Base: srv.URL, HTTP: &hostset.Client{MaxBody: 1 << 30}, MaxAnswer: 64}
+	if _, err := c.Chain(ctx, fx.A.Hall, fx.A.Origin); err == nil {
+		t.Fatal("an answer over MaxAnswer was read")
+	}
+	c = &hostclient.Client{Base: srv.URL, HTTP: &hostset.Client{MaxBody: 64}}
+	if _, err := c.Chain(ctx, fx.A.Hall, fx.A.Origin); err == nil {
+		t.Fatal("an answer over HTTP's MaxBody was read")
+	}
+	c = &hostclient.Client{Base: srv.URL, HTTP: &hostset.Client{}}
+	if txs, err := c.Chain(ctx, fx.A.Hall, fx.A.Origin); err != nil || len(txs) == 0 {
+		t.Fatalf("default bound: %d %v", len(txs), err)
+	}
+}
+
+// When no replica answers, Ask is an error, never an empty answer.
+func TestAskNoReplica(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	if _, err := (&hostclient.Client{Base: srv.URL}).Ask(ctx, hostclient.Question{Class: hostclient.ClassOrg, Hall: "h"}); err == nil {
+		t.Fatal("no replica, no error")
 	}
 }

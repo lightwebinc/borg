@@ -79,6 +79,9 @@ type Source struct {
 
 var _ reader.Spends = (*Source)(nil)
 
+// ErrUnverified is a "spent" answer without a spender the reader can check.
+var ErrUnverified = errors.New("nodespend: spender not verifiable")
+
 // ErrNoSource is a Source missing what it needs.
 var ErrNoSource = errors.New("nodespend: a spend source and the same backend's tip are required")
 
@@ -140,12 +143,15 @@ func (s *Source) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.S
 }
 
 // Spenders is several independent spend sources as one: every source is
-// asked. A mined spend any of them names wins (one with its transaction
-// first), since a spend stays spent and the reader judges the spender
-// itself; otherwise the "unspent" as of the highest block wins, so one
-// source that lags cannot hold the reader back, and one that cannot say
-// leaves the question to the others. Pending is kept if any source saw
-// an unmined spend.
+// asked, and one honest source is enough. A "spent" counts only when the
+// source hands over the spender the reader can check: a mined transaction
+// (with its Merkle path) whose txid is the one named and that spends the
+// outpoint. The first such answer wins, since a spend stays spent and the
+// reader verifies the proof itself. A "spent" without one is no answer, so
+// a source that lies cannot hide an honest "unspent". Otherwise the
+// "unspent" as of the highest block wins, so one source that lags cannot
+// hold the reader back. Pending is kept if any source saw an unmined
+// spend.
 type Spenders []reader.Spends
 
 // Spend implements reader.Spends.
@@ -159,13 +165,15 @@ func (ss Spenders) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader
 			errs = append(errs, err)
 			continue
 		}
+		if a.Spent {
+			if Verifiable(a, o) {
+				return a, nil
+			}
+			errs = append(errs, fmt.Errorf("%w: spender %x", ErrUnverified, a.Txid))
+			continue
+		}
 		pending = pending || a.Pending
-		switch {
-		case best == nil:
-			best = &a
-		case a.Spent && (!best.Spent || (best.By == nil && a.By != nil)):
-			best = &a
-		case !a.Spent && !best.Spent && a.AsOfHeight > best.AsOfHeight:
+		if best == nil || a.AsOfHeight > best.AsOfHeight {
 			best = &a
 		}
 	}
@@ -175,8 +183,21 @@ func (ss Spenders) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader
 		}
 		return reader.Spend{}, errors.Join(errs...)
 	}
-	if !best.Spent {
-		best.Pending = pending
-	}
+	best.Pending = pending
 	return *best, nil
+}
+
+// Verifiable reports whether a "spent" answer carries a spender the reader
+// can check: a transaction with a Merkle path, whose txid is the one named,
+// that spends o.
+func Verifiable(a reader.Spend, o [borgrec.OriginLen]byte) bool {
+	if !a.Spent || a.By == nil || a.By.MerklePath == nil || [32]byte(*a.By.TxID()) != a.Txid {
+		return false
+	}
+	for _, in := range a.By.Inputs {
+		if in.SourceTXID != nil && borgrec.Outpoint([32]byte(*in.SourceTXID), in.SourceTxOutIndex) == o {
+			return true
+		}
+	}
+	return false
 }

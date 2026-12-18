@@ -268,7 +268,7 @@ func (o *Org) Receiving(ctx context.Context, id [borgrec.GroupIDLen]byte) (*Rece
 	}
 	if tip.RotateEvery > 0 {
 		if !found || o.TipHeight < out.Began || uint64(o.TipHeight-out.Began) > tip.RotateEvery {
-			return out, ErrEpochAge
+			return nil, ErrEpochAge
 		}
 	}
 	return out, nil

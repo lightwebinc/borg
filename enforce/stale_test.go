@@ -144,3 +144,34 @@ func TestDeciderStaleNotOnNoReader(t *testing.T) {
 		t.Fatalf("no reader: %v %v", ok, err)
 	}
 }
+
+// A read that completes at an older tip, after a newer tip was verified
+// (a lagging host), never puts the older tip back: a subject revoked at
+// the newer tip does not stand stale on it.
+func TestDeciderStaleNotFromOlderRead(t *testing.T) {
+	f, r := fixture(t)
+	old, ro := fixture(t)
+	if old.A.Origin != f.A.Origin || old.A.Tip() != f.A.Tip() {
+		t.Fatal("fixtures differ")
+	}
+	t0 := now
+	d := &enforce.Decider{Reader: r, AllowFor: time.Nanosecond, DenyFor: time.Nanosecond, StaleFor: time.Hour, Now: func() time.Time { return t0 }}
+	if ok, _ := d.Allows(ctx, f.A.Hall, f.A.Origin, v2.Alice.Pub(), write); !ok {
+		t.Fatal("first")
+	}
+	f.A.Step(readertest.Dev, nil, []borgrec.Entry{f.E["bind/alice"]})
+	t0 = t0.Add(time.Second)
+	if ok, err := d.Allows(ctx, f.A.Hall, f.A.Origin, v2.Alice.Pub(), write); ok || err != nil {
+		t.Fatalf("unbound: %v %v", ok, err)
+	}
+	d.Reader = ro
+	t0 = t0.Add(time.Second)
+	if _, err := d.Allows(ctx, f.A.Hall, f.A.Origin, v2.Alice.Pub(), write); err != nil {
+		t.Fatalf("older read: %v", err)
+	}
+	old.W.SpendErr = errors.New("down")
+	t0 = t0.Add(time.Second)
+	if ok, err := d.Allows(ctx, f.A.Hall, f.A.Origin, v2.Alice.Pub(), write); ok || errors.Is(err, enforce.ErrStale) {
+		t.Fatalf("an older read put back a revoked allow: %v %v", ok, err)
+	}
+}

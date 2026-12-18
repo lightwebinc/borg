@@ -13,13 +13,16 @@ until 1.0, a minor release may change the configuration.
 - `hostclient`: the version 2 `ls_borg` questions over HTTP and BRC-22
   submission; a hall-bound client is a `reader.Host`; host lists refuse
   fewer than two independent bases unless the caller allows one;
-  `OriginsOf` is the union over hosts.
+  hosts count once by their normalized base; `OriginsOf` is the union over
+  the hosts that answered well; answers are bounded.
 - `nodespend`: a `reader.Spends` over a node's chain views, "unspent" as
-  of the block the node named before it was asked; `Spenders` for several.
+  of the block the node named before it was asked; `Spenders` for several,
+  where a "spent" counts only with a spender the reader can verify.
 - `reader`: a group's keys: `Open` and `OpenCurrent` (the member's side,
   with the receiving key checked to derive from the epoch key), `Wraps`,
   `Missing`, and `Receiving` (the sender's side, with the age limit).
-- `enforce`: `Decider.StaleFor` and `ErrStale`, with version 1's meaning.
+- `enforce`: `Decider.StaleFor` and `ErrStale`, with version 1's meaning;
+  a read at an older walk never replaces a newer one.
 - `e2e/`: the version 2 host module in the overlay-engine host, asked over
   HTTP through `hostclient` (`make engine-test`, in CI).
 

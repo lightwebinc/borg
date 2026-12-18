@@ -181,8 +181,12 @@ What a read does, and what it refuses:
   unresolved), for that long from the read that allowed it and only while
   no later tip of the organization has been verified: `Allows` then
   answers true with an error wrapping `ErrStale`. A completed deny, or a
-  read that verifies a later tip, ends it. Zero keeps none. `Forget` drops
-  them all; past `MaxCached` the caches are cleared.
+  read that verifies a later tip, ends it; a read that completes at an
+  older walk than one already verified (a lagging host) is not kept, as
+  `Reader` keeps the walk it holds. Zero keeps none. `Forget` drops them
+  all; past `MaxCached` the caches are cleared, the verified walks with
+  the allows, and an organization with no verified walk kept stands on no
+  allow.
 - Reasons: `allowed`, `not-held`, `ask` (a wildcard or a malformed
   permission), `no-org`, `unverified`, `rollback`, `unresolved` (the
   policy set), `halted` and `pending` (strict only), `no-reader`.
@@ -201,7 +205,11 @@ file.
 **`hostclient`**
 
 - `Client`: `Base` (one host's base URL), `HTTP` (a `hostset.Client`: its
-  policy picks among the replicas behind the base), `MaxAnswer`.
+  policy picks among the replicas behind the base, read once into the
+  Client's own request client), `MaxAnswer` (bounds every answer, whatever
+  `HTTP` allows). An answer carries at most `MaxOutputs` outputs, each
+  context at most `MaxContext` bytes; `Chain` reads at most `MaxPages`
+  pages and `MaxChain` bytes. No replica answering is an error.
   `ForHall(hall)` is a `Hall`, a `reader.Host`: `Transactions` asks the
   `token` class once per txid (voided tokens included), `Chain` reads the
   `path` class page by page (a hint), `Carrier` the `carrier` class, its
@@ -211,8 +219,14 @@ file.
   topic).
 - Plurality: `Clients(bases, Options)` and `Hosts(hall, bases, Options)`
   refuse fewer than `Options.Min` independent bases (`MinHosts`, 2, by
-  default; one only when the caller sets it), a base repeated counting
-  once. `OriginsOf` asks every client and answers the union; at least
+  default; one only when the caller sets it). Bases count by their
+  `Normalize` spelling (scheme and host lowercased, the host's trailing
+  dot and the default port dropped), so one host spelled twice counts
+  once. Distinct names can still be one operator: choosing names run by
+  independent operators is the caller's part. `OriginsOf` asks every
+  client once (by the same spelling) and answers the union of the hosts
+  that answered well; a host that fails or answers malformed (more than
+  `MaxOrigins` origins included) is unanswered and dropped, and at least
   `Min` must answer. A host that withholds is covered by another that
   answers; a host that names a false origin costs a read that finds
   nothing.
@@ -227,8 +241,14 @@ file.
   is asked, so "unspent" is as of a block the answer saw. A spender the
   proof source shows unmined is "unspent", `Pending`. `AssetTip` is a node
   asset API's best header, checked to hash to its hash.
-- `Spenders`: several sources as one, every one asked: a mined spend any
-  of them names wins, otherwise the "unspent" as of the highest block.
+- `Spenders`: several sources as one, every one asked, one honest source
+  enough. A "spent" counts only with a spender the reader can check
+  (`Verifiable`: a transaction with a Merkle path, the txid named, that
+  spends the outpoint), and the first such wins; a "spent" without one is
+  no answer (`ErrUnverified`), so a lying source cannot hide an honest
+  "unspent". Otherwise the "unspent" as of the highest block wins. Give
+  each source `Tx` and `Proofs`: a source without them answers no
+  checkable spend.
 
 **`module`**
 
