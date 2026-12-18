@@ -41,14 +41,21 @@ func cmdOrgUse(ctx context.Context, g *global, args []string) error {
 		return err
 	}
 	if cur, ok := e.s.Orgs[hall]; ok && cur != pos[0] {
-		return refused("this home already uses %s in %s", cur, hall)
+		// re-pointing is refused only from an organization that reads: one
+		// that never did (a typo, one not seen yet) is replaced
+		if c, err := hex.DecodeString(cur); err == nil && len(c) == borgrec.OriginLen {
+			if _, err := readOrg(ctx, e, hall, [borgrec.OriginLen]byte(c)); err == nil {
+				return refused("this home already uses %s in %s", cur, hall)
+			}
+		}
 	}
 	o := [borgrec.OriginLen]byte(raw)
-	if err := e.keep(hall, o); err != nil {
-		return err
-	}
+	// kept only once it reads: a wrong origin is never stored
 	org, err := readOrg(ctx, e, hall, o)
 	if err != nil {
+		return err
+	}
+	if err := e.keep(hall, o); err != nil {
 		return err
 	}
 	if p := engine2.Position(org.Walk.TipOrg.Signers, e.root.Pub()); p == 0 {

@@ -96,3 +96,27 @@ func TestNoSignerNoHalt(t *testing.T) {
 	d.want(0, "not a signer yet", "org", "use", r.origin())
 	d.want(exitRefused, "not a signer", "org", "halt", "-confirm", "HALT")
 }
+
+// TestOrgUseKeepsOnlyARead: an origin that does not read is not stored, so
+// the right one is taken next; one stored that never read is replaced; one
+// that reads is not.
+func TestOrgUseKeepsOnlyARead(t *testing.T) {
+	r := setup(t, true)
+	d := r.device("w:5")
+	bad := strings.Repeat("ab", 36)
+	d.want(exitIncomplete, "", "org", "use", bad)
+	d.want(0, "not a signer yet", "org", "use", r.origin())
+	d.want(exitRefused, "already uses", "org", "use", bad)
+
+	// a home whose stored origin never read (as an older borg kept it)
+	d2 := r.device("w:6")
+	s, err := readSettings(d2.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Orgs = map[string]string{testHall: bad}
+	if err := writeSettings(d2.home, s); err != nil {
+		t.Fatal(err)
+	}
+	d2.want(0, "not a signer yet", "org", "use", r.origin())
+}
