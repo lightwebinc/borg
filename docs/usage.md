@@ -111,6 +111,12 @@ root admits it.
 | `-take-lease` | move the home's lease to this host |
 | `-v` | verbose |
 
+**The spend source** must keep spent outputs for at least 1,008 blocks (the
+recovery window) plus margin. A node with shorter retention makes
+organizations older than its retention unreadable, and the reader fails
+closed. Teranode's default `global_blockHeightRetention` is 288 blocks,
+too short: set it to 2016 or more on a node borg reads.
+
 ## Fees
 
 Fees come from the wallet. A fee coin is a P2PKH output to a child of the

@@ -63,6 +63,13 @@ anchor (output 1) and recovery anchor (output 2). A carrier admits its
 record output. Tokens are never spent by the host's view: it learns spends
 only from tokens it admits.
 
+**The readers' spend source.** A host keeps no spend source; the readers of
+its halls do. The spend source must keep spent outputs for at least 1,008 blocks (the
+recovery window) plus margin. A node with shorter retention makes
+organizations older than its retention unreadable, and the reader fails
+closed. Teranode's default `global_blockHeightRetention` is 288 blocks,
+too short: set it to 2016 or more on a node borg reads.
+
 **Refusals.** Each refusal carries a reason label, the record rules' labels
 of the spec ([spec.md](spec.md), section 2 and each rule) and these of the host:
 
