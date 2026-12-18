@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/script"
@@ -56,6 +57,14 @@ func (h headers) IsValidRootForHeight(_ context.Context, root *chainhash.Hash, h
 }
 func (h headers) CurrentHeight(context.Context) (uint32, error) { return 1000, nil }
 
+// moving is headers with a tip the test moves.
+type moving struct {
+	headers
+	tip uint32
+}
+
+func (m *moving) CurrentHeight(context.Context) (uint32, error) { return m.tip, nil }
+
 // chain is a backend: what it holds, mined (with a proof) or not.
 type chain struct {
 	mined map[chainhash.Hash]uint32
@@ -63,6 +72,7 @@ type chain struct {
 	raw   map[chainhash.Hash][]byte
 	err   error
 	lie   bool // proofs at a height the headers do not hold
+	asked atomic.Int32
 }
 
 func newChain() *chain {
@@ -70,6 +80,7 @@ func newChain() *chain {
 }
 
 func (c *chain) Proof(_ context.Context, txid string) (*transaction.MerklePath, uint32, error) {
+	c.asked.Add(1)
 	if c.err != nil {
 		return nil, 0, c.err
 	}
@@ -106,11 +117,16 @@ func (c *chain) TxRaw(_ context.Context, txid string) ([]byte, error) {
 
 type broadcaster struct {
 	err   error
-	calls int
+	hang  bool // answers only when its context ends
+	calls atomic.Int32
 }
 
-func (b *broadcaster) Submit(context.Context, *transaction.Transaction) error {
-	b.calls++
+func (b *broadcaster) Submit(ctx context.Context, _ *transaction.Transaction) error {
+	b.calls.Add(1)
+	if b.hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return b.err
 }
 
@@ -132,6 +148,11 @@ func TestClassify(t *testing.T) {
 		{rpcErr(-26, "orphan transaction"), passing},
 		{rpcErr(-25, "bad-txns-inputs-missingorspent"), passing},
 		{rpcErr(-28, "loading block index"), passing},
+		{rpcErr(-26, "txn-mempool-conflict"), passing},
+		{rpcErr(-26, "mempool min fee not met"), passing},
+		{rpcErr(-26, "min relay fee not met"), passing},
+		{rpcErr(-26, "insufficient priority"), passing},
+		{rpcErr(-26, "too-long-mempool-chain"), passing},
 		{errors.New("dial tcp: connection refused"), passing},
 	} {
 		if got := classify(c.err); got != c.want {
@@ -155,13 +176,36 @@ func TestBroadcast(t *testing.T) {
 		{"one refuses, one down", []error{bad, down}, false, false},
 	} {
 		n := &Net{}
+		var bs []*broadcaster
 		for _, e := range c.errs {
-			n.Broadcasters = append(n.Broadcasters, &broadcaster{err: e})
+			b := &broadcaster{err: e}
+			bs = append(bs, b)
+			n.Broadcasters = append(n.Broadcasters, b)
 		}
 		err := n.Broadcast(ctx, x)
 		if (err == nil) != c.ok || errors.Is(err, engine2.ErrRefused) != c.refused {
 			t.Errorf("%s: %v", c.name, err)
 		}
+		for i, b := range bs {
+			if b.calls.Load() != 1 {
+				t.Errorf("%s: node %d asked %d times", c.name, i, b.calls.Load())
+			}
+		}
+	}
+	// every node, at once, each bounded: a hung node costs its timeout,
+	// not the broadcast, and the one that takes it after it still counts
+	hung := &broadcaster{hang: true}
+	n := &Net{Broadcasters: []Broadcaster{hung, &broadcaster{}, &broadcaster{hang: true}}, Timeout: 50 * time.Millisecond}
+	start := time.Now()
+	if err := n.Broadcast(ctx, x); err != nil {
+		t.Fatalf("one takes it, two hang: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("not in parallel, or no timeout: %v", d)
+	}
+	n.Broadcasters = []Broadcaster{hung}
+	if err := n.Broadcast(ctx, x); err == nil || errors.Is(err, engine2.ErrRefused) {
+		t.Fatalf("a timeout is passing: %v", err)
 	}
 	if err := (&Net{}).Broadcast(ctx, x); !errors.Is(err, ErrNoSource) {
 		t.Fatalf("no broadcaster: %v", err)
@@ -263,10 +307,12 @@ func TestSpentBy(t *testing.T) {
 	}
 }
 
-// host is a fake overlay host's /submit: it admits or not, or fails.
+// host is a fake overlay host's /submit: it admits or not, or fails
+// with status and body.
 type host struct {
 	admit  bool
 	status int
+	body   string
 	got    atomic.Int32
 	beef   atomic.Value
 }
@@ -277,6 +323,7 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.beef.Store(b)
 	if h.status != 0 {
 		w.WriteHeader(h.status)
+		_, _ = io.WriteString(w, h.body)
 		return
 	}
 	var topics []string
@@ -302,34 +349,119 @@ func hosts(t *testing.T, hs ...*host) []*hostclient.Client {
 	return out
 }
 
+// holds stubs held: the hosts whose URL it names hold everything.
+func holds(t *testing.T, hold func(base string) bool) {
+	old := held
+	held = func(_ context.Context, c *hostclient.Client, _ string, _ *transaction.Transaction, _ []*transaction.Transaction) (bool, error) {
+		return hold(c.Base), nil
+	}
+	t.Cleanup(func() { held = old })
+}
+
 func TestSubmit(t *testing.T) {
 	src := tx(7)
 	x := tx(8, src)
+	refusal := &host{status: 400, body: `{"error":"refused: borg: refused, step: borgrec: step does not follow its parent"}`}
+	missing := &host{status: 400, body: `{"error":"malformed: BEEF: missing previous transaction for 00"}`}
 	for _, c := range []struct {
 		name    string
 		hs      []*host
+		hold    bool // an empty answer is a duplicate
 		ok      bool
 		refused bool
 	}{
-		{"two admit", []*host{{admit: true}, {admit: true}}, true, false},
-		{"one admits, one not", []*host{{admit: true}, {}}, false, false},
-		{"none admits", []*host{{}, {}, {}}, false, true},
-		{"one admits, one down", []*host{{admit: true}, {status: 500}}, false, false},
-		{"none admits, too few answer", []*host{{}, {status: 500}}, false, false},
+		{"two admit", []*host{{admit: true}, {admit: true}}, false, true, false},
+		{"one admits, one not yet", []*host{{admit: true}, {}}, false, false, false},
+		{"none admits, none holds: not yet, never refused", []*host{{}, {}, {}}, false, false, false},
+		{"none admits, all hold it: a duplicate", []*host{{}, {}}, true, true, false},
+		{"one admits, one holds", []*host{{admit: true}, {}}, true, true, false},
+		{"two refuse", []*host{refusal, refusal}, false, false, true},
+		{"one refuses, one admits", []*host{refusal, {admit: true}}, false, false, false},
+		{"one refuses, one down", []*host{refusal, {status: 500}}, false, false, false},
+		{"two name a missing piece", []*host{missing, missing}, false, false, false},
+		{"two down", []*host{{status: 500}, {status: 503}}, false, false, false},
+		{"one admits, one down", []*host{{admit: true}, {status: 500}}, false, false, false},
 	} {
+		for _, h := range c.hs {
+			h.got.Store(0)
+		}
+		holds(t, func(string) bool { return c.hold })
 		n := &Net{Hosts: hosts(t, c.hs...)}
 		err := n.Submit(ctx, hall, x, src)
 		if (err == nil) != c.ok || errors.Is(err, engine2.ErrRefused) != c.refused {
 			t.Errorf("%s: %v", c.name, err)
 		}
 		for i, h := range c.hs {
-			if h.got.Load() != 1 {
-				t.Errorf("%s: host %d asked %d times", c.name, i, h.got.Load())
+			if h.got.Load() < 1 {
+				t.Errorf("%s: host %d not asked", c.name, i)
 			}
 		}
 	}
 	if err := (&Net{}).Submit(ctx, hall, x); !errors.Is(err, ErrNoSource) {
 		t.Fatalf("no hosts: %v", err)
+	}
+}
+
+func TestHostRefused(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("%w: h: status 400: refused: borg: refused, lock", hostclient.ErrHost), true},
+		{fmt.Errorf("%w: h: status 400: malformed: BEEF: missing previous transaction", hostclient.ErrHost), false},
+		{fmt.Errorf("%w: h: status 500: boom", hostclient.ErrHost), false},
+		{errors.New("status 400: not from a host"), false},
+		{fmt.Errorf("%w: h: no status", hostclient.ErrHost), false},
+	} {
+		if got := hostRefused(c.err); got != c.want {
+			t.Errorf("%v: %v", c.err, got)
+		}
+	}
+}
+
+// TestStatusKnownExpires: known on a source's word alone lasts KnownFor
+// blocks from when first seen; a broadcast taken restarts it.
+func TestStatusKnownExpires(t *testing.T) {
+	x := tx(11)
+	id := *x.TxID()
+	a := newChain()
+	a.known[id] = true
+	hd := &moving{headers: headers{}, tip: 100}
+	n := &Net{Headers: hd, Proofs: []nodeapi.ProofSource{a}, Known: []nodeapi.KnownSource{a}, KnownFor: 3,
+		Broadcasters: []Broadcaster{&broadcaster{}}}
+	known := func() bool {
+		st, err := n.Status(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Known
+	}
+	if !known() {
+		t.Fatal("first seen")
+	}
+	hd.tip = 102
+	if !known() {
+		t.Fatal("within KnownFor")
+	}
+	hd.tip = 103
+	if known() {
+		t.Fatal("past KnownFor and still known")
+	}
+	if err := n.Broadcast(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if !known() {
+		t.Fatal("a broadcast taken does not restart the clock")
+	}
+	hd.tip = 105
+	if !known() {
+		t.Fatal("the restarted clock ran out early")
+	}
+	// the default
+	n.KnownFor = 0
+	hd.tip = 103 + DefaultKnownFor
+	if known() {
+		t.Fatal("past DefaultKnownFor")
 	}
 }
 
@@ -341,9 +473,30 @@ func TestSubmitBEEF(t *testing.T) {
 	h1, h2 := &host{admit: true}, &host{admit: true}
 	a := newChain()
 	a.mined[*src.TxID()] = 300
-	n := &Net{Hosts: hosts(t, h1, h2), Proofs: []nodeapi.ProofSource{a}, Headers: headers{300: *src.TxID()}}
+	n := &Net{Hosts: hosts(t, h1, h2), Proofs: []nodeapi.ProofSource{a}, Headers: headers{300: *src.TxID(), 301: *x.TxID()}}
+	if err := n.Submit(ctx, hall, x, src, src); err != nil {
+		t.Fatal(err)
+	}
+	if a.asked.Load() != 2 {
+		t.Fatalf("%d proof lookups for two txids", a.asked.Load())
+	}
+	if b, _ := transaction.NewBeefFromBytes(h1.beef.Load().([]byte)); b.FindTransaction(x.TxID().String()).MerklePath != nil {
+		t.Fatal("an unmined transaction with a proof")
+	}
+	// mined: its own proof, and its source still with it
+	a.mined[*x.TxID()] = 301
 	if err := n.Submit(ctx, hall, x, src); err != nil {
 		t.Fatal(err)
+	}
+	mb, err := transaction.NewBeefFromBytes(h1.beef.Load().([]byte))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own := mb.FindTransaction(x.TxID().String()); own == nil || own.MerklePath == nil || own.MerklePath.BlockHeight != 301 {
+		t.Fatal("a mined transaction without its own proof")
+	}
+	if mb.FindTransaction(src.TxID().String()) == nil {
+		t.Fatal("a mined transaction without its source")
 	}
 	b, err := transaction.NewBeefFromBytes(h1.beef.Load().([]byte))
 	if err != nil {

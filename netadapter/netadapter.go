@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -46,9 +47,12 @@ type Broadcaster interface {
 // Net is engine2.Net over real backends. Every list is of independent
 // sources; each view needs at least one.
 type Net struct {
-	// Broadcasters are the nodes a mineable transaction goes to; one
-	// acceptance is enough.
+	// Broadcasters are the nodes a mineable transaction goes to, all of
+	// them at once; one acceptance is enough.
 	Broadcasters []Broadcaster
+	// Timeout bounds each node's answer to a broadcast; zero is
+	// DefaultTimeout.
+	Timeout time.Duration
 	// Hosts are a hall's independent hosts (hostclient.Clients); a
 	// submission counts once Min of them admit it.
 	Hosts []*hostclient.Client
@@ -67,7 +71,21 @@ type Net struct {
 	// Spends answer outpoints; only a verifiable, mined spender counts
 	// (nodespend.Spenders' rule), and its proof is checked here.
 	Spends nodespend.Spenders
+	// KnownFor is the blocks an unmined transaction stays Known on a
+	// Known source's word alone, from when this Net first saw it so;
+	// past them it is not known, so Confirm broadcasts it again. Zero is
+	// DefaultKnownFor.
+	KnownFor uint32
+
+	mu    sync.Mutex
+	since map[chainhash.Hash]uint32 // first height seen known, unmined
 }
+
+// Defaults of Net's zero fields.
+const (
+	DefaultTimeout  = 30 * time.Second
+	DefaultKnownFor = 6
+)
 
 var _ engine2.Net = (*Net)(nil)
 
@@ -85,8 +103,10 @@ const (
 
 // classify reads a node's answer. Already known or in the chain is an
 // acceptance. RPC_DESERIALIZATION_ERROR (-22) and RPC_VERIFY_REJECTED
-// (-26) refuse the bytes, unless the reason names missing inputs or an
-// orphan (a parent the node has not seen). Everything else, missing or
+// (-26) refuse the bytes, unless the reason names missing inputs, an
+// orphan (a parent the node has not seen), or the node's own state: a
+// mempool conflict, a fee below its floor, too little priority, a mempool
+// chain too long. Everything else, missing or
 // spent inputs (-25) included, is passing: a spent input is the chain's
 // state, not the bytes', and the engine proves a conflict itself.
 func classify(err error) int {
@@ -102,7 +122,10 @@ func classify(err error) int {
 	switch {
 	case code == -27, strings.Contains(msg, "already known"), strings.Contains(msg, "already in"):
 		return accepted
-	case strings.Contains(msg, "missing"), strings.Contains(msg, "orphan"):
+	case strings.Contains(msg, "missing"), strings.Contains(msg, "orphan"),
+		// the node's state, not the bytes: its mempool and fee floor
+		strings.Contains(msg, "conflict"), strings.Contains(msg, "fee"),
+		strings.Contains(msg, "priority"), strings.Contains(msg, "mempool chain"):
 		return passing
 	case code == -22, code == -26:
 		return refused
@@ -110,25 +133,41 @@ func classify(err error) int {
 	return passing
 }
 
-// Broadcast sends tx to every broadcaster: nil once one takes it,
-// ErrRefused when every one refuses its bytes, else a passing error.
+// Broadcast sends tx to every broadcaster at once, each bounded by
+// Timeout: nil when any takes it, ErrRefused when every one refuses its
+// bytes, else a passing error.
 func (n *Net) Broadcast(ctx context.Context, tx *transaction.Transaction) error {
 	if len(n.Broadcasters) == 0 {
 		return fmt.Errorf("%w: broadcast", ErrNoSource)
 	}
-	var errs []error
-	all := true
-	for _, b := range n.Broadcasters {
-		err := b.Submit(ctx, tx)
+	d := n.Timeout
+	if d <= 0 {
+		d = DefaultTimeout
+	}
+	errs := make([]error, len(n.Broadcasters))
+	var wg sync.WaitGroup
+	for i, b := range n.Broadcasters {
+		wg.Add(1)
+		go func(i int, b Broadcaster) {
+			defer wg.Done()
+			c, cancel := context.WithTimeout(ctx, d)
+			defer cancel()
+			errs[i] = b.Submit(c, tx)
+		}(i, b)
+	}
+	wg.Wait()
+	took, all := 0, true
+	for _, err := range errs {
 		switch classify(err) {
 		case accepted:
-			return nil
-		case refused:
-			errs = append(errs, err)
-		default:
+			took++
+		case passing:
 			all = false
-			errs = append(errs, err)
 		}
+	}
+	if took > 0 {
+		n.forget(*tx.TxID())
+		return nil
 	}
 	if all {
 		return fmt.Errorf("%w: %w", engine2.ErrRefused, errors.Join(errs...))
@@ -144,21 +183,32 @@ func (n *Net) min() int {
 }
 
 // beef is tx with its sources, each with its proof when a proof source
-// gives one (the hosts check a mined source by it).
+// gives one, tx's own included: the hosts admit a token only once it is
+// mined, on its own proof, and check its sources by theirs. Each txid is
+// looked up once.
 func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*transaction.Transaction) ([]byte, error) {
+	proofs := map[chainhash.Hash]*transaction.MerklePath{}
+	prove := func(t *transaction.Transaction) {
+		id := *t.TxID()
+		mp, seen := proofs[id]
+		if !seen {
+			mp, _, _ = n.proof(ctx, id)
+			proofs[id] = mp
+		}
+		t.MerklePath = mp
+	}
 	t, err := transaction.NewTransactionFromBytes(tx.Bytes())
 	if err != nil {
 		return nil, err
 	}
+	prove(t)
 	by := map[chainhash.Hash]*transaction.Transaction{}
 	for _, s := range sources {
 		c, err := transaction.NewTransactionFromBytes(s.Bytes())
 		if err != nil {
 			return nil, err
 		}
-		if mp, _, err := n.proof(ctx, *c.TxID()); err == nil {
-			c.MerklePath = mp
-		}
+		prove(c)
 		by[*c.TxID()] = c
 	}
 	for _, in := range t.Inputs {
@@ -166,17 +216,38 @@ func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*
 			in.SourceTransaction = by[*in.SourceTXID]
 		}
 	}
+	// a proven transaction's sources are merged by hand: the SDK stops at
+	// a proof, and the hosts still want each parent
 	b := transaction.NewBeefV1()
+	for _, in := range t.Inputs {
+		if in.SourceTransaction == nil {
+			continue
+		}
+		if _, err := b.MergeTransaction(in.SourceTransaction); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := b.MergeTransaction(t); err != nil {
 		return nil, err
 	}
 	return b.Bytes()
 }
 
+// Host answers to a submission.
+const (
+	admitted = iota // admitted now, or held already
+	pending         // not admitted, not refused: missing, unmined, failed
+	rejected        // the host refused the submission
+)
+
 // Submit sends tx, with its sources, to every host of hall at once: nil
-// once Min admit it. When at least Min hosts answered and none admitted
-// anything, it is ErrRefused (each judged the whole BEEF); otherwise a
-// passing error.
+// once Min hold it, ErrRefused once Min refuse it, else a passing error.
+//
+// The v2 host module refuses with a 4xx (ErrHost). An answer that admits
+// nothing is a duplicate it already holds, or one it cannot admit yet (a
+// token before its block, a parent unproven): held asks the host which.
+// A 4xx naming something missing, or a 5xx, is passing: the BEEF may lack
+// a proof a source had not given yet.
 func (n *Net) Submit(ctx context.Context, hall string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	if len(n.Hosts) == 0 {
 		return fmt.Errorf("%w: hosts", ErrNoSource)
@@ -187,8 +258,8 @@ func (n *Net) Submit(ctx context.Context, hall string, tx *transaction.Transacti
 	}
 	topic := borgrec.Topic(hall)
 	type answer struct {
-		admitted bool
-		err      error
+		class int
+		err   error
 	}
 	out := make([]answer, len(n.Hosts))
 	var wg sync.WaitGroup
@@ -197,29 +268,78 @@ func (n *Net) Submit(ctx context.Context, hall string, tx *transaction.Transacti
 		go func(i int, c *hostclient.Client) {
 			defer wg.Done()
 			s, err := c.Submit(ctx, []string{topic}, beef)
-			out[i] = answer{admitted: err == nil && len(s[topic].OutputsToAdmit) > 0, err: err}
+			switch {
+			case err != nil && hostRefused(err):
+				out[i] = answer{rejected, err}
+			case err != nil:
+				out[i] = answer{pending, err}
+			case len(s[topic].OutputsToAdmit) > 0:
+				out[i] = answer{admitted, nil}
+			default:
+				ok, herr := held(ctx, c, hall, tx, sources)
+				switch {
+				case herr != nil:
+					out[i] = answer{pending, herr}
+				case ok:
+					out[i] = answer{admitted, nil}
+				default:
+					out[i] = answer{pending, fmt.Errorf("netadapter: %s: not admitted yet", c.Base)}
+				}
+			}
 		}(i, c)
 	}
 	wg.Wait()
-	admitted, answered := 0, 0
+	count := [3]int{}
 	var errs []error
 	for _, a := range out {
+		count[a.class]++
 		if a.err != nil {
 			errs = append(errs, a.err)
-			continue
-		}
-		answered++
-		if a.admitted {
-			admitted++
 		}
 	}
 	switch {
-	case admitted >= n.min():
+	case count[admitted] >= n.min():
 		return nil
-	case admitted == 0 && answered >= n.min():
-		return fmt.Errorf("netadapter: %s: %d hosts admitted nothing: %w", tx.TxID(), answered, engine2.ErrRefused)
+	case count[rejected] >= n.min():
+		return fmt.Errorf("netadapter: %s: %d hosts refused it: %w: %w", tx.TxID(), count[rejected], engine2.ErrRefused, errors.Join(errs...))
 	}
-	return fmt.Errorf("netadapter: %s: %d of %d hosts admitted it: %w", tx.TxID(), admitted, n.min(), errors.Join(errs...))
+	return fmt.Errorf("netadapter: %s: %d of %d hosts hold it: %w", tx.TxID(), count[admitted], n.min(), errors.Join(errs...))
+}
+
+var hostStatus = regexp.MustCompile(`status (\d{3}): (.*)`)
+
+// hostRefused is a host's 4xx that names no missing piece.
+func hostRefused(err error) bool {
+	if !errors.Is(err, hostclient.ErrHost) {
+		return false
+	}
+	m := hostStatus.FindStringSubmatch(err.Error())
+	if m == nil || m[1][0] != '4' {
+		return false
+	}
+	return !strings.Contains(strings.ToLower(m[2]), "missing")
+}
+
+// held says whether the host holds tx already: a token by its txid, a
+// carrier by its commitment. A test seam.
+var held = func(ctx context.Context, c *hostclient.Client, hall string, tx *transaction.Transaction, sources []*transaction.Transaction) (bool, error) {
+	id := borgrec.Txid(tx)
+	if tx.LockTime != borgrec.CarrierLockTime {
+		o, err := c.Token(ctx, hall, id)
+		return o != nil, err
+	}
+	var tree *transaction.Transaction
+	for _, s := range sources {
+		if len(tx.Inputs) == 1 && s.TxID().IsEqual(tx.Inputs[0].SourceTXID) {
+			tree = s
+		}
+	}
+	car, err := borgrec.CheckCarrierTx(tx, tree)
+	if err != nil {
+		return false, nil
+	}
+	got, err := c.Carrier(ctx, hall, car.Head.Origin, car.Commitment)
+	return got != nil && borgrec.Txid(got) == id, err
 }
 
 // proof is the first proof a source gives that the headers hold; ErrNotMined
@@ -248,11 +368,14 @@ func (n *Net) proof(ctx context.Context, txid chainhash.Hash) (*transaction.Merk
 }
 
 // Status is mined (with its height) when a proof source gives a proof the
-// headers hold, else known when any Known source holds it. It is an error
+// headers hold, else known when any Known source holds it, for KnownFor
+// blocks: a transaction a source holds but no block takes is let go, so
+// Confirm sends it again (a broadcast taken restarts the clock). It is an error
 // only when no source of either view answered.
 func (n *Net) Status(ctx context.Context, txid chainhash.Hash) (engine2.TxStatus, error) {
 	_, h, err := n.proof(ctx, txid)
 	if err == nil {
+		n.forget(txid)
 		return engine2.TxStatus{Known: true, Mined: true, Height: h}, nil
 	}
 	answered := errors.Is(err, nodeapi.ErrNotMined)
@@ -264,7 +387,7 @@ func (n *Net) Status(ctx context.Context, txid chainhash.Hash) (engine2.TxStatus
 			continue
 		}
 		if ok {
-			return engine2.TxStatus{Known: true}, nil
+			return engine2.TxStatus{Known: n.stillKnown(ctx, txid)}, nil
 		}
 		answered = true
 	}
@@ -272,6 +395,40 @@ func (n *Net) Status(ctx context.Context, txid chainhash.Hash) (engine2.TxStatus
 		return engine2.TxStatus{}, fmt.Errorf("netadapter: status of %s: %w", txid, errors.Join(errs...))
 	}
 	return engine2.TxStatus{}, nil
+}
+
+// stillKnown starts txid's clock at the tip, or says whether it is still
+// running. Without a tip it stays known.
+func (n *Net) stillKnown(ctx context.Context, txid chainhash.Hash) bool {
+	if n.Headers == nil {
+		return true
+	}
+	tip, err := n.Headers.CurrentHeight(ctx)
+	if err != nil {
+		return true
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.since == nil {
+		n.since = map[chainhash.Hash]uint32{}
+	}
+	at, ok := n.since[txid]
+	if !ok {
+		n.since[txid] = tip
+		return true
+	}
+	k := n.KnownFor
+	if k == 0 {
+		k = DefaultKnownFor
+	}
+	return tip < at+k
+}
+
+// forget stops txid's clock.
+func (n *Net) forget(txid chainhash.Hash) {
+	n.mu.Lock()
+	delete(n.since, txid)
+	n.mu.Unlock()
 }
 
 // Transaction is txid's transaction from the first source holding it

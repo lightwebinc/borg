@@ -238,18 +238,25 @@ file.
 
 - `Net` implements the engine's `Net`; every view takes several
   independent sources.
-- `Broadcast`: to every `Broadcasters` node; one acceptance is enough
-  (already known or in the chain counts). `ErrRefused` only when every node
-  refuses the bytes (`-22`, or `-26` naming no missing input or orphan);
-  anything else is passing.
-- `Submit`: the transaction and its sources as one BEEF, each mined source
-  with its checked proof, to every host at once, under the hall's topic.
-  Accepted once `Min` hosts (default `hostclient.MinHosts`) admit an
-  output; `ErrRefused` when at least `Min` answered and none admitted
-  anything.
+- `Broadcast`: to every `Broadcasters` node at once, each bounded by
+  `Timeout` (default 30 s); one acceptance is enough (already known or in
+  the chain counts). `ErrRefused` only when every node refuses the bytes
+  (`-22`, or `-26` naming no missing input, orphan, mempool conflict, fee,
+  priority or mempool chain); anything else is passing.
+- `Submit`: the transaction and its sources as one BEEF, each with its
+  checked proof when mined, the transaction's own included (the v2 host
+  module admits a token only once it is mined, and wants its parents
+  still), to every host at once, under the hall's topic. Proofs are looked
+  up once per txid. A host counts as holding it when it admits an output,
+  or answers nothing admitted and then holds it by lookup (a duplicate:
+  a token by txid, a carrier by commitment). Accepted once `Min` hosts
+  (default `hostclient.MinHosts`) hold it; `ErrRefused` once `Min` refuse
+  it with a 4xx naming no missing piece; anything else is passing.
 - `Status`: mined (with its height) on the first proof the `Headers` hold,
-  else known when any `Known` source holds it; an error only when no source
-  of either view answered.
+  else known when any `Known` source holds it, for `KnownFor` blocks
+  (default 6) from when first seen: past them it is not known, so the
+  engine broadcasts it again; a broadcast taken restarts the clock. An
+  error only when no source of either view answered.
 - `Transaction`: the first source whose bytes hash to the txid; nil when
   none holds it.
 - `SpentBy`: through `nodespend.Spenders`: spent only with a mined spender
