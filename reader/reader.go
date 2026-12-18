@@ -171,6 +171,15 @@ type Org struct {
 	Faults []error
 
 	r *Reader
+	// path is the walk's tokens the read verified, spine then steps, with
+	// their heights: what an epoch's age is read from.
+	path []pathToken
+}
+
+type pathToken struct {
+	txid   [32]byte
+	height uint32
+	org    *borgrec.Org
 }
 
 // Root is the latest root token's txid and RootHeight its height: a verdict
@@ -245,6 +254,13 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 		return o, fmt.Errorf("%w: a token the fold needs is not held", ErrUnverified)
 	}
 	o.Sets = sets
+	for _, id := range append(append([][32]byte{}, w.Spine...), w.Steps...) {
+		if m, ok := v.txs[id]; ok {
+			if t, err := borgrec.ReadToken(m.tx); err == nil {
+				o.path = append(o.path, pathToken{txid: id, height: m.height, org: t.Org})
+			}
+		}
+	}
 	if err := r.hold(hall, origin, Held{Spine: w.Spine, Steps: w.Steps, Tip: w.Tip}); err != nil {
 		return o, err
 	}
