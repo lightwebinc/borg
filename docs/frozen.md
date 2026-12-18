@@ -69,7 +69,7 @@ is seen. The registry rows belong in bcommon's registry
 | Permission grammar and matching | | 13.2, 13.3 | `policy-v2`, `step-v2` |
 | Effective permissions | a role read whole or not at all; at most 8 kind 2 entries per role; `borg` permissions dropped | 13.4 | `policy-v2` |
 | Index page | keys 4 to 8; sizes 3,840 and 3,856; the HKDF; the additional data `hall \|\| origin`; entry keys and bounds; the canonical packing and the 36-block grid as defaults | 14 | `page-v2` |
-| Hall identifier | the grammar | 15 | |
+| Hall identifier | the grammar | 15 | `origin-v2` |
 | Organization name | `[hall, origin]` | 15 | `origin-v2` |
 | Lookup classes | `org`, `path`, `set`, `carrier`, `group`, each by `[hall, origin]`; `origins` by `[hall, key]` | 15 | with the host |
 | Bounds | every row of the bounds table | 16 | |

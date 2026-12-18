@@ -218,7 +218,12 @@ func TestOriginVectors(t *testing.T) {
 					}
 				}
 			default:
-				t.Fatal("a case this test does not read")
+				if !strings.HasPrefix(c.Name, "hall-") {
+					t.Fatal("a case this test does not read")
+				}
+				if v := verdict(borgrec.CheckHall(str(c.Input["hall"]))); v != c.Expect["verdict"] {
+					t.Fatalf("verdict %s, want %v", v, c.Expect["verdict"])
+				}
 			}
 		})
 	}

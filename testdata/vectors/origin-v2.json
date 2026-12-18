@@ -51,6 +51,141 @@
         "funding": "ok",
         "fundingOfAnotherKey": "lock"
       }
+    },
+    {
+      "name": "hall-shortest",
+      "input": {
+        "hall": "a_abcdefghij"
+      },
+      "expect": {
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "hall-longest",
+      "input": {
+        "hall": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_abcdefghij"
+      },
+      "expect": {
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "hall-inner-underscores",
+      "input": {
+        "hall": "my_big_org_abcdefghij"
+      },
+      "expect": {
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "hall-name-32-bytes",
+      "input": {
+        "hall": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_abcdefghij"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-empty-name",
+      "input": {
+        "hall": "_abcdefghij"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-name-leading-underscore",
+      "input": {
+        "hall": "_a_abcdefghij"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-name-trailing-underscore",
+      "input": {
+        "hall": "a__abcdefghij"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-name-double-underscore",
+      "input": {
+        "hall": "a__b_abcdefghij"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-name-digit",
+      "input": {
+        "hall": "a1_abcdefghij"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-name-upper",
+      "input": {
+        "hall": "A_abcdefghij"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-suffix-9",
+      "input": {
+        "hall": "a_abcdefghi"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-suffix-11",
+      "input": {
+        "hall": "a_abcdefghijk"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-suffix-upper",
+      "input": {
+        "hall": "a_abcdefghiJ"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-suffix-digit",
+      "input": {
+        "hall": "a_abcdefghi1"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
+    },
+    {
+      "name": "hall-no-underscore",
+      "input": {
+        "hall": "aabcdefghijk"
+      },
+      "expect": {
+        "verdict": "hall"
+      }
     }
   ]
 }
