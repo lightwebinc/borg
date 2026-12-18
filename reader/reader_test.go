@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/borg/borgrec"
@@ -138,7 +139,7 @@ func TestHostAnswersOldTip(t *testing.T) {
 	f := newFixture(t)
 	f.W.Withhold(f.A.Tip())
 	o, err := f.reader().Read(ctx, f.A.Hall, f.A.Origin)
-	if !errors.Is(err, reader.ErrUnverified) || o.Status != borgrec.StatusUnverified {
+	if !errors.Is(err, reader.ErrUnverified) || !errors.Is(err, reader.ErrNotYet) || o.Status != borgrec.StatusUnverified {
 		t.Fatalf("got %s %v", o.Status, err)
 	}
 	f.W.SendTx = true // the spend source gives the bytes: live again
@@ -165,11 +166,16 @@ func TestSpendSourceFreshness(t *testing.T) {
 			if !c.ok && !errors.Is(err, reader.ErrUnverified) {
 				t.Fatalf("got %v", err)
 			}
+			// a lagging source catches up; one on another chain does not
+			if !c.ok && errors.Is(err, reader.ErrNotYet) == c.fork {
+				t.Fatalf("not yet %v for fork %v: %v", !c.fork, c.fork, err)
+			}
 		})
 	}
 	f := newFixture(t)
 	f.W.SpendErr = errors.New("down")
-	if _, err := f.reader().Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := f.reader().Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) ||
+		!errors.Is(err, reader.ErrNoAnswer) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("no spend source: %v", err)
 	}
 }
@@ -207,7 +213,7 @@ func TestRollbackRefused(t *testing.T) {
 	g.W.Tip = g.W.Height(g.A.Tip()) - 1
 	r2 := g.reader()
 	r2.Memory = r.Memory
-	if _, err := r2.Read(ctx, g.A.Hall, g.A.Origin); !errors.Is(err, reader.ErrRollback) {
+	if _, err := r2.Read(ctx, g.A.Hall, g.A.Origin); !errors.Is(err, reader.ErrRollback) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("got %v", err)
 	}
 	if h, _ := r.Memory.Held(f.A.Hall, f.A.Origin); h.Tip != f.A.Tip() {
@@ -237,7 +243,7 @@ func TestDescentForwardAndResume(t *testing.T) {
 func TestOriginSpenderOfAnotherOrg(t *testing.T) {
 	f := newFixture(t)
 	r := f.reader()
-	if _, err := r.Read(ctx, f.A.Hall, f.B.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := r.Read(ctx, f.A.Hall, f.B.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := r.Read(ctx, f.A.Hall, borgrec.Outpoint(v2.Label("nothing"), 0)); !errors.Is(err, reader.ErrNoOrg) {
@@ -361,8 +367,47 @@ func TestSpendBytesOfAnotherTx(t *testing.T) {
 	r := f.reader()
 	r.Spends = swapSpends{Spends: r.Spends, at: borgrec.Outpoint(borgrec.Txid(f.A.Tx[1]), borgrec.VoutToken), tx: parent}
 	f.W.Withhold(f.A.Tip())
-	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// withProof is tx with a Merkle path to a block at height that holds it
+// alone: the world's own form of proof, at a height of the caller's.
+func withProof(t *testing.T, tx *transaction.Transaction, height uint32) *transaction.Transaction {
+	t.Helper()
+	c, err := transaction.NewTransactionFromBytes(tx.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, yes := chainhash.Hash(borgrec.Txid(c)), true
+	c.MerklePath = transaction.NewMerklePath(height, [][]*transaction.PathElement{{{Offset: 0, Hash: &h, Txid: &yes}}})
+	return c
+}
+
+// A proof that does not verify against the reader's headers fails a check
+// and is no wait; a proof above the reader's header tip is: its headers
+// catch up.
+func TestBadProofIsNotAWait(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		height func(f fixture) uint32
+		notYet bool
+	}{
+		{"below-the-tip", func(f fixture) uint32 { return f.W.Height(f.A.Tip()) - 1 }, false},
+		{"above-the-tip", func(f fixture) uint32 { return f.W.Tip + 1 }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			r := f.reader()
+			at := borgrec.Outpoint(borgrec.Txid(f.A.Tx[0]), borgrec.VoutToken)
+			r.Spends = swapSpends{Spends: r.Spends, at: at, tx: withProof(t, f.A.Tx[1], c.height(f))}
+			f.W.Withhold(f.A.Tip())
+			_, err := r.Read(ctx, f.A.Hall, f.A.Origin)
+			if !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) != c.notYet {
+				t.Fatalf("got %v, want not yet %v", err, c.notYet)
+			}
+		})
 	}
 }
 
@@ -449,13 +494,13 @@ func TestMisattributedSpender(t *testing.T) {
 	f.A.RootStep([]borgrec.Entry{f.E["bind/alice"]}, nil)
 	r := f.reader()
 	r.Spends = misattributed{Spends: r.Spends, o: borgrec.Outpoint(borgrec.Txid(f.A.Tx[0]), borgrec.VoutAnchor), with: borgrec.Txid(f.A.Tx[1])}
-	if o, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || o.Status != borgrec.StatusUnverified {
+	if o, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) || o.Status != borgrec.StatusUnverified {
 		t.Fatalf("got %v", err)
 	}
 	// The origin itself, misattributed to a transaction that does not
 	// spend it.
 	r.Spends = misattributed{Spends: f.W.Spends(), o: f.A.Origin, with: borgrec.Txid(f.A.Tx[1])}
-	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("origin: %v", err)
 	}
 }

@@ -83,6 +83,11 @@ func checkWalk(t *testing.T, o *reader.Org, err error, want walkWant) {
 		if !errors.Is(err, reader.ErrUnverified) || o.Status != borgrec.StatusUnverified {
 			t.Fatalf("want unverified, got %v %v", o.Status, err)
 		}
+		// every unverified vector is a token withheld or not yet deep:
+		// no evidence fails, so the answer is to wait
+		if !errors.Is(err, reader.ErrNotYet) {
+			t.Fatalf("want not yet, got %v", err)
+		}
 		return
 	}
 	if err != nil {

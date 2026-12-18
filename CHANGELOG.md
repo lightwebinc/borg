@@ -126,6 +126,18 @@ until 1.0, a minor release may change the configuration.
   exit code, with a waiting token noted. `principalchain.Mint` uses a
   chain tree an earlier failed Mint left with no token on it, rather than
   build and pay for a second one.
+- A read the reader could not answer yet (`reader: unverified`: a spend
+  the node still holds, a token not yet mined, deep or with the hosts, a
+  spend source a block behind) made `borg index` exit 2, and `borg org`
+  folded every failed read into exit 3, a rollback or a proof that fails
+  included. The reader now says which: `reader.ErrNotYet` (only a later
+  block or the hosts catching up is missing; nothing failed a check) or
+  `reader.ErrNoAnswer` (the headers or the spend source did not answer),
+  each with `ErrUnverified`. Both the index and the org verbs exit 3 on
+  `ErrNotYet`, 2 on `ErrNoAnswer`, and 1 on a rollback or evidence that
+  fails a check (a proof that does not verify against the headers below
+  their tip, a spender of another chain or of another outpoint, an
+  "unspent" on blocks that are not the reader's).
 - An image built for arm64 carried amd64 binaries (the published
   image is amd64 only). The builder stage set defaults on `TARGETOS`
   and `TARGETARCH`, which replace the platform BuildKit passes. The

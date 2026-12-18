@@ -168,3 +168,11 @@ replaced by the node: a header that does not check is an error.
 incomplete (sent, not yet seen back, or a token pending; or journaled and
 not yet taken by the network, such as a node that has not seen a fee
 coin's parent yet: `borg confirm` sends it again).
+
+A read of the organization follows the same rule. One the reader cannot
+answer yet (a token not yet mined, deep or with the hosts, a spend the
+node still holds, a spend source a block behind) exits 3: run `borg
+confirm` (or `borg index confirm`) after the next block and again. One
+whose evidence fails a check (a rollback, a proof that does not verify
+against the home's headers, a spender of another chain) exits 1: waiting
+does not mend it. Headers or a spend source that do not answer exit 2.

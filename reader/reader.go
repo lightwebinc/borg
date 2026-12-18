@@ -104,6 +104,15 @@ var (
 	ErrRollback = errors.New("reader: the answer does not descend from the chain held")
 	// ErrUnverified: the read has no positive answer where it needs one.
 	ErrUnverified = errors.New("reader: unverified")
+	// ErrNotYet comes with ErrUnverified when the read lacks only what a
+	// later block or the hosts catching up gives: a transaction not yet
+	// mined, held or deep enough, a proof above the reader's header tip,
+	// an "unspent" not yet fresh. Nothing the read was given failed a
+	// check. Ask again after the next block.
+	ErrNotYet = errors.New("reader: no answer yet")
+	// ErrNoAnswer comes with ErrUnverified when the reader's own headers
+	// or its spend source did not answer at all.
+	ErrNoAnswer = errors.New("reader: the headers or the spend source did not answer")
 	// ErrUnresolved: a set the question needs is unresolved after the tip.
 	ErrUnresolved = errors.New("reader: the set is unresolved")
 	// ErrBehind: a group read older than the highest gseq or epoch this
@@ -188,8 +197,10 @@ func (o *Org) Root() ([32]byte, uint32) { return o.Walk.Root(), o.Walk.RootHeigh
 
 // Read walks the organization [hall, origin] to its canonical tip and folds
 // its state. An unverified walk is returned with Status unverified and an
-// error wrapping ErrUnverified; a walk that does not descend from the one
-// the reader held is ErrRollback, and the reader keeps what it held.
+// error wrapping ErrUnverified, and also ErrNotYet when only time is
+// missing (no evidence failed a check) or ErrNoAnswer when the headers or
+// the spend source did not answer; a walk that does not descend from the
+// one the reader held is ErrRollback, and the reader keeps what it held.
 func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLen]byte) (*Org, error) {
 	if r.Spends == nil || r.Headers == nil {
 		return nil, ErrNoReader
@@ -197,7 +208,7 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 	r.init()
 	tip, err := r.Headers.CurrentHeight(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: headers: %v", ErrUnverified, err)
+		return nil, fmt.Errorf("%w: %w: headers: %v", ErrUnverified, ErrNoAnswer, err)
 	}
 	v := &view{ctx: ctx, r: r, tip: tip, txs: map[[32]byte]mined{}, spends: map[[borgrec.OriginLen]byte]spendAnswer{}}
 	o := &Org{Hall: hall, Origin: origin, TipHeight: tip, Status: borgrec.StatusUnverified, r: r}
@@ -206,11 +217,11 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 	// which, and Walk judges it.
 	first, err := r.Spends.Spend(ctx, origin)
 	if err != nil {
-		return o, fmt.Errorf("%w: the origin's spend: %v", ErrUnverified, err)
+		return o, fmt.Errorf("%w: %w: the origin's spend: %v", ErrUnverified, ErrNoAnswer, err)
 	}
 	if !first.Spent {
 		if !v.freshUnspent(first) {
-			return o, fmt.Errorf("%w: the origin's spend answer is not fresh", ErrUnverified)
+			return o, v.unanswered("the origin's spend answer is not fresh")
 		}
 		return o, ErrNoOrg
 	}
@@ -227,12 +238,12 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 
 	firstID, ok := v.spender(first, origin)
 	if !ok {
-		return o, fmt.Errorf("%w: the origin's spender is not held or does not verify", ErrUnverified)
+		return o, v.unanswered("the origin's spender is not held or does not verify")
 	}
 	w := borgrec.Walk(v, firstID)
 	o.Walk, o.Status, o.Faults = w, w.Status, append(o.Faults, v.faults...)
 	if w.Status == borgrec.StatusUnverified {
-		return o, ErrUnverified
+		return o, v.unanswered("the walk has no answer past a token")
 	}
 	if w.TipOrg == nil || w.TipOrg.Hall != hall || w.TipOrg.Origin != origin {
 		o.Status = borgrec.StatusUnverified
@@ -251,7 +262,7 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 	sets, ok := borgrec.NewFolder(v).After(w.Tip)
 	if !ok {
 		o.Status = borgrec.StatusUnverified
-		return o, fmt.Errorf("%w: a token the fold needs is not held", ErrUnverified)
+		return o, v.unanswered("a token the fold needs is not held")
 	}
 	o.Sets = sets
 	for _, id := range append(append([][32]byte{}, w.Spine...), w.Steps...) {

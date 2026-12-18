@@ -167,6 +167,15 @@ func TestIndexWaitsForHosts(t *testing.T) {
 		if err := x.done(g, fmt.Errorf("read: %w", reader.ErrNoOrg), nil); !errors.As(err, &ee) || ee.code != exitIncomplete {
 			t.Fatalf("a read before the block: %v, want exit 3", err)
 		}
+		// the reader with no answer yet (a spend the node still holds) is
+		// the wait too; a rollback is not, and keeps its code (1)
+		notYet := fmt.Errorf("%w: the walk has no answer past a token: %w", reader.ErrUnverified, reader.ErrNotYet)
+		if err := x.done(g, notYet, nil); !errors.As(err, &ee) || ee.code != exitIncomplete {
+			t.Fatalf("a read with no answer yet: %v, want exit 3", err)
+		}
+		if err := x.done(g, reader.ErrRollback, nil); err != reader.ErrRollback || code(g, err) != exitRefused {
+			t.Fatalf("a rollback while a token waits: %v", err)
+		}
 	})
 	paid := fees()
 	// again before the coins are there: the tree is sent again, "missing
