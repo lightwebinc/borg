@@ -1,8 +1,11 @@
 package state2
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -195,5 +198,68 @@ func TestNotWritten(t *testing.T) {
 	_ = j.Close()
 	if err := j.Add(Entry{Kind: KindTree}, tx(4)); !errors.Is(err, ErrNotWritten) || !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed: %v", err)
+	}
+}
+
+// TestOneWriter: a journal is open in one place at a time. A second Open,
+// here or in another process, is ErrInUse until the first closes; then it
+// opens, and the lines it appends follow the first's.
+func TestOneWriter(t *testing.T) {
+	if p := os.Getenv("STATE2_HOLD"); p != "" {
+		// the other process: hold the journal until stdin closes
+		j, err := Open(p)
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = os.Stdout.WriteString("held\n")
+		_, _ = io.ReadAll(os.Stdin)
+		_ = j.Close()
+		os.Exit(0)
+	}
+	p := filepath.Join(t.TempDir(), "j")
+	j := open(t, p)
+	if err := j.Add(Entry{Kind: KindTree}, tx(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(p); !errors.Is(err, ErrInUse) {
+		t.Fatalf("second open here: %v, want ErrInUse", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestOneWriter$")
+	cmd.Env = append(os.Environ(), "STATE2_HOLD="+p)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || line != "held\n" {
+		_ = in.Close()
+		_ = cmd.Wait()
+		t.Fatalf("the other process: %q %v", line, err)
+	}
+	if _, err := Open(p); !errors.Is(err, ErrInUse) {
+		t.Fatalf("open while another process holds it: %v, want ErrInUse", err)
+	}
+	_ = in.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the other process: %v", err)
+	}
+	j = open(t, p)
+	defer func() { _ = j.Close() }()
+	if err := j.Add(Entry{Kind: KindTree}, tx(2)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(j.List(nil)); n != 2 {
+		t.Fatalf("%d entries after reopen, want 2", n)
 	}
 }

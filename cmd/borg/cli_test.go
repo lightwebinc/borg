@@ -48,13 +48,68 @@ type world struct {
 	elsewhere map[string]bool
 	// spender, when set for an outpoint, is the transaction named as its spender
 	spender map[string][32]byte
+	// hold, when set, keeps what is broadcast in the mempool until mine,
+	// and the hosts take a token only as a node-backed host does: once it
+	// is submitted, mined (index.TokenNeeds' shape).
+	hold bool
+	pool []*transaction.Transaction
+	// late, while set, keeps every new fee coin from the node until see:
+	// a wallet's payment not yet there. A transaction spending one, or one
+	// the node answered so, is "missing inputs".
+	late   bool
+	unseen map[chainhash.Hash]bool
+	// fees counts the fee coins paid
+	fees int
+}
+
+func (x *world) pooled(id [32]byte) *transaction.Transaction {
+	for _, tx := range x.pool {
+		if borgrec.Txid(tx) == id {
+			return tx
+		}
+	}
+	return nil
+}
+
+// mine is one block of the mempool, in the order it was sent.
+func (x *world) mine() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, tx := range x.pool {
+		id := borgrec.Txid(tx)
+		x.txs[id] = tx
+		x.w.Mine(tx, x.w.Tip+1)
+		if _, err := borgrec.ReadToken(tx); err == nil {
+			x.w.Withhold(id)
+		}
+	}
+	x.pool = nil
+	x.w.Tip++
+	x.sync()
+}
+
+// see brings every fee coin to the node.
+func (x *world) see() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.late, x.unseen = false, map[chainhash.Hash]bool{}
+}
+
+// missing says an input of tx is not at the node.
+func (x *world) missing(tx *transaction.Transaction) bool {
+	for _, in := range tx.Inputs {
+		if in.SourceTXID != nil && x.unseen[*in.SourceTXID] {
+			return true
+		}
+	}
+	return false
 }
 
 func newWorld(t *testing.T, n int) *world {
 	w := readertest.New()
 	w.Tip = 100
 	w.SendTx = true
-	x := &world{w: w, txs: map[[32]byte]*transaction.Transaction{}}
+	x := &world{w: w, txs: map[[32]byte]*transaction.Transaction{}, unseen: map[chainhash.Hash]bool{}}
 	for i := 0; i < n; i++ {
 		h := borgtest.NewHTTPHost(w)
 		t.Cleanup(h.Close)
@@ -98,23 +153,38 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	id := borgrec.Txid(tx)
-	if _, ok := x.txs[id]; ok {
+	if _, ok := x.txs[id]; ok || x.pooled(id) != nil {
 		return nil
 	}
+	if x.missing(tx) {
+		// it is not at the node; what spends it is not either
+		x.unseen[chainhash.Hash(id)] = true
+		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
+	}
+	delete(x.unseen, chainhash.Hash(id))
 	if x.unsent > 0 {
 		x.unsent--
 		x.refused = append(x.refused, tx)
 		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
 	}
 	// first spender wins, as a node's mempool
-	for other, o := range x.txs {
+	all := append([]*transaction.Transaction(nil), x.pool...)
+	for _, o := range x.txs {
+		all = append(all, o)
+	}
+	for _, o := range all {
 		for _, a := range o.Inputs {
 			for _, b := range tx.Inputs {
 				if a.SourceTXID != nil && b.SourceTXID != nil && *a.SourceTXID == *b.SourceTXID && a.SourceTxOutIndex == b.SourceTxOutIndex {
+					other := borgrec.Txid(o)
 					return fmt.Errorf("txn-mempool-conflict with %x", other[:4])
 				}
 			}
 		}
+	}
+	if x.hold {
+		x.pool = append(x.pool, tx)
+		return nil
 	}
 	x.txs[id] = tx
 	x.w.Mine(tx, x.w.Tip+1)
@@ -125,10 +195,13 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 func (x *world) Submit(_ context.Context, _ string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if tx.LockTime == borgrec.CarrierLockTime {
+	if tx.LockTime == borgrec.CarrierLockTime || x.hold {
 		if err := x.w.Submit(tx, sources...); err != nil {
 			return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
 		}
+	}
+	if x.hold {
+		x.w.Release(borgrec.Txid(tx))
 	}
 	x.sync()
 	return nil
@@ -140,13 +213,16 @@ func (x *world) Status(_ context.Context, id chainhash.Hash) (engine2.TxStatus, 
 	if _, ok := x.txs[[32]byte(id)]; ok {
 		return engine2.TxStatus{Known: true, Mined: true, Height: x.w.Height([32]byte(id))}, nil
 	}
-	return engine2.TxStatus{}, nil
+	return engine2.TxStatus{Known: x.pooled([32]byte(id)) != nil}, nil
 }
 
 func (x *world) Transaction(_ context.Context, id chainhash.Hash) (*transaction.Transaction, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.txs[[32]byte(id)], nil
+	if tx := x.txs[[32]byte(id)]; tx != nil {
+		return tx, nil
+	}
+	return x.pooled([32]byte(id)), nil
 }
 
 func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
@@ -171,6 +247,8 @@ func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chai
 // coins funds fees with fresh P2PKH coins.
 type coins struct {
 	k *ec.PrivateKey
+	// x hears of each coin (world.late, world.fees)
+	x *world
 }
 
 // coinSeq numbers every fee coin of the test binary: a coin named by the
@@ -187,6 +265,14 @@ func (c *coins) Fee(context.Context) (mint.Input, *script.Script, error) {
 	u := script.Script{script.Op0}
 	src.AddInput(&transaction.TransactionInput{SourceTXID: &id, SequenceNumber: 0xffffffff, UnlockingScript: &u})
 	src.AddOutput(&transaction.TransactionOutput{Satoshis: 100000, LockingScript: lock})
+	if c.x != nil {
+		c.x.mu.Lock()
+		c.x.fees++
+		if c.x.late {
+			c.x.unseen[*src.TxID()] = true
+		}
+		c.x.mu.Unlock()
+	}
 	un, _ := p2pkh.Unlock(c.k, nil)
 	return mint.Input{Tx: src, Vout: 0, Unlocker: un}, lock, nil
 }
@@ -224,7 +310,7 @@ func newRig(t *testing.T) *rig {
 		if err != nil {
 			return nil, err
 		}
-		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: &coins{k: priv(9)}}, nil
+		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: &coins{k: priv(9), x: x}}, nil
 	}
 	return &rig{t: t, x: x, home: filepath.Join(t.TempDir(), "home")}
 }

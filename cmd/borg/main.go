@@ -95,6 +95,8 @@ the organization (the wallet's identity key is its root):
                                 a device joins another's index; prints its key
   index admit <device key> -app-home DIR
                                 on the root's device: admit a paired device
+  index confirm -app-home DIR   send what the spine holds unsent, confirm what
+                                was sent (every index verb does this first)
   close -confirm CLOSE          close the chain: no signers, every set empty
 
   version                       print the version
@@ -320,6 +322,8 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 			return cmdIndexPair(ctx, g, rest)
 		case "admit":
 			return cmdIndexAdmit(ctx, g, rest)
+		case "confirm":
+			return cmdIndexConfirm(ctx, g, rest)
 		}
 	case "bind":
 		return cmdBind(ctx, g, args)

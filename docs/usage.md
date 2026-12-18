@@ -87,10 +87,27 @@ kept there too.
 | `index record -app-home DIR -app A -unit U -key KEY -label L` | queue a unit |
 | `index pair "<hall> <origin>" -app-home DIR` | a device with its own wallet joins another's index; prints its key |
 | `index admit <device key> -app-home DIR` | on a device of the root's wallet: admit a paired device |
+| `index confirm -app-home DIR` | send what the spine holds unsent, confirm what was sent |
 
 A second device on the root's wallet joins by itself on its first step. A
 device with another wallet pairs with the code `index show` prints, and the
 root admits it.
+
+Every index verb first sends what the spine holds unsent (a tree whose fee
+coin had not yet reached the node, a token that waited for its block) and
+confirms what was sent, as `confirm` does for a home. The hosts take a
+token only once it is mined; until then they read the organization as it
+was before it. So while the spine holds a token the hosts have not taken,
+an index verb that left one waiting, or failed only because the hosts do
+not hold it yet, exits 3: run it again after the next block. Any other
+error keeps its own exit code. Nothing is built on the organization
+meanwhile, and a mint waiting there is not made again. A transaction no
+node takes for 6 blocks (an input that never arrives) is given up, with a
+notice, and what rests on it with it.
+
+A journal (the home's, or the spine of an application home) is open in one
+process at a time: a second `borg` on the same home or application home is
+refused until the first exits.
 
 ## Global flags
 

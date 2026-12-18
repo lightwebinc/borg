@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -10,11 +12,13 @@ import (
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 
+	"github.com/lightwebinc/bcommon/contextkey"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/principal"
 
 	"github.com/lightwebinc/borg/internal/engine2"
 	"github.com/lightwebinc/borg/principalchain"
+	"github.com/lightwebinc/borg/reader"
 )
 
 // The index verbs drive bcommon principal, the organization of one every
@@ -90,7 +94,142 @@ func openIndex(ctx context.Context, g *global, appHome, name string) (*indexEnv,
 		x.close()
 		return nil, err
 	}
+	// the keys a rebuild needs are held before the first resend, which
+	// comes before anything that would hold them (Mint, Admit, Commit)
+	dev, err := storedDevice(ctx, e, appHome, name)
+	if err == nil {
+		err = x.c.Hold(x.p.Root, dev)
+	}
+	if err != nil {
+		g.say("borg: keys for a rebuild: %v", err)
+	}
 	return x, nil
+}
+
+// storedDevice is the device key principal keeps in the application home:
+// the key it stores for a device on the root's wallet, or the member key
+// of a paired device, derived again from the root key it kept. nil before
+// principal has one. bcommon principal has no accessor for it, so this
+// reads its state file (borg-principal-<name>.json) as principal writes
+// it.
+func storedDevice(ctx context.Context, e *env, appHome, name string) (*ec.PrivateKey, error) {
+	b, err := os.ReadFile(filepath.Join(appHome, "borg-principal-"+name+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var s struct {
+		Device string `json:"device"`
+		Paired bool   `json:"paired"`
+		Root   string `json:"root"`
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
+	}
+	if s.Device != "" {
+		raw, err := hex.DecodeString(s.Device)
+		if err != nil || len(raw) != 32 {
+			return nil, errors.New("the stored device key is not one")
+		}
+		k, _ := ec.PrivateKeyFromBytes(raw)
+		return k, nil
+	}
+	if !s.Paired || s.Root == "" {
+		return nil, nil
+	}
+	raw, err := hex.DecodeString(s.Root)
+	if err != nil {
+		return nil, err
+	}
+	root, err := ec.PublicKeyFromBytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	l, err := contextkey.BorgMember(root)
+	if err != nil {
+		return nil, err
+	}
+	k, err := contextkey.Derive(ctx, e.w, Originator, l)
+	if err != nil {
+		return nil, err
+	}
+	return k.Private, nil
+}
+
+// resend sends what the spine journal holds unsent and runs its
+// confirmation pass, as borg confirm does for a home: a tree the node had
+// not taken (its fee coin not there yet) goes again, as built, and a token
+// that waited for its block goes to the hosts. The index verbs are the
+// spine's only driver, so each one does this first; without it a waiting
+// token never reaches the hosts, and a device that asks them finds no
+// organization. It returns how many it confirmed mined and what did not
+// go (passing: the verb goes on).
+func (x *indexEnv) resend(ctx context.Context) (int, error) {
+	rerr := x.c.Resend(ctx)
+	n, cerr := x.c.Confirm(ctx)
+	return n, errors.Join(rerr, cerr)
+}
+
+// done is a verb's answer. While the spine holds a token the hosts have
+// not taken (unsent, or waiting for its block), they read the
+// organization as it was before it. A verb that left one waiting, or
+// failed only on that view (a read right after a mint finds no
+// organization yet; ErrWaiting), is incomplete (exit 3), to run again
+// after the next block. Any other error keeps its own exit code, and the
+// waiting token is noted. note is resend's answer, the reason a token
+// still waits.
+func (x *indexEnv) done(g *global, err, note error) error {
+	w := x.c.Waiting()
+	if len(w) == 0 {
+		if note != nil {
+			g.say("borg: resend: %v", note)
+		}
+		return err
+	}
+	msg := fmt.Sprintf("%d token(s) of the index not yet with the hosts (unsent, or waiting for a block): run borg index step after the next block", len(w))
+	if err != nil && !waiting(err) {
+		if note != nil {
+			msg += ": " + note.Error()
+		}
+		g.say("borg: %s", msg)
+		return err
+	}
+	for _, e := range []error{err, note} {
+		if e != nil {
+			msg += ": " + e.Error()
+		}
+	}
+	return incomplete("%s", msg)
+}
+
+// waiting says err is what a read or a build answers while a token waits:
+// the hosts do not hold it yet.
+func waiting(err error) bool {
+	for _, w := range []error{principalchain.ErrWaiting, principalchain.ErrNoState, engine2.ErrUnsent, engine2.ErrPending, reader.ErrNoOrg} {
+		if errors.Is(err, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// cmdIndexConfirm resends what the spine holds unsent and confirms what
+// was sent, as borg confirm for a home.
+func cmdIndexConfirm(ctx context.Context, g *global, args []string) error {
+	fs, home, name := indexFlags(g, "index confirm")
+	if err := positional(fs, args, 0); err != nil {
+		return err
+	}
+	x, err := openIndex(ctx, g, *home, *name)
+	if err != nil {
+		return err
+	}
+	defer x.close()
+	n, note := x.resend(ctx)
+	_, _ = fmt.Fprintf(x.e.stdout, "confirmed %d\n", n)
+	return x.done(g, nil, note)
 }
 
 // cmdIndexStep runs one step: find, mint or join the organization, and
@@ -105,13 +244,11 @@ func cmdIndexStep(ctx context.Context, g *global, args []string, show bool) erro
 		return err
 	}
 	defer x.close()
-	if err := x.p.Step(ctx); err != nil {
-		return err
+	_, note := x.resend(ctx)
+	if err := x.p.Step(ctx); err != nil || !show {
+		return x.done(g, err, note)
 	}
-	if !show {
-		return nil
-	}
-	return x.print(ctx)
+	return x.done(g, x.print(ctx), note)
 }
 
 func (x *indexEnv) print(ctx context.Context) error {
@@ -202,13 +339,14 @@ func cmdIndexPair(ctx context.Context, g *global, args []string) error {
 		return err
 	}
 	defer x.close()
+	_, note := x.resend(ctx)
 	if err := x.p.Step(ctx); err != nil {
-		return err
+		return x.done(g, err, note)
 	}
 	if d := x.p.Device(); d != nil {
 		_, _ = fmt.Fprintf(x.e.stdout, "device %x: on the root's device run borg index admit %x\n", d.Compressed(), d.Compressed())
 	}
-	return nil
+	return x.done(g, nil, note)
 }
 
 // cmdIndexAdmit, on a device of the root, names a paired device a signer
@@ -235,18 +373,19 @@ func cmdIndexAdmit(ctx context.Context, g *global, args []string) error {
 		return err
 	}
 	defer x.close()
+	_, note := x.resend(ctx)
 	if err := x.p.Step(ctx); err != nil {
-		return err
+		return x.done(g, err, note)
 	}
 	hall, o, ok := x.p.Organization()
 	if !ok {
 		return incomplete("no organization yet: run borg index step after the next block")
 	}
 	if err := x.c.Admit(ctx, hall, o, x.p.Root, d); err != nil {
-		return err
+		return x.done(g, err, note)
 	}
 	_, _ = fmt.Fprintf(x.e.stdout, "admitted %x\n", raw)
-	return nil
+	return x.done(g, nil, note)
 }
 
 func positional(fs *flag.FlagSet, args []string, n int) error {

@@ -2451,3 +2451,49 @@ func TestCarrierOnUnsentTree(t *testing.T) {
 		t.Fatalf("carrier is %q", ent.Status)
 	}
 }
+
+// TestUnsentVoidedAfterBlocks: an entry no node takes ("missing inputs":
+// an input that never arrives) and whose inputs no spend view names
+// another spender of starts a clock at the tip on its first refusal. Once
+// RebroadcastAfter blocks pass with no node taking it, it is void with a
+// notice, and so is what spends it; before then it stays built.
+func TestUnsentVoidedAfterBlocks(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	d.height = 100
+	e := newEngine(t, d)
+	e.Tip, e.RebroadcastAfter = d.tip, 3
+	var voided []string
+	e.Notify = func(n Notice) {
+		if n.What == "void" {
+			voided = append(voided, n.Txid)
+		}
+	}
+	d.fail = errMissing
+	tx, err := e.ChainTree(ctx, keys(t, 1), 1)
+	if !errors.Is(err, ErrUnsent) || tx == nil {
+		t.Fatalf("first send: %v", err)
+	}
+	id := tx.TxID().String()
+	if ent, _, _ := e.J.Get(id); ent.Status != state2.Built || ent.At != 100 {
+		t.Fatalf("after the first refusal: %+v, want built at 100", ent)
+	}
+	d.height = 102
+	_ = e.Resend(ctx)
+	if ent, _, _ := e.J.Get(id); ent.Status != state2.Built {
+		t.Fatalf("void after 2 blocks: %q", ent.Status)
+	}
+	d.height = 103
+	if err := e.Resend(ctx); !errors.Is(err, ErrRefused) {
+		t.Fatalf("resend after 3 blocks: %v, want ErrRefused", err)
+	}
+	if ent, _, _ := e.J.Get(id); ent.Status != state2.Void {
+		t.Fatalf("status %q after 3 blocks with no node taking it, want void", ent.Status)
+	}
+	if len(voided) != 1 || voided[0] != id {
+		t.Fatalf("void notices %v", voided)
+	}
+	if len(e.J.Unsent()) != 0 {
+		t.Fatalf("still unsent: %+v", e.J.Unsent())
+	}
+}

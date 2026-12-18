@@ -41,7 +41,9 @@ import (
 // and Commit count such a token as sent and return success: the token is
 // journaled, and building it again would only conflict with it. Resend
 // answers ErrWaiting (errors.Is) while one waits, and sends it once it
-// is mined.
+// is mined. While this journal holds a token of an organization the hosts
+// have not taken, Admit, Close and Commit on it answer ErrWaiting and
+// build nothing: the hosts read the chain as it was before that token.
 var ErrWaiting = engine2.ErrUnmined
 
 // sent is SendToken's answer with a token waiting for its block counted
@@ -151,6 +153,79 @@ func (c *Chain) Resend(ctx context.Context) error { return c.e.Resend(ctx) }
 // Confirm is the engine's confirmation pass.
 func (c *Chain) Confirm(ctx context.Context) (int, error) { return c.e.Confirm(ctx) }
 
+// Waiting is the tokens this journal holds that the hosts have not yet
+// taken: unsent, waiting for their block, or mined and not yet hosted.
+// Until they are taken the hosts read the chain as it was before them.
+func (c *Chain) Waiting() []state2.Entry {
+	var out []state2.Entry
+	for _, e := range c.j.Unsent() {
+		if e.Kind == state2.KindToken {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// waitingOn is ErrWaiting when this journal holds a token of [hall,
+// origin] the hosts have not yet taken. The hosts' view lags it: a token
+// built on what they read now would spend the same parent as the one
+// waiting, and lose to it.
+func (c *Chain) waitingOn(hall string, origin [borgrec.OriginLen]byte) error {
+	o := hex.EncodeToString(origin[:])
+	for _, e := range c.Waiting() {
+		if e.Hall == hall && e.Origin == o {
+			return fmt.Errorf("principalchain: token %s of %s %s: %w", e.Txid, hall, o, ErrWaiting)
+		}
+	}
+	return nil
+}
+
+// spareChainTree is a live chain tree of rk in this journal whose origin
+// output no live entry spends.
+func (c *Chain) spareChainTree(rk *engine2.Keys) (*transaction.Transaction, bool) {
+	spent := map[string]bool{}
+	for _, e := range c.j.List(func(e state2.Entry) bool { return e.Status != state2.Void && e.Hex != "" }) {
+		if _, tx, ok := c.j.Get(e.Txid); ok && tx != nil {
+			for _, in := range tx.Inputs {
+				if in.SourceTXID != nil {
+					spent[fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex)] = true
+				}
+			}
+		}
+	}
+	for _, e := range c.j.Trees("chain:" + hex.EncodeToString(rk.Pub())) {
+		if _, tx, ok := c.j.Get(e.Txid); ok && tx != nil && !spent[e.Txid+":0"] {
+			return tx, true
+		}
+	}
+	return nil, false
+}
+
+// minted is the origin of a seq 0 token of root in hall that this journal
+// holds and the hosts have not yet taken: a mint already made, which a
+// second Mint returns instead of paying for another.
+func (c *Chain) minted(hall string, root []byte) (principal.Origin, bool) {
+	for _, e := range c.Waiting() {
+		if e.Hall != hall || e.Seq != 0 {
+			continue
+		}
+		_, tx, ok := c.j.Get(e.Txid)
+		if !ok || tx == nil || len(tx.Outputs) == 0 || tx.Outputs[0].LockingScript == nil {
+			continue
+		}
+		t, err := borgrec.ReadTokenScript(*tx.Outputs[0].LockingScript)
+		if err != nil || !bytes.Equal(t.Org.Org, root) {
+			continue
+		}
+		o, err := principal.ParseOrigin(e.Origin)
+		if err != nil {
+			continue
+		}
+		return o, true
+	}
+	return principal.Origin{}, false
+}
+
 func (c *Chain) min() int {
 	if c.o.Min <= 0 {
 		return principal.MinHosts
@@ -191,6 +266,32 @@ func (c *Chain) rootKeys(k *contextkey.Key) (*engine2.Keys, error) {
 	return ks, nil
 }
 
+// Hold keeps keys for rebuilds before anything is sent: the root key (a
+// wallet or a private key) and device keys. Resend rebuilds a journaled
+// token whose parent was replaced (a twin adopted) with the keys that
+// signed it; one this process has not seen waits (errNoKey). A process
+// that resends before it mints, admits or commits (borg's index verbs)
+// holds its keys first, or such a token would wait for ever. A nil root
+// is skipped.
+func (c *Chain) Hold(root *contextkey.Key, devices ...*ec.PrivateKey) error {
+	if root != nil {
+		if _, err := c.rootKeys(root); err != nil {
+			return err
+		}
+	}
+	for _, d := range devices {
+		if d == nil {
+			continue
+		}
+		dk, err := engine2.FromPrivate(d)
+		if err != nil {
+			return err
+		}
+		c.hold(dk)
+	}
+	return nil
+}
+
 // hold keeps ks for rebuilds.
 func (c *Chain) hold(ks *engine2.Keys) {
 	c.mu.Lock()
@@ -215,10 +316,14 @@ func (c *Chain) read(ctx context.Context, hall string, origin principal.Origin) 
 		return nil, err
 	}
 	if org.Walk == nil || org.Walk.TipOrg == nil || org.Sets == nil {
-		return nil, fmt.Errorf("principalchain: %s %s: no verified state", hall, origin)
+		return nil, fmt.Errorf("%w: %s %s", ErrNoState, hall, origin)
 	}
 	return org, nil
 }
+
+// ErrNoState is an organization the reader walked to no verified state:
+// on a token not yet mined, as a rule.
+var ErrNoState = errors.New("principalchain: no verified state")
 
 // tx is a transaction of hall: from the journal when this home built it,
 // else from the first host holding it, its txid checked.
@@ -410,9 +515,18 @@ func (c *Chain) Mint(ctx context.Context, m principal.Mint) (principal.Origin, e
 	if err != nil {
 		return principal.Origin{}, err
 	}
-	ctree, err := c.e.ChainTree(ctx, rk, 1)
-	if err != nil {
-		return principal.Origin{}, err
+	if o, ok := c.minted(m.Hall, rk.Pub()); ok {
+		return o, nil
+	}
+	// A chain tree an earlier Mint left with no token on it (it failed
+	// after the tree) is used again rather than paid for twice. A tree the
+	// node did not take yet (its fee coin not yet there: "missing inputs")
+	// is journaled, and Resend sends it: the mint goes on, on it.
+	ctree, ok := c.spareChainTree(rk)
+	if !ok {
+		if ctree, err = c.e.ChainTree(ctx, rk, 1); err != nil && !errors.Is(err, engine2.ErrUnsent) {
+			return principal.Origin{}, err
+		}
 	}
 	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
 	ent, err := c.grant(ctx, m.Hall, origin, rk, m.Device, true)
@@ -436,7 +550,10 @@ func (c *Chain) Mint(ctx context.Context, m principal.Mint) (principal.Origin, e
 	if err != nil {
 		return principal.Origin{}, err
 	}
-	if err := sent(c.e.SendToken(ctx, m.Hall, origin, first, ctree)); err != nil {
+	// The seq 0 token spends only its own fresh tree, so no other token
+	// races it: one the node did not take yet (its tree not there yet) is
+	// as sent as one waiting for its block. Resend sends it.
+	if err := sent(c.e.SendToken(ctx, m.Hall, origin, first, ctree)); err != nil && !errors.Is(err, engine2.ErrUnsent) {
 		return principal.Origin{}, err
 	}
 	return principal.Origin(origin), nil
@@ -470,6 +587,9 @@ func (c *Chain) Admit(ctx context.Context, hall string, origin principal.Origin,
 	}
 	rk, err := c.rootKeys(root)
 	if err != nil {
+		return err
+	}
+	if err := c.waitingOn(hall, origin); err != nil {
 		return err
 	}
 	org, err := c.read(ctx, hall, origin)
@@ -514,6 +634,9 @@ func (c *Chain) Admit(ctx context.Context, hall string, origin principal.Origin,
 func (c *Chain) Close(ctx context.Context, hall string, origin principal.Origin, root *contextkey.Key) error {
 	rk, err := c.rootKeys(root)
 	if err != nil {
+		return err
+	}
+	if err := c.waitingOn(hall, origin); err != nil {
 		return err
 	}
 	org, err := c.read(ctx, hall, origin)
