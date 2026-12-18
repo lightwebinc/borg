@@ -131,7 +131,12 @@ func cmdOrgResume(ctx context.Context, g *global, args []string) error {
 			}
 		}
 		rec.Signers = keep
-		o.notes = append(o.notes, fmt.Sprintf("dropped  %x", k))
+		// a dropped signer (the device that halted the chain) leaves every
+		// group (a new epoch each) and the roll, in the same resume
+		if err := o.leaveAll(ctx, k); err != nil {
+			return err
+		}
+		o.notes = append(o.notes, fmt.Sprintf("dropped  %x: out of every group and the roll", k))
 	}
 	if len(rec.Signers) == 0 {
 		rec.Quorum = 0
@@ -230,6 +235,8 @@ func cmdOrgRecover(ctx context.Context, g *global, args []string) error {
 		}
 		root = nk.Pub()
 		o.after = func() error { return e.setWallet(*to) }
+	} else {
+		g.say("borg: notice: the root goes back to this wallet's key %x; if that key is compromised, recover with -to-wallet URL instead", root)
 	}
 	st, err := o.stateAt(ctx, pid)
 	if err != nil {

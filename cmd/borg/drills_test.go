@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"strings"
@@ -104,7 +105,7 @@ func TestHaltAndResume(t *testing.T) {
 func TestRecoverToSelf(t *testing.T) {
 	r := setup(t, true)
 	r.want(exitRefused, "not the recovery key", "org", "recover", "-recovery-wallet", "w:6")
-	r.must("org", "recover", "-recovery-wallet", "w:2", "-new-recovery", key(6))
+	r.want(0, "the root goes back to this wallet's key", "org", "recover", "-recovery-wallet", "w:2", "-new-recovery", key(6))
 	r.x.blocks(borgrec.RecoveryConfirmations)
 	o := r.show()
 	has(t, o, "recovery "+key(6), "root     "+key(1))
@@ -207,4 +208,66 @@ func TestBindings(t *testing.T) {
 	}
 	r.must("unbind", kind2)
 	hasNot(t, r.must("policy", "list"), "kind 2")
+}
+
+// TestResumeDropsSignerEverywhere: the device that halted the chain is
+// dropped by the resume, and with it from every group (a new epoch, no
+// wrap to it) and the roll.
+func TestResumeDropsSignerEverywhere(t *testing.T) {
+	ctx := context.Background()
+	r := setup(t, true)
+	r.must("device", "pair", "-device-wallet", "w:5", "-group", "vault")
+	tip := r.tip()
+	thief := transaction.NewTransaction()
+	u := script.Script{script.Op0}
+	thief.AddInput(&transaction.TransactionInput{SourceTXID: &tip, SourceTxOutIndex: borgrec.VoutToken, SequenceNumber: 0xffffffff, UnlockingScript: &u})
+	thief.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: &u})
+	if err := r.x.Broadcast(ctx, thief); err != nil {
+		t.Fatal(err)
+	}
+	r.x.blocks(1)
+	r.must("org", "resume", "-base", tip.String(), "-drop-signer", key(5))
+	r.x.blocks(1)
+	o := r.show()
+	has(t, o, "status   live", "roll     1 grants")
+	hasNot(t, o, "signer   "+key(5))
+	hasNot(t, r.must("group", "list"), key(5))
+
+	var origin string
+	for _, l := range strings.Split(o, "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "origin" {
+			origin = f[1]
+		}
+	}
+	raw, err := hex.DecodeString(origin)
+	if err != nil || len(raw) != borgrec.OriginLen {
+		t.Fatalf("origin %q in:\n%s", origin, o)
+	}
+	org, err := r.x.w.Reader().Read(ctx, testHall, [borgrec.OriginLen]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := org.GroupIDs()
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("groups %v %v", ids, err)
+	}
+	st, err := org.Group(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Tip.Epoch < 2 {
+		t.Fatalf("epoch %d: the drop began no epoch", st.Tip.Epoch)
+	}
+	ws, err := org.Wraps(ctx, ids[0], st.Tip.Epoch)
+	if err != nil || len(ws) == 0 {
+		t.Fatalf("wraps %v %v", ws, err)
+	}
+	five, _ := hex.DecodeString(key(5))
+	for _, w := range ws {
+		for _, k := range w.Record.Recipients() {
+			if bytes.Equal(k, five) {
+				t.Fatal("the dropped signer has a wrap of the new epoch")
+			}
+		}
+	}
 }
