@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,7 +260,11 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 		if !ok {
 			return nil, usage("settle %q: want rpc:URL", u)
 		}
-		n.Broadcasters = append(n.Broadcasters, &publish.RPCSettler{RPC: &nodeapi.RPC{URL: rpc, ID: Originator}})
+		r, err := rpcClient(rpc, os.Getenv)
+		if err != nil {
+			return nil, err
+		}
+		n.Broadcasters = append(n.Broadcasters, &publish.RPCSettler{RPC: r})
 	}
 	amount := s.FeeAmount
 	if amount == 0 {
@@ -535,4 +540,22 @@ func cmdHallNew(g *global, args []string) error {
 	g.out("topic    %s", borgrec.Topic(h))
 	g.out("BORG_HALLS=%s", h)
 	return nil
+}
+
+// rpcClient is a node RPC client for a -settle URL. Credentials come from
+// the URL's userinfo, else BORG_RPC_USER and BORG_RPC_PASS. The userinfo is
+// taken off the URL, so no log line or error carries it.
+func rpcClient(raw string, getenv func(string) string) (*nodeapi.RPC, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, usage("settle: want rpc:http[s]://host:port/")
+	}
+	r := &nodeapi.RPC{ID: Originator, User: getenv("BORG_RPC_USER"), Pass: getenv("BORG_RPC_PASS")}
+	if u.User != nil {
+		r.User = u.User.Username()
+		r.Pass, _ = u.User.Password()
+		u.User = nil
+	}
+	r.URL = u.String()
+	return r, nil
 }

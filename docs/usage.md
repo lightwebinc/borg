@@ -63,7 +63,7 @@ without its reveal in a transparent organization (R145); `close` without
 | `-min N` | hosts that must take a submission (default 2) |
 | `-chain SPEC` | the chain view (`asset:URL`, `woc:main`, ...) |
 | `-header-url SPEC` | the header source every proof is checked against |
-| `-settle URLS` | nodes to broadcast to: `rpc:URL`, comma separated |
+| `-settle URLS` | nodes to broadcast to: `rpc:URL`, comma separated. RPC basic auth comes from `BORG_RPC_USER` and `BORG_RPC_PASS`, or from the URL (`rpc:http://user:pass@host:port/`, then kept in `borg.json`); it never appears in output |
 | `-fee-amount N` | satoshis one wallet payment for fees brings in (default 2000) |
 | `-timeout DUR` | per request (default 30s) |
 | `-devchain` | a home on a local devchain: trusts its native header source through its asset API |
