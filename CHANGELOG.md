@@ -5,6 +5,12 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Added
+
+- `internal/engine2` and `internal/state2`: wallet-signed builders for every
+  version 2 token shape and carrier, fees and change through bcommon `mint`,
+  and a journaled home spine that resends after a crash.
+
 ### Changed
 
 - **Version 2 of the contract** ([docs/spec.md](docs/spec.md)). One chain

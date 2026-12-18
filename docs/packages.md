@@ -184,6 +184,16 @@ file.
 A host mounts it as it mounts any module on bcommon's contract, and hands
 the managers the submission's bytes (`module.WithSubmission`).
 
+## Internal: the version 2 engine
+
+Not part of the supported surface; the tools and the principal client use
+them.
+
+| Package | What it does |
+| --- | --- |
+| `internal/engine2` | Builds and signs every version 2 transaction: the chain tree and carrier funding trees, the first token, a step, a root step, a resume, a recovery token, a close, and carriers. Every signature is a wallet call (`CreateSignature` on a BRC-42 child under `[1, "borg organisation"]`, counterparty anyone). Token inputs come first and the fee input last; the token's outputs come first and change last, through bcommon `mint` and the caller's `Funder`. A carrier carries no fee: it is never mined. It journals what it builds before it sends it, and `Resend` sends the same bytes after a crash. It asks hosts only through `reader.Host`, and sends through `Net` (`Broadcast` to the network, `Submit` to a hall's hosts) |
+| `internal/state2` | The home's spine: an append-only JSON-lines journal of trees, tokens and carriers and their status (built, sent, mined, void). A torn last line is cut off when the file opens; any other bad line refuses the file. After a failed fsync it refuses every later write until reopened |
+
 ## Versions
 
 The packages are versioned by the repository's tags, as plain semantic
