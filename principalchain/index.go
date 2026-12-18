@@ -367,7 +367,7 @@ func (c *Chain) Commit(ctx context.Context, hall string, origin principal.Origin
 	if err != nil {
 		return err
 	}
-	sendErr := c.e.SendToken(ctx, hall, org.Origin, st, tip)
+	sendErr := sent(c.e.SendToken(ctx, hall, org.Origin, st, tip))
 	// a loss is proven by the tip's spender, whatever the send answered
 	if by, spent, err := c.o.Net.SpentBy(ctx, *tip.TxID(), borgrec.VoutToken); err == nil && spent && by != *st.TxID() {
 		return fmt.Errorf("%w: the tip went to %s", ErrLostRace, by)

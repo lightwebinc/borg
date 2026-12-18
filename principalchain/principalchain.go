@@ -36,6 +36,23 @@ import (
 	"github.com/lightwebinc/borg/reader"
 )
 
+// ErrWaiting is a token the network took that the hosts get once it
+// mines (they admit a token only with its own proof). Mint, Admit, Close
+// and Commit count such a token as sent and return success: the token is
+// journaled, and building it again would only conflict with it. Resend
+// answers ErrWaiting (errors.Is) while one waits, and sends it once it
+// is mined.
+var ErrWaiting = engine2.ErrUnmined
+
+// sent is SendToken's answer with a token waiting for its block counted
+// as sent.
+func sent(err error) error {
+	if errors.Is(err, ErrWaiting) {
+		return nil
+	}
+	return err
+}
+
 // Name is the organization name a principal's chain carries.
 const Name = "principal"
 
@@ -126,8 +143,9 @@ func (c *Chain) Journal() *state2.Journal { return c.j }
 // Shut closes the journal.
 func (c *Chain) Shut() error { return c.j.Close() }
 
-// Resend sends what the journal holds unsent (after a crash), and Confirm
-// runs the confirmation pass: a service calls both now and then.
+// Resend sends what the journal holds unsent (after a crash, or a token
+// waiting for its block: ErrWaiting until it mines), and Confirm runs the
+// confirmation pass: a service calls both now and then.
 func (c *Chain) Resend(ctx context.Context) error { return c.e.Resend(ctx) }
 
 // Confirm is the engine's confirmation pass.
@@ -418,7 +436,7 @@ func (c *Chain) Mint(ctx context.Context, m principal.Mint) (principal.Origin, e
 	if err != nil {
 		return principal.Origin{}, err
 	}
-	if err := c.e.SendToken(ctx, m.Hall, origin, first, ctree); err != nil {
+	if err := sent(c.e.SendToken(ctx, m.Hall, origin, first, ctree)); err != nil {
 		return principal.Origin{}, err
 	}
 	return principal.Origin(origin), nil
@@ -441,7 +459,7 @@ func (c *Chain) rootStep(ctx context.Context, org *reader.Org, rk *engine2.Keys,
 	if err != nil {
 		return err
 	}
-	return c.e.SendToken(ctx, org.Hall, org.Origin, rs, tip, anchor)
+	return sent(c.e.SendToken(ctx, org.Hall, org.Origin, rs, tip, anchor))
 }
 
 // Admit names device a signer with DevicePermissions and grants it, in one

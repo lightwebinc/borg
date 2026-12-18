@@ -77,6 +77,15 @@ type settings struct {
 	// Orgs are the organizations this home made, by hall: the origin in
 	// hex.
 	Orgs map[string]string `json:"orgs,omitempty"`
+	// NextWallet is the wallet the home takes once a handover or a
+	// recovery token mines.
+	NextWallet *nextWallet `json:"next_wallet,omitempty"`
+}
+
+// nextWallet is a wallet waiting on the token that hands the root to it.
+type nextWallet struct {
+	Wallet string `json:"wallet"`
+	Token  string `json:"token"`
 }
 
 func (s *settings) bind(fs *flag.FlagSet) {
@@ -255,6 +264,39 @@ func (e *env) setWallet(url string) error {
 		return err
 	}
 	s.Wallet = url
+	return writeSettings(e.dir, s)
+}
+
+// pendWallet records url as the home's wallet once the token txid mines.
+func (e *env) pendWallet(url, txid string) error {
+	s, err := readSettings(e.dir)
+	if err != nil {
+		return err
+	}
+	s.NextWallet = &nextWallet{Wallet: url, Token: txid}
+	return writeSettings(e.dir, s)
+}
+
+// takeWallet settles a wallet waiting on its token: taken once the token
+// is mined (or sent to the hosts, which takes it mined), dropped once the
+// token is dead; otherwise it waits on.
+func (e *env) takeWallet(g *global) error {
+	s, err := readSettings(e.dir)
+	if err != nil || s.NextWallet == nil {
+		return err
+	}
+	nw := *s.NextWallet
+	ent, _, ok := e.j.Get(nw.Token)
+	switch {
+	case ok && (ent.Status == state2.Mined || ent.Status == state2.Sent):
+		s.Wallet = nw.Wallet
+		g.out("wallet   %s (token %s mined)", nw.Wallet, nw.Token)
+	case !ok || e.e.Dead(nw.Token):
+		g.say("borg: notice: token %s is void: the home keeps its wallet, not %s", nw.Token, nw.Wallet)
+	default:
+		return nil
+	}
+	s.NextWallet = nil
 	return writeSettings(e.dir, s)
 }
 
@@ -657,6 +699,9 @@ func cmdConfirm(ctx context.Context, g *global, args []string) error {
 	n, cerr := e.e.Confirm(ctx)
 	g.out("confirmed %d", n)
 	if err := e.dropVoided(g); err != nil {
+		return err
+	}
+	if err := e.takeWallet(g); err != nil {
 		return err
 	}
 	left := len(e.j.Unconfirmed(0))

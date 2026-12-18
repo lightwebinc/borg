@@ -106,9 +106,11 @@ type op struct {
 	closing bool
 	// commits are the group records this op made; lastGroup the last.
 	// field signs the next token's fields in place of the root (a
-	// handover: the next root); after runs once it is sent.
+	// handover: the next root); newWallet, when set, becomes the home's
+	// wallet once the token is mined (a handover or a recovery to a new
+	// wallet).
 	field      *engine2.Keys
-	after      func() error
+	newWallet  string
 	commits    [][32]byte
 	lastGroup  *borgrec.Group
 	lastCommit [32]byte
@@ -218,18 +220,41 @@ func (o *op) send(ctx context.Context, rec *borgrec.Org, tip, anchor *transactio
 		_, _ = fmt.Fprintln(o.e.stdout, n)
 	}
 	_, _ = fmt.Fprintf(o.e.stdout, "token    %s (seq %d)\n", tx.TxID(), rec.Seq)
-	if o.after != nil {
-		if err := o.after(); err != nil {
-			return err
+	return o.finish(tx, wait)
+}
+
+// finish ends a sent token: the home takes its new wallet only once the
+// token is mined, now or from confirm (a token the network drops leaves
+// the home on the key that still holds the chain); then what still waits.
+func (o *op) finish(tx *transaction.Transaction, wait bool) error {
+	var werr error
+	switch {
+	case o.newWallet == "":
+	case wait:
+		if werr = o.e.pendWallet(o.newWallet, tx.TxID().String()); werr == nil {
+			_, _ = fmt.Fprintf(o.e.stdout, "wallet   %s once the token mines (borg confirm)\n", o.newWallet)
 		}
+	default:
+		werr = o.e.setWallet(o.newWallet)
 	}
-	if o.pending {
-		return incomplete("sent; a carrier waits for its funding tree to mine: run borg confirm after the next block")
+	if werr != nil {
+		werr = fmt.Errorf("the home's wallet is not changed: %w", werr)
 	}
-	if wait {
-		return incomplete(unmined)
+	switch {
+	case o.pending:
+		return incomplete("sent; a carrier waits for its funding tree to mine: run borg confirm after the next block%s", also(werr))
+	case wait:
+		return incomplete("%s%s", unmined, also(werr))
 	}
-	return nil
+	return werr
+}
+
+// also is err as a clause after a message, or nothing.
+func also(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "; " + err.Error()
 }
 
 // change is the common shape of a command that changes the organization.
