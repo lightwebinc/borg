@@ -42,6 +42,10 @@ jobs:
       # stale vector or one nothing generates fails here.
       - name: vectors match the Go codec
         run: GOWORK=off go run ./cmd/vectors -check
+      # The host module in the overlay-engine host, asked over HTTP through
+      # hostclient (e2e/ is its own module).
+      - name: engine integration
+        run: make engine-test
 
   # The TypeScript package under host/ runs every Go-generated vector and
   # writes the vectors the Go job reads, so a change that moves the bytes on
