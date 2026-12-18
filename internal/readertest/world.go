@@ -5,6 +5,9 @@
 package readertest
 
 import (
+	"bytes"
+	"sort"
+
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -219,4 +222,32 @@ func (w *World) Dump() map[string]string {
 		out[fmt.Sprintf("pending:%x", o)] = ""
 	}
 	return out
+}
+
+// Held is what every host holds: the mined transactions, lowest height
+// first (txid order within a height), and the published carriers, txid
+// order; withheld and hidden ones left out.
+func (w *World) Held() (mined, carriers []*transaction.Transaction) {
+	for id, tx := range w.txs {
+		if !w.withheld[id] {
+			mined = append(mined, tx)
+		}
+	}
+	sort.Slice(mined, func(i, j int) bool {
+		a, b := borgrec.Txid(mined[i]), borgrec.Txid(mined[j])
+		if w.heights[a] != w.heights[b] {
+			return w.heights[a] < w.heights[b]
+		}
+		return bytes.Compare(a[:], b[:]) < 0
+	})
+	for id, c := range w.carriers {
+		if !w.hidden[id] {
+			carriers = append(carriers, c)
+		}
+	}
+	sort.Slice(carriers, func(i, j int) bool {
+		a, b := borgrec.Txid(carriers[i]), borgrec.Txid(carriers[j])
+		return bytes.Compare(a[:], b[:]) < 0
+	})
+	return mined, carriers
 }

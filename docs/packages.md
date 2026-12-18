@@ -113,6 +113,10 @@ it. `module` and the `borg` command still build on version 1
     public receiving key, refused (`ErrEpochAge`) when the epoch began more
     than `rotateEvery` blocks before the header tip, or when its beginning
     is not on the path the read walked.
+  - `Began(group, epoch)`: the height of the token on the walked path that
+    first committed the epoch's beginning record; false when that token is
+    before a root step the read does not walk. An auditor dates epochs by
+    it.
 - Errors: `ErrNoOrg` (the origin is unspent), `ErrUnverified`,
   `ErrRollback`, `ErrUnresolved`, `ErrBehind`, `ErrNoReader`; and of a
   group's keys `ErrNoEpoch`, `ErrNoWrap`, `ErrReceive` (the group is
@@ -272,6 +276,16 @@ grants, groups, wraps and steps (`NewOrg`, `Org.Mint`, `Org.Step`,
 `Org.GroupRecord`, `Org.Group`, `Org.Wrap`, `WrapTo`), with the test
 parties. Every key in it is a public test key. Nothing outside tests
 imports it.
+
+`HTTPHost` serves the World's v2 lookups (`POST /lookup`, `ls_borg`) over
+HTTP, so an application tests its `hostclient` wiring end to end without
+building its own host. `NewHTTPHost(w)` starts it on a loopback port
+(`URL`); `Sync` reloads what the World holds after the test mints or steps
+(mined tokens through `index.AddToken`, published carriers through the
+gate), and `Refused` keeps what the gate refused. Answers are the bcommon
+lookup forms a real host gives. A carrier's funding tree goes in the BEEF
+with a stand-in proof: the World never mines trees. Two hosts make the
+two-host minimum of `hostclient.Hosts`.
 
 ## Internal: the version 2 engine
 
