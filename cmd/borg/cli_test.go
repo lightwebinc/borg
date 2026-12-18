@@ -40,6 +40,10 @@ type world struct {
 	// unsent, while above zero, answers that many broadcasts as a node
 	// that has not seen the parent yet.
 	unsent int
+	// refused are the transactions answered so; elsewhere marks an
+	// outpoint spent by another transaction
+	refused   []*transaction.Transaction
+	elsewhere map[string]bool
 }
 
 func newWorld(t *testing.T, n int) *world {
@@ -89,6 +93,7 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 	}
 	if x.unsent > 0 {
 		x.unsent--
+		x.refused = append(x.refused, tx)
 		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
 	}
 	// first spender wins, as a node's mempool
@@ -137,6 +142,9 @@ func (x *world) Transaction(_ context.Context, id chainhash.Hash) (*transaction.
 func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.elsewhere[fmt.Sprintf("%s:%d", id, vout)] {
+		return chainhash.Hash{9}, true, nil
+	}
 	for txid, tx := range x.txs {
 		for _, in := range tx.Inputs {
 			if in.SourceTXID != nil && *in.SourceTXID == id && in.SourceTxOutIndex == vout {
@@ -317,4 +325,28 @@ func TestNetwork(t *testing.T) {
 	if !errors.As(err, &ee) || ee.code != exitUsage || !strings.Contains(ee.msg, "network") {
 		t.Fatalf("bogus: %v", err)
 	}
+}
+
+// TestVoidedTreeDropsOrg: a create whose fee coin turns out spent
+// elsewhere voids its tree on confirm, and the home forgets the
+// organization, so org create may run again.
+func TestVoidedTreeDropsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	in := r.x.refused[0].Inputs[0]
+	r.x.elsewhere = map[string]bool{fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex): true}
+	r.x.unsent = 1
+	r.want(exitIncomplete, "never created", "confirm")
+	r.want(exitUsage, "no organization", "org", "show")
+	r.x.elsewhere = nil
+	r.must("org", "create", "acme")
+}
+
+// TestNetworkNotice: a home off main says so on every command.
+func TestNetworkNotice(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "-network", "regtest", "init")
+	r.want(exitOK, "network regtest", "-network", "regtest", "confirm")
 }

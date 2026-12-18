@@ -169,6 +169,14 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 		if err := e.Net.Broadcast(ctx, tx); err != nil {
 			err = fmt.Errorf("engine2: broadcast %s: %w", id, err)
 			if !errors.Is(err, ErrRefused) {
+				// a passing answer ("missing inputs", a mempool conflict)
+				// is also what a double-spent input looks like: an input
+				// spent by another transaction settles it (twin or void);
+				// an input not seen yet keeps it, to be sent again
+				by, conflict, cerr := e.conflicted(ctx, tx)
+				if cerr == nil && conflict {
+					return e.resolve(ctx, ent, tx, fmt.Errorf("%w: input spent by %s", err, by))
+				}
 				return fmt.Errorf("%w: %w", ErrUnsent, err)
 			}
 			st, serr := e.Net.Status(ctx, *tx.TxID())
@@ -508,6 +516,7 @@ func (e *Engine) Resend(ctx context.Context) error {
 		return pending, nil
 	}
 	tried := map[string]bool{}
+	blocked := map[string]bool{}
 	for more := true; more; {
 		more = false
 		for _, ent := range e.J.Unsent() {
@@ -535,8 +544,20 @@ func (e *Engine) Resend(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			if blockedBy(blocked, cur, tx) {
+				// a descendant of an entry the network did not take: its
+				// parent must go first
+				blocked[ent.Txid] = true
+				continue
+			}
 			if err := e.settle(ctx, cur, tx, srcs...); err != nil {
 				if errors.Is(err, ErrRefused) || errors.Is(err, ErrPending) {
+					void = append(void, err)
+					continue
+				}
+				if errors.Is(err, ErrUnsent) {
+					// independent chains behind it still go
+					blocked[ent.Txid] = true
 					void = append(void, err)
 					continue
 				}
@@ -548,6 +569,27 @@ func (e *Engine) Resend(ctx context.Context) error {
 		return err
 	}
 	return errors.Join(append(void, waiting)...)
+}
+
+// blockedBy says ent spends, or waits on, an entry in blocked.
+func blockedBy(blocked map[string]bool, ent state2.Entry, tx *transaction.Transaction) bool {
+	if len(blocked) == 0 {
+		return false
+	}
+	if blocked[ent.Tree] {
+		return true
+	}
+	for _, in := range tx.Inputs {
+		if in.SourceTXID != nil && blocked[in.SourceTXID.String()] {
+			return true
+		}
+	}
+	for _, h := range ent.Sources {
+		if s, err := transaction.NewTransactionFromHex(h); err == nil && blocked[s.TxID().String()] {
+			return true
+		}
+	}
+	return false
 }
 
 // ChainTree builds and sends root's chain tree of n outputs.

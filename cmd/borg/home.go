@@ -376,6 +376,9 @@ func (g *global) open(ctx context.Context) (*env, error) {
 		return nil, fmt.Errorf("home %s: %w", dir, err)
 	}
 	e := &env{dir: dir, s: s, unlock: unlock, rd: map[string]*reader.Reader{}, stdout: g.stdout}
+	if s.Network != "" && s.Network != headers.Mainnet {
+		g.say("borg: network %s: headers are held to its proof-of-work floor, not main's", s.Network)
+	}
 	if e.j, err = state2.Open(filepath.Join(dir, journalFile)); err != nil {
 		e.close()
 		return nil, err
@@ -441,6 +444,39 @@ func (e *env) keep(hall string, o [borgrec.OriginLen]byte) error {
 		s.Orgs = map[string]string{}
 	}
 	s.Orgs[hall] = hex.EncodeToString(o[:])
+	e.s.Orgs = s.Orgs
+	return writeSettings(e.dir, s)
+}
+
+// dropVoided forgets an organization whose chain tree the network proved
+// dead (its fee coin spent elsewhere): its origin can never exist, and
+// org create may run again.
+func (e *env) dropVoided(g *global) error {
+	if len(e.s.Orgs) == 0 {
+		return nil
+	}
+	dead := map[string]bool{}
+	for _, t := range e.j.List(func(x state2.Entry) bool { return x.Kind == state2.KindTree && x.Status == state2.Void }) {
+		if _, tx, ok := e.j.Get(t.Txid); ok && tx != nil {
+			o := borgrec.Outpoint(borgrec.Txid(tx), 0)
+			dead[hex.EncodeToString(o[:])] = true
+		}
+	}
+	s, err := readSettings(e.dir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for hall, o := range s.Orgs {
+		if dead[o] {
+			delete(s.Orgs, hall)
+			changed = true
+			g.say("borg: the organization in %s was never created: its chain tree is void; run borg org create again", hall)
+		}
+	}
+	if !changed {
+		return nil
+	}
 	e.s.Orgs = s.Orgs
 	return writeSettings(e.dir, s)
 }
@@ -512,6 +548,9 @@ func cmdConfirm(ctx context.Context, g *global, args []string) error {
 	rerr := e.e.Resend(ctx)
 	n, cerr := e.e.Confirm(ctx)
 	g.out("confirmed %d", n)
+	if err := e.dropVoided(g); err != nil {
+		return err
+	}
 	left := len(e.j.Unconfirmed(0))
 	if err := errors.Join(rerr, cerr); err != nil {
 		return incomplete("%d still unconfirmed: %v", left, err)
