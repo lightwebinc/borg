@@ -91,6 +91,11 @@ type Engine struct {
 	// twin's original on the twin; nil (or its failure) voids the
 	// successor instead, with a notice.
 	Rebuild Rebuilder
+	// Carrier, when set, gives a carrier of [hall, origin] by txid with
+	// its funding tree as its input's SourceTransaction: a group record
+	// past gseq 0 goes to the hosts with its predecessor and that one's
+	// tree, and a predecessor this journal did not build comes from it.
+	Carrier func(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, txid [32]byte) (*transaction.Transaction, error)
 
 	mu sync.Mutex // one tree choice at a time
 }
@@ -632,7 +637,11 @@ func (e *Engine) PublishOn(ctx context.Context, hall string, origin [borgrec.Ori
 	}
 	tid := tree.TxID().String()
 	v := vout
-	ent := state2.Entry{Kind: state2.KindCarrier, Hall: hall, Origin: originHex(origin), Issuer: hex.EncodeToString(issuer.Pub()), Tree: tid, Vout: &v, Sources: hexes([]*transaction.Transaction{tree})}
+	sources, err := e.ancestry(ctx, hall, origin, rec, tree)
+	if err != nil {
+		return nil, err
+	}
+	ent := state2.Entry{Kind: state2.KindCarrier, Hall: hall, Origin: originHex(origin), Issuer: hex.EncodeToString(issuer.Pub()), Tree: tid, Vout: &v, Sources: hexes(sources)}
 	e.mu.Lock()
 	if !e.J.Reserved(tid, vout) {
 		e.mu.Unlock()
@@ -647,7 +656,48 @@ func (e *Engine) PublishOn(ctx context.Context, hall string, origin [borgrec.Ori
 		return nil, err
 	}
 	ent.Status = state2.Built
-	return tx, e.settle(ctx, ent, tx, tree)
+	return tx, e.settle(ctx, ent, tx, sources...)
+}
+
+// ErrNoPredecessor is a group record past gseq 0 whose predecessor
+// carrier neither the journal nor Carrier gives.
+var ErrNoPredecessor = errors.New("engine2: the group record's predecessor carrier is unknown")
+
+// ancestry is what a carrier of rec on tree is submitted with: its tree,
+// and for a group record past gseq 0 its predecessor carrier and that
+// one's tree too, parents first (the hosts refuse it as beef without
+// them: docs/host.md).
+func (e *Engine) ancestry(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, rec []byte, tree *transaction.Transaction) ([]*transaction.Transaction, error) {
+	g, err := borgrec.DecodeGroup(rec)
+	if err != nil || g == nil || g.Seq == 0 {
+		return []*transaction.Transaction{tree}, nil //nolint:nilerr // not a group record past gseq 0
+	}
+	id := chainhash.Hash(g.Prev).String()
+	var pred, predTree *transaction.Transaction
+	if pe, ptx, ok := e.J.Get(id); ok && ptx != nil && pe.Kind == state2.KindCarrier {
+		pred = ptx
+		if _, t, ok := e.J.Get(pe.Tree); ok && t != nil {
+			predTree = t
+		}
+	}
+	if (pred == nil || predTree == nil) && e.Carrier != nil {
+		c, err := e.Carrier(ctx, hall, origin, g.Prev)
+		if err != nil {
+			return nil, fmt.Errorf("engine2: predecessor %s: %w", id, err)
+		}
+		if c != nil && len(c.Inputs) == 1 && c.Inputs[0].SourceTransaction != nil && c.TxID().String() == id {
+			pred, predTree = c, c.Inputs[0].SourceTransaction
+		}
+	}
+	if pred == nil || predTree == nil || len(pred.Inputs) != 1 || pred.Inputs[0].SourceTXID == nil ||
+		*pred.Inputs[0].SourceTXID != *predTree.TxID() {
+		return nil, fmt.Errorf("%w: %s", ErrNoPredecessor, id)
+	}
+	out := []*transaction.Transaction{tree}
+	if *predTree.TxID() != *tree.TxID() {
+		out = append(out, predTree)
+	}
+	return append(out, pred), nil
 }
 
 // Release gives back an output NextOutput reserved and no carrier took.

@@ -113,8 +113,10 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 func (x *world) Submit(_ context.Context, _ string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if tx.LockTime == borgrec.CarrierLockTime && len(sources) == 1 {
-		x.w.Publish(tx, sources[0])
+	if tx.LockTime == borgrec.CarrierLockTime {
+		if err := x.w.Submit(tx, sources...); err != nil {
+			return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
+		}
 	}
 	x.sync()
 	return nil
@@ -818,4 +820,29 @@ func (s stale) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spe
 		return s.Spends.Spend(ctx, [borgrec.OriginLen]byte{0xee})
 	}
 	return s.Spends.Spend(ctx, o)
+}
+
+// TestAdmitFromAnotherHome: an Admit by a home whose journal did not
+// build the index group's gseq 0 record takes the predecessor carrier
+// from the hosts, so the group record past gseq 0 is admitted.
+func TestAdmitFromAnotherHome(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	root, rec, d1, d2 := rootKey(t, 1), priv(2).PubKey(), priv(3).PubKey(), priv(4).PubKey()
+	o, err := newChain(t, x).Mint(ctx, principal.Mint{Hall: hall, Root: root, Recovery: rec, Device: d1})
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	x.blocks(1)
+	if err := newChain(t, x).Admit(ctx, hall, o, root, d2); err != nil {
+		t.Fatalf("admit from another home: %v", err)
+	}
+	x.blocks(1)
+	org, err := x.w.Reader().Read(ctx, hall, [borgrec.OriginLen]byte(o))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, st, err := indexGroup(ctx, org); err != nil || !st.Holds(d2.Compressed()) || st.Tip.Seq != 1 {
+		t.Fatalf("index group: %+v %v", st, err)
+	}
 }

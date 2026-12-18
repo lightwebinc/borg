@@ -61,8 +61,10 @@ func subject(t *testing.T, raw []byte) (*transaction.Transaction, []*transaction
 
 // TestNetadapterSubmitThroughEngine: netadapter's Submit against borg's
 // own v2 host module: a submission admits, its resubmission (a duplicate
-// the module answers with nothing admitted) still counts, and a carrier
-// the module refuses is ErrRefused.
+// the module answers with nothing admitted) still counts, a group record
+// past gseq 0 goes with its predecessor and that one's tree (the module
+// refuses it as beef without them), and a carrier the module refuses is
+// ErrRefused.
 func TestNetadapterSubmitThroughEngine(t *testing.T) {
 	h := vectors2.BuildHost()
 	roots := map[uint32]chainhash.Hash{}
@@ -101,7 +103,7 @@ func TestNetadapterSubmitThroughEngine(t *testing.T) {
 		}
 		tx, srcs := s.Txs[len(s.Txs)-1], s.Txs[:len(s.Txs)-1]
 		if !direct(tx, srcs) {
-			continue // a BEEF past the parents (a group record's predecessor tree)
+			kinds["ancestry"] = true // a group record past gseq 0: its predecessor and that one's tree
 		}
 		kind := "token"
 		if tx.LockTime == borgrec.CarrierLockTime {
@@ -114,7 +116,7 @@ func TestNetadapterSubmitThroughEngine(t *testing.T) {
 		}
 		kinds[kind] = true
 	}
-	if !kinds["token"] || !kinds["carrier"] {
+	if !kinds["token"] || !kinds["carrier"] || !kinds["ancestry"] {
 		t.Fatalf("resubmitted only %v", kinds)
 	}
 	for _, r := range h.Refusals {

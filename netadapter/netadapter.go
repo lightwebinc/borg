@@ -215,19 +215,34 @@ func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*
 		prove(c)
 		by[*c.TxID()] = c
 	}
-	for _, in := range t.Inputs {
-		if in.SourceTXID != nil {
-			in.SourceTransaction = by[*in.SourceTXID]
+	hydrate := func(x *transaction.Transaction) {
+		for _, in := range x.Inputs {
+			if in.SourceTXID != nil {
+				in.SourceTransaction = by[*in.SourceTXID]
+			}
 		}
 	}
+	hydrate(t)
 	// a proven transaction's sources are merged by hand: the SDK stops at
-	// a proof, and the hosts still want each parent
+	// a proof, and the hosts still want each parent. A source that is no
+	// parent of tx goes in too: a group record past gseq 0 carries its
+	// predecessor carrier and that one's tree.
 	b := transaction.NewBeefV1()
 	for _, in := range t.Inputs {
 		if in.SourceTransaction == nil {
 			continue
 		}
 		if _, err := b.MergeTransaction(in.SourceTransaction); err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range sources {
+		c := by[*s.TxID()]
+		if b.FindTransaction(c.TxID().String()) != nil {
+			continue
+		}
+		hydrate(c)
+		if _, err := b.MergeTransaction(c); err != nil {
 			return nil, err
 		}
 	}

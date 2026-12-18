@@ -98,8 +98,25 @@ func New(o Options) (*Chain, error) {
 	}
 	c := &Chain{o: o, j: j, keys: map[string]*engine2.Keys{}}
 	c.e = &engine2.Engine{Builder: engine2.Builder{Fees: o.Fees, Funder: o.Funder}, J: j, Net: o.Net,
-		Notify: o.Notify, Tip: c.Height, Rebuild: c.rebuild}
+		Notify: o.Notify, Tip: c.Height, Rebuild: c.rebuild, Carrier: c.carrier}
 	return c, nil
+}
+
+// carrier is a carrier of [hall, origin] from the first host that answers
+// it, its tree attached (a group record's predecessor, for its submission).
+func (c *Chain) carrier(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, txid [32]byte) (*transaction.Transaction, error) {
+	var errs []error
+	for _, h := range c.o.Hosts {
+		tx, err := h.ForHall(hall).Carrier(ctx, hall, origin, txid)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if tx != nil && borgrec.Txid(tx) == txid {
+			return tx, nil
+		}
+	}
+	return nil, errors.Join(errs...)
 }
 
 // Shut closes the journal.
