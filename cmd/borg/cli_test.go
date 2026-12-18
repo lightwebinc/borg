@@ -3,324 +3,275 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"os"
+	"crypto/sha256"
+	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 
-	"github.com/lightwebinc/borg/internal/config"
+	"github.com/lightwebinc/bcommon/mint"
 
-	"github.com/lightwebinc/borg/internal/engine"
-	"github.com/lightwebinc/borg/internal/limits"
-	"github.com/lightwebinc/borg/internal/testchain"
+	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/borgtest"
+	"github.com/lightwebinc/borg/hostclient"
+	"github.com/lightwebinc/borg/internal/engine2"
+	"github.com/lightwebinc/borg/internal/readertest"
+	"github.com/lightwebinc/borg/internal/state2"
 )
 
-func init() {
-	poll = 5 * time.Millisecond
-	engine.Retries = []time.Duration{time.Millisecond}
-	limits.Retries = engine.Retries
-	limits.PlaneWait = []time.Duration{time.Millisecond}
-	// A history page of more than 2 tokens is followed by another, so that
-	// a chain of a few tokens takes several pages.
-	historyLast = 2
+// world is a local chain and its hosts: every broadcast mined in a block
+// of its own, every carrier published, the HTTP hosts synced after each.
+type world struct {
+	mu    sync.Mutex
+	w     *readertest.World
+	hosts []*borgtest.HTTPHost
+	txs   map[[32]byte]*transaction.Transaction
+	// hide, when set, keeps the hosts' index as it is (they lag).
+	hide bool
 }
 
-// harness is a local chain, two stand-in hosts behind a stand-in plane, a
-// terms route on host a, and the environment that points the command at
-// them. Each identity is a home of its own.
-type harness struct {
-	t      *testing.T
-	dir    string
-	chain  *testchain.Chain
-	a, b   *testchain.Host
-	chainS *httptest.Server
-	aS, bS *httptest.Server
-	planeS *httptest.Server
-	paid   *testchain.Paid
-	paidS  *httptest.Server
-	plane  *testchain.Plane
-	env    map[string]string
-	hall   string
-
-	mu sync.Mutex
-	// onSend, when set, runs once, before the chain takes the next
-	// transaction a client sends, with that transaction.
-	onSend func(tx *transaction.Transaction)
-	// refuse, when set, is asked for every such transaction; true answers
-	// the client with an error and keeps the transaction from the chain.
-	refuse func(tx *transaction.Transaction) bool
-	// pruned are the transactions the node no longer answers, as a node
-	// that drops fully spent transactions: neither their bytes nor a
-	// proof.
-	pruned map[string]bool
-	// unknown are the transactions whose outputs the node's UTXO view
-	// answers with status NOT_FOUND, as a node does for outputs it has
-	// pruned or could not read: neither unspent nor spent.
-	unknown map[string]bool
-}
-
-// unknownSpend makes the node's UTXO view of txids answer NOT_FOUND for
-// every output.
-func (h *harness) unknownSpend(txids ...string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.unknown == nil {
-		h.unknown = map[string]bool{}
+func newWorld(t *testing.T, n int) *world {
+	w := readertest.New()
+	w.Tip = 100
+	w.SendTx = true
+	x := &world{w: w, txs: map[[32]byte]*transaction.Transaction{}}
+	for i := 0; i < n; i++ {
+		h := borgtest.NewHTTPHost(w)
+		t.Cleanup(h.Close)
+		x.hosts = append(x.hosts, h)
 	}
-	for _, id := range txids {
-		h.unknown[id] = true
+	return x
+}
+
+func (x *world) sync() {
+	if x.hide {
+		return
+	}
+	for _, h := range x.hosts {
+		h.Sync()
 	}
 }
 
-var reStatus = regexp.MustCompile(`"status":"[A-Z_]*"`)
-
-// prune makes the node answer neither the bytes nor a proof of txids.
-func (h *harness) prune(txids ...string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.pruned == nil {
-		h.pruned = map[string]bool{}
+func (x *world) clients() []*hostclient.Client {
+	var out []*hostclient.Client
+	for _, h := range x.hosts {
+		out = append(out, &hostclient.Client{Base: h.URL})
 	}
-	for _, id := range txids {
-		h.pruned[id] = true
-	}
+	return out
 }
 
-// serveChain is the chain, with the onSend hook in front of it.
-func (h *harness) serveChain(w http.ResponseWriter, r *http.Request) {
-	for _, pre := range []string{"/api/v1/tx/", "/api/v1/merkle_proof/", "/api/v1/txmeta/"} {
-		if id, ok := strings.CutPrefix(r.URL.Path, pre); ok {
-			h.mu.Lock()
-			gone := h.pruned[strings.TrimSuffix(id, "/json")]
-			h.mu.Unlock()
-			if gone {
-				http.NotFound(w, r)
-				return
-			}
-		}
+// blocks moves the tip on n empty blocks.
+func (x *world) blocks(n uint32) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.w.Tip += n
+	x.sync()
+}
+
+func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	id := borgrec.Txid(tx)
+	if _, ok := x.txs[id]; ok {
+		return nil
 	}
-	if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/utxos/"); ok {
-		h.mu.Lock()
-		unknown := h.unknown[strings.TrimSuffix(id, "/json")]
-		h.mu.Unlock()
-		if unknown {
-			rec := httptest.NewRecorder()
-			h.chain.ServeHTTP(rec, r)
-			w.WriteHeader(rec.Code)
-			_, _ = w.Write(reStatus.ReplaceAll(rec.Body.Bytes(), []byte(`"status":"NOT_FOUND"`)))
-			return
-		}
-	}
-	if r.URL.Path == "/rpc" {
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		var req struct {
-			Method string `json:"method"`
-			Params []any  `json:"params"`
-		}
-		if json.Unmarshal(body, &req) == nil && req.Method == "sendrawtransaction" && len(req.Params) > 0 {
-			h.mu.Lock()
-			hook, refuse := h.onSend, h.refuse
-			h.onSend = nil
-			h.mu.Unlock()
-			if raw, ok := req.Params[0].(string); ok && (hook != nil || refuse != nil) {
-				if tx, err := transaction.NewTransactionFromHex(raw); err == nil {
-					if hook != nil {
-						hook(tx)
-					}
-					if refuse != nil && refuse(tx) {
-						http.Error(w, "refused by the test", http.StatusInternalServerError)
-						return
-					}
+	// first spender wins, as a node's mempool
+	for other, o := range x.txs {
+		for _, a := range o.Inputs {
+			for _, b := range tx.Inputs {
+				if a.SourceTXID != nil && b.SourceTXID != nil && *a.SourceTXID == *b.SourceTXID && a.SourceTxOutIndex == b.SourceTxOutIndex {
+					return fmt.Errorf("txn-mempool-conflict with %x", other[:4])
 				}
 			}
 		}
 	}
-	h.chain.ServeHTTP(w, r)
+	x.txs[id] = tx
+	x.w.Mine(tx, x.w.Tip+1)
+	x.sync()
+	return nil
 }
 
-// global is the command's state as the home name would run it, for a test
-// that calls below the command line.
-func (h *harness) global(name string) (*global, *bytes.Buffer, *bytes.Buffer) {
-	h.t.Helper()
-	env := func(k string) string {
-		if k == "BORG_HOME" {
-			return filepath.Join(h.dir, name)
+func (x *world) Submit(_ context.Context, _ string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if tx.LockTime == borgrec.CarrierLockTime {
+		if err := x.w.Submit(tx, sources...); err != nil {
+			return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
 		}
-		return h.env[k]
 	}
-	cfg, err := config.Load(config.Path("", env), env)
-	if err == nil {
-		cfg, err = cfg.Resolve()
-	}
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	var out, errb bytes.Buffer
-	return &global{cfg: cfg, stdin: strings.NewReader(""), stdout: &out, stderr: &errb, getenv: env}, &out, &errb
+	x.sync()
+	return nil
 }
 
-func newHarness(t *testing.T) *harness {
-	t.Helper()
-	h := &harness{t: t, dir: t.TempDir(), chain: testchain.New(700)}
-	h.a, h.b = testchain.NewHost(h.chain), testchain.NewHost(h.chain)
-	h.chainS = httptest.NewServer(http.HandlerFunc(h.serveChain))
-	h.aS, h.bS = httptest.NewServer(h.a), httptest.NewServer(h.b)
-	h.plane = &testchain.Plane{Hosts: []http.Handler{h.a, h.b}}
-	h.planeS = httptest.NewServer(h.plane)
-	for _, s := range []*httptest.Server{h.chainS, h.aS, h.bS, h.planeS} {
-		t.Cleanup(s.Close)
+func (x *world) Status(_ context.Context, id chainhash.Hash) (engine2.TxStatus, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if _, ok := x.txs[[32]byte(id)]; ok {
+		return engine2.TxStatus{Known: true, Mined: true, Height: x.w.Height([32]byte(id))}, nil
 	}
-	h.env = map[string]string{
-		"BORG_NETWORK":    "regtest",
-		"BORG_ASSET":      h.chainS.URL,
-		"BORG_RPC":        h.chainS.URL + "/rpc",
-		"BORG_SETTLE":     "rpc:" + h.chainS.URL + "/rpc",
-		"BORG_FACADE":     h.planeS.URL,
-		"BORG_HOSTS":      h.aS.URL + "," + h.bS.URL,
-		"BORG_HEADER_URL": h.chainS.URL,
-		"BORG_DELAY":      "0s",
-		"BORG_TREE_COUNT": "8",
-		"LANG":            "C.UTF-8",
-	}
-	return h
+	return engine2.TxStatus{}, nil
 }
 
-type result struct {
-	code           int
-	stdout, stderr string
+func (x *world) Transaction(_ context.Context, id chainhash.Hash) (*transaction.Transaction, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.txs[[32]byte(id)], nil
 }
 
-// run runs the command as the identity whose home is name.
-func (h *harness) run(name, stdin string, args ...string) result {
-	h.t.Helper()
-	var out, errb bytes.Buffer
-	env := func(k string) string {
-		if k == "BORG_HOME" {
-			return filepath.Join(h.dir, name)
+func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for txid, tx := range x.txs {
+		for _, in := range tx.Inputs {
+			if in.SourceTXID != nil && *in.SourceTXID == id && in.SourceTxOutIndex == vout {
+				return chainhash.Hash(txid), true, nil
+			}
 		}
-		return h.env[k]
 	}
-	code := run(context.Background(), args, strings.NewReader(stdin), &out, &errb, env)
-	return result{code, out.String(), errb.String()}
+	return chainhash.Hash{}, false, nil
 }
 
-// must runs a command that must exit 0.
-func (h *harness) must(name string, args ...string) result {
-	h.t.Helper()
-	r := h.run(name, "", args...)
-	if r.code != 0 {
-		h.t.Fatalf("%s: borg %s: exit %d\nstdout:\n%s\nstderr:\n%s", name, strings.Join(args, " "), r.code, r.stdout, r.stderr)
-	}
-	return r
+// coins funds fees with fresh P2PKH coins.
+type coins struct {
+	mu sync.Mutex
+	k  *ec.PrivateKey
+	n  int
 }
 
-func (h *harness) want(r result, code int, has string) {
-	h.t.Helper()
-	if r.code != code || !strings.Contains(r.stderr+r.stdout, has) {
-		h.t.Fatalf("exit %d, want %d with %q\nstdout:\n%s\nstderr:\n%s", r.code, code, has, r.stdout, r.stderr)
-	}
+func (c *coins) Fee(context.Context) (mint.Input, *script.Script, error) {
+	c.mu.Lock()
+	c.n++
+	n := c.n
+	c.mu.Unlock()
+	addr, _ := script.NewAddressFromPublicKey(c.k.PubKey(), true)
+	lock, _ := p2pkh.Lock(addr)
+	src := transaction.NewTransaction()
+	id := chainhash.Hash(sha256.Sum256([]byte(fmt.Sprintf("coin %p %d", c, n))))
+	u := script.Script{script.Op0}
+	src.AddInput(&transaction.TransactionInput{SourceTXID: &id, SequenceNumber: 0xffffffff, UnlockingScript: &u})
+	src.AddOutput(&transaction.TransactionOutput{Satoshis: 100000, LockingScript: lock})
+	un, _ := p2pkh.Unlock(c.k, nil)
+	return mint.Input{Tx: src, Vout: 0, Unlocker: un}, lock, nil
 }
 
-var (
-	identityLine = regexp.MustCompile(`(?m)^identity     ([0-9a-f]{66})$`)
-	hallLine     = regexp.MustCompile(`(?m)^hall  ([a-z_]+)$`)
-	groupLine    = regexp.MustCompile(`(?m)^group   ([0-9a-f]{32})$`)
-)
-
-// identity initialises a home, funds it when fund is set, and returns its
-// identity key.
-func (h *harness) identity(name string, fund bool) string {
-	h.t.Helper()
-	r := h.must(name, "init")
-	id := identityLine.FindStringSubmatch(r.stdout)
-	if id == nil {
-		h.t.Fatalf("init printed no identity:\n%s", r.stdout)
-	}
-	if fund {
-		h.must(name, "fund", "-blocks", "102")
-	}
-	return id[1]
+func priv(b byte) *ec.PrivateKey {
+	k, _ := ec.PrivateKeyFromBytes(bytes.Repeat([]byte{0x30 + b}, 32))
+	return k
 }
 
-// newHall creates a hall, has both hosts carry it, and configures it.
-func (h *harness) newHall(name string) string {
-	h.t.Helper()
-	r := h.must(name, "hall", "new", "example")
-	m := hallLine.FindStringSubmatch(r.stdout)
-	if m == nil || !strings.Contains(r.stdout, "host  BORG_HALLS="+m[1]) {
-		h.t.Fatalf("hall new:\n%s", r.stdout)
-	}
-	h.a.Carry(m[1])
-	h.b.Carry(m[1])
-	h.env["BORG_HALL"] = m[1]
-	h.hall = m[1]
-	return m[1]
+// rig runs the command line against a world, the root a wallet of key 1.
+type rig struct {
+	t    *testing.T
+	x    *world
+	home string
 }
 
-// startPaid serves host a's terms route, paid to the home name's identity,
-// with history priced at price, and configures history_host.
-func (h *harness) startPaid(t *testing.T, name string, price uint64) {
-	t.Helper()
-	keyFile := filepath.Join(h.dir, name+".payee")
-	h.must(name, "payee", "key", "-out", keyFile)
-	raw, err := os.ReadFile(keyFile)
+func newRig(t *testing.T) *rig {
+	x := newWorld(t, 2)
+	w, err := wallet.NewCompletedProtoWallet(priv(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := ec.PrivateKeyFromHex(strings.TrimSpace(strings.TrimPrefix(string(raw), "BORG_PAYEE_KEY=")))
-	if err != nil {
-		t.Fatal(err)
+	old := openBackends
+	t.Cleanup(func() { openBackends = old })
+	openBackends = func(_ context.Context, _ settings, _ *state2.Journal) (*backends, error) {
+		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: &coins{k: priv(9)}}, nil
 	}
-	h.a.Priced = true
-	h.paid = testchain.NewPaid(h.a, k, map[string]uint64{"history": price, "history-after": price})
-	h.paidS = httptest.NewServer(h.paid)
-	t.Cleanup(h.paidS.Close)
-	h.env["BORG_HISTORY_HOST"] = h.paidS.URL
+	return &rig{t: t, x: x, home: filepath.Join(t.TempDir(), "home")}
 }
 
-// org is an organization with three members in one group: the org home
-// "org" and the member homes alice, bob and carol.
-type org struct {
-	key               string
-	alice, bob, carol string
-	group             string
+func (r *rig) run(args ...string) (int, string, string) {
+	var o, e bytes.Buffer
+	c := run(context.Background(), append([]string{"-home", r.home}, args...), nil, &o, &e, func(string) string { return "" })
+	return c, o.String(), e.String()
 }
 
-func (h *harness) orgWithGroup() org {
-	h.t.Helper()
-	var o org
-	o.key = h.identity("org", true)
-	o.alice = h.identity("alice", false)
-	o.bob = h.identity("bob", false)
-	o.carol = h.identity("carol", false)
-	h.newHall("org")
-	r := h.must("org", "org", "create", "Example Organization", "-member", o.alice, "-member", o.bob, "-member", o.carol)
-	if !strings.Contains(r.stdout, "seq     0 ") || strings.Count(r.stdout, " member\n") != 3 {
-		h.t.Fatalf("org create:\n%s\n%s", r.stdout, r.stderr)
+func (r *rig) must(args ...string) string {
+	r.t.Helper()
+	c, o, e := r.run(args...)
+	if c != 0 {
+		r.t.Fatalf("borg %v: exit %d\n%s%s", args, c, o, e)
 	}
-	r = h.must("org", "group", "create", "engineering", "-member", o.alice, "-member", o.bob, "-member", o.carol)
-	m := groupLine.FindStringSubmatch(r.stdout)
-	if m == nil {
-		h.t.Fatalf("group create:\n%s\n%s", r.stdout, r.stderr)
-	}
-	o.group = m[1]
-	h.env["BORG_ORG"] = o.key
+	r.x.blocks(1)
 	return o
 }
 
-// The stand-in host and its answered output, by shorter names.
-type (
-	testHost   = testchain.Host
-	testOutput = testchain.Output
-)
+func (r *rig) want(code int, sub string, args ...string) {
+	r.t.Helper()
+	c, o, e := r.run(args...)
+	if c != code || !strings.Contains(o+e, sub) {
+		r.t.Fatalf("borg %v: exit %d, want %d with %q\n%s%s", args, c, code, sub, o, e)
+	}
+}
+
+func key(b byte) string { return fmt.Sprintf("%x", priv(b).PubKey().Compressed()) }
+
+const testHall = "acme_vkqzmtrwxp"
+
+// TestLifecycle: a home, an organization, a group, the bsecret enroll
+// approve command (org add -group), removal, signers and close, each read
+// back by the reader through two hosts.
+func TestLifecycle(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.want(exitRefused, "already", "init")
+	r.must("org", "create", "acme")
+	r.want(exitRefused, "already", "org", "create", "acme")
+	if o := r.must("org", "show"); !strings.Contains(o, "name     acme") || !strings.Contains(o, "opaque   true") {
+		t.Fatalf("show: %s", o)
+	}
+	r.must("group", "create", "vault", "-member", key(3))
+	// What bsecret enroll approve runs.
+	r.must("-hall", testHall, "org", "add", key(4), "-group", "vault", "-expiry", "720h")
+	o := r.must("group", "list")
+	if !strings.Contains(o, "vault epoch 1") || !strings.Contains(o, key(3)) || !strings.Contains(o, key(4)) {
+		t.Fatalf("list after add: %s", o)
+	}
+	r.want(0, "nothing to do", "org", "add", key(4), "-group", "vault")
+	r.must("org", "remove", key(3), "-group", "vault")
+	if o := r.must("group", "list"); !strings.Contains(o, "epoch 2") || strings.Contains(o, key(3)) {
+		t.Fatalf("list after remove: %s", o)
+	}
+	r.must("group", "rotate", "vault")
+	r.want(exitRefused, "no recovery key", "signer", "add", key(5), "-permission", "borg/revoke/grant")
+	r.want(exitRefused, "cannot be undone", "close")
+	r.must("org", "remove", key(4))
+	if o := r.must("org", "show"); !strings.Contains(o, "roll     1 grants") {
+		t.Fatalf("show after offboard: %s", o)
+	}
+	r.must("close", "-confirm", "CLOSE")
+	if o := r.must("org", "show"); !strings.Contains(o, "roll     0 grants") || !strings.Contains(o, "quorum   0") {
+		t.Fatalf("show after close: %s", o)
+	}
+}
+
+// TestSigners: with a recovery key a signer is named and dropped.
+func TestSigners(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "acme", "-recovery", key(2), "-public")
+	r.must("signer", "add", key(5), "-permission", "borg/revoke/grant")
+	if o := r.must("org", "show"); !strings.Contains(o, "signer   "+key(5)) || !strings.Contains(o, "quorum   1") {
+		t.Fatalf("show: %s", o)
+	}
+	r.want(exitRefused, "already", "signer", "add", key(5), "-permission", "borg/revoke/grant")
+	r.must("signer", "drop", key(5))
+	if o := r.must("org", "show"); strings.Contains(o, "signer   ") {
+		t.Fatalf("show after drop: %s", o)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	r := newRig(t)
+	r.want(exitUsage, "no home", "org", "show")
+	r.want(exitUsage, "unknown command", "frob")
+	r.want(0, "borg dev", "version")
+}
