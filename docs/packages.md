@@ -113,6 +113,10 @@ it. `module` and the `borg` command still build on version 1
     public receiving key, refused (`ErrEpochAge`) when the epoch began more
     than `rotateEvery` blocks before the header tip, or when its beginning
     is not on the path the read walked.
+  - `Began(group, epoch)`: the height of the token on the walked path that
+    first committed the epoch's beginning record; false when that token is
+    before a root step the read does not walk. An auditor dates epochs by
+    it.
 - Errors: `ErrNoOrg` (the origin is unspent), `ErrUnverified`,
   `ErrRollback`, `ErrUnresolved`, `ErrBehind`, `ErrNoReader`; and of a
   group's keys `ErrNoEpoch`, `ErrNoWrap`, `ErrReceive` (the group is

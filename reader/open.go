@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/wallet"
@@ -253,25 +254,34 @@ func (o *Org) Receiving(ctx context.Context, id [borgrec.GroupIDLen]byte) (*Rece
 		return nil, fmt.Errorf("%w: %v", ErrReceive, err)
 	}
 	out := &Receiving{Group: id, Epoch: tip.Epoch, Key: key}
-	q := borgrec.GroupQualifier(id, uint32(tip.Epoch))
-	found := false
-	for _, t := range o.path {
-		for _, e := range t.org.Sets[borgrec.SetGroups].Add {
-			if bytes.Equal(e.Qualifier, q) {
-				out.Began, found = t.height, true
-				break
-			}
-		}
-		if found {
-			break
-		}
-	}
+	began, found := o.Began(id, tip.Epoch)
+	out.Began = began
 	if tip.RotateEvery > 0 {
 		if !found || o.TipHeight < out.Began || uint64(o.TipHeight-out.Began) > tip.RotateEvery {
 			return nil, ErrEpochAge
 		}
 	}
 	return out, nil
+}
+
+// Began is the height of the token on the verified path that first
+// committed the record beginning epoch e of group id: when the epoch
+// began on the chain. ok is false when that token is not on the path this
+// read walks (it came before a root step the read does not walk) or the
+// epoch was never begun.
+func (o *Org) Began(id [borgrec.GroupIDLen]byte, e uint64) (height uint32, ok bool) {
+	if e > math.MaxUint32 {
+		return 0, false
+	}
+	q := borgrec.GroupQualifier(id, uint32(e))
+	for _, t := range o.path {
+		for _, x := range t.org.Sets[borgrec.SetGroups].Add {
+			if bytes.Equal(x.Qualifier, q) {
+				return t.height, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // OpenCurrent is Open for the group's current epoch: what a member that

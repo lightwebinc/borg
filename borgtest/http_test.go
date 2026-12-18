@@ -20,7 +20,7 @@ func TestHTTPHost(t *testing.T) {
 	id := borgtest.GroupID("http-team")
 	g0 := o.GroupRecord(id, 0, 0, 0, [32]byte{}, nil, [][]byte{borgtest.Bob.Pub()}, nil)
 	e0, c0 := o.Group(borgtest.Root, g0)
-	o.Mint(borgtest.Signers(borgtest.AllPerms, dev), e0)
+	mint := o.Mint(borgtest.Signers(borgtest.AllPerms, dev), e0)
 	k := o.EpochKey(id, 0)
 	wr, err := borgtest.WrapTo(o, borgtest.Root, id, 0, g0.Commitment, k, borgtest.Bob)
 	if err != nil {
@@ -47,6 +47,12 @@ func TestHTTPHost(t *testing.T) {
 	got, err := org.OpenCurrent(ctx, bw, borgtest.Bob.Pub(), id)
 	if err != nil || got.Key != k {
 		t.Fatalf("open: %v", err)
+	}
+	if h, ok := org.Began(id, 0); !ok || h != w.Height(borgrec.Txid(mint)) {
+		t.Fatalf("began epoch 0 at %d (%v), minted at %d", h, ok, w.Height(borgrec.Txid(mint)))
+	}
+	if _, ok := org.Began(id, 1); ok {
+		t.Fatal("began an epoch never begun")
 	}
 	cs, err := hostclient.Clients([]string{a.URL, b.URL}, hostclient.Options{})
 	if err != nil {
