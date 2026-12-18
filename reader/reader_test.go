@@ -405,3 +405,188 @@ func TestSpendWithoutProof(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// A walk whose spine stops short of a held root step is a rollback, even
+// when the spend source now shows that root step's anchor unspent.
+func TestRollbackOfRootStep(t *testing.T) {
+	f := newFixture(t)
+	r := f.reader()
+	f.A.RootStep([]borgrec.Entry{f.E["bind/alice"]}, nil)
+	if o := f.read(t, r); len(o.Walk.Spine) != 2 {
+		t.Fatalf("spine %d", len(o.Walk.Spine))
+	}
+	g := newFixture(t) // the same chain without the root step
+	r2 := g.reader()
+	r2.Memory = r.Memory
+	if _, err := r2.Read(ctx, g.A.Hall, g.A.Origin); !errors.Is(err, reader.ErrRollback) {
+		t.Fatalf("got %v", err)
+	}
+	if h, _ := r.Memory.Held(f.A.Hall, f.A.Origin); len(h.Spine) != 2 {
+		t.Fatal("the held spine shrank")
+	}
+}
+
+// misattributed names, for one outpoint, a mined transaction that does not
+// spend it.
+type misattributed struct {
+	reader.Spends
+	o    [borgrec.OriginLen]byte
+	with [32]byte
+}
+
+func (m misattributed) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
+	if o == m.o {
+		return reader.Spend{Spent: true, Txid: m.with}, nil
+	}
+	return m.Spends.Spend(ctx, o)
+}
+
+// A spender that does not spend the outpoint is no answer: here the source
+// names the step as the spender of the first token's anchor.
+func TestMisattributedSpender(t *testing.T) {
+	f := newFixture(t)
+	f.A.RootStep([]borgrec.Entry{f.E["bind/alice"]}, nil)
+	r := f.reader()
+	r.Spends = misattributed{Spends: r.Spends, o: borgrec.Outpoint(borgrec.Txid(f.A.Tx[0]), borgrec.VoutAnchor), with: borgrec.Txid(f.A.Tx[1])}
+	if o, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || o.Status != borgrec.StatusUnverified {
+		t.Fatalf("got %v", err)
+	}
+	// The origin itself, misattributed to a transaction that does not
+	// spend it.
+	r.Spends = misattributed{Spends: f.W.Spends(), o: f.A.Origin, with: borgrec.Txid(f.A.Tx[1])}
+	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) {
+		t.Fatalf("origin: %v", err)
+	}
+}
+
+// Reads that finish out of order never put back a shorter walk; a walk
+// that parts from the held one (a recovery) does replace it.
+func TestHoldNeverShortens(t *testing.T) {
+	m := reader.NewMemMemory()
+	a, b, c, x := v2.Label("a"), v2.Label("b"), v2.Label("c"), v2.Label("x")
+	long := reader.Held{Spine: [][32]byte{a, b}, Steps: [][32]byte{c}, Tip: c}
+	for _, short := range []reader.Held{
+		{Spine: [][32]byte{a}, Tip: a},
+		{Spine: [][32]byte{a, b}, Tip: b},
+		long,
+	} {
+		if err := m.Hold(v2.Hall, f0, long); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Hold(v2.Hall, f0, short); err != nil {
+			t.Fatal(err)
+		}
+		if h, _ := m.Held(v2.Hall, f0); h.Tip != c {
+			t.Fatalf("held %x after %x", h.Tip[:2], short.Tip[:2])
+		}
+	}
+	rec := reader.Held{Spine: [][32]byte{a, x}, Tip: x}
+	if err := m.Hold(v2.Hall, f0, rec); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := m.Held(v2.Hall, f0); h.Tip != x {
+		t.Fatal("a recovery did not replace the held walk")
+	}
+	if !reader.Extends(reader.Held{Spine: [][32]byte{a}}, long) || reader.Extends(long, reader.Held{Spine: [][32]byte{a}}) ||
+		reader.Extends(reader.Held{Spine: [][32]byte{a, b}, Steps: [][32]byte{x}}, long) ||
+		!reader.Extends(reader.Held{Spine: [][32]byte{a}, Steps: [][32]byte{x}}, long) {
+		t.Fatal("Extends")
+	}
+}
+
+var f0 = borgrec.Outpoint(v2.Label("origin"), 0)
+
+// The final answers live in Memory: a new Reader on the same Memory (a
+// restart) does not ask for them again.
+func TestFinalSurvivesRestart(t *testing.T) {
+	f := newFixture(t)
+	f.A.Height = 2000
+	f.A.RootStep(nil, nil)
+	f.W.Tip = 2000 + 1008
+	r := f.reader()
+	before := f.W.Asked
+	f.read(t, r)
+	first := f.W.Asked - before
+	r2 := f.reader()
+	r2.Memory = r.Memory
+	before = f.W.Asked
+	f.read(t, r2)
+	if again := f.W.Asked - before; again != first-1 {
+		t.Fatalf("a restarted reader asked %d, first %d", again, first)
+	}
+}
+
+// recorder notes every outpoint asked.
+type recorder struct {
+	reader.Spends
+	asked map[[borgrec.OriginLen]byte]bool
+}
+
+func (r recorder) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
+	r.asked[o] = true
+	return r.Spends.Spend(ctx, o)
+}
+
+// A kind 2 binding of a role with no definition, or of a role over the
+// cap, costs no read of the organization it names.
+func TestKind2Pruned(t *testing.T) {
+	f := newFixture(t)
+	ghost := borgrec.OrgRef{Hall: f.B.Hall, Origin: borgrec.Outpoint(v2.Label("ghost"), 0)}
+	add := []borgrec.Entry{f.A.Policy(v2.Root, borgrec.Policy{Kind: borgrec.KindOrgBinding, Role: "ghost", ToOrg: &ghost})}
+	crowd := []borgrec.OrgRef{}
+	add = append(add, f.A.Policy(v2.Root, borgrec.Policy{Kind: borgrec.KindDefinition, Role: "crowd", Permissions: []string{"bweb/page/read"}}))
+	for i := 0; i < 9; i++ {
+		ref := borgrec.OrgRef{Hall: f.B.Hall, Origin: borgrec.Outpoint(v2.Label("crowd/%d", i), 0)}
+		crowd = append(crowd, ref)
+		add = append(add, f.A.Policy(v2.Root, borgrec.Policy{Kind: borgrec.KindOrgBinding, Role: "crowd", ToOrg: &ref}))
+	}
+	f.A.Step(dev, add, nil)
+	r := f.reader()
+	rec := recorder{Spends: r.Spends, asked: map[[borgrec.OriginLen]byte]bool{}}
+	r.Spends = rec
+	o := f.read(t, r)
+	if got := effective(t, o, v2.Carol); got != "[bweb/page/read]" {
+		t.Fatalf("carol: %s", got)
+	}
+	if rec.asked[ghost.Origin] {
+		t.Fatal("read an organization bound to a role with no definition")
+	}
+	for _, c := range crowd {
+		if rec.asked[c.Origin] {
+			t.Fatal("read an organization bound to a role over the cap")
+		}
+	}
+	if !rec.asked[f.B.Origin] {
+		t.Fatal("did not read B")
+	}
+}
+
+func TestFinalNeverChanges(t *testing.T) {
+	m := reader.NewMemMemory()
+	o := borgrec.Outpoint(v2.Label("p"), 2)
+	if err := m.SetFinal(o, [32]byte{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetFinal(o, v2.Label("x"), true); err != nil {
+		t.Fatal(err)
+	}
+	if by, spent, ok := m.Final(o); !ok || spent || by != ([32]byte{}) {
+		t.Fatal("a final answer changed")
+	}
+}
+
+// A kind 2 binding whose role's definition no host answers costs no read.
+func TestKind2UndefinedNoRead(t *testing.T) {
+	f := newFixture(t)
+	f.W.HideCarrier(f.E["def/partner"].Commitment)
+	r := f.reader()
+	rec := recorder{Spends: r.Spends, asked: map[[borgrec.OriginLen]byte]bool{}}
+	r.Spends = rec
+	o := f.read(t, r)
+	if got := effective(t, o, v2.Carol); got != "[]" {
+		t.Fatalf("carol: %s", got)
+	}
+	if rec.asked[f.B.Origin] {
+		t.Fatal("read B for a role whose definition is missing")
+	}
+}

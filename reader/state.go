@@ -222,9 +222,27 @@ func (o *Org) Effective(ctx context.Context, key []byte) ([]string, error) {
 		group  [borgrec.GroupIDLen]byte
 		whole  bool
 	}
+	// Only a role that can give anything through kind 2 is worth a read
+	// of another organization: one with a definition the reader holds and
+	// at most 8 kind 2 entries, counted from the qualifiers as Effective
+	// counts them. Junk bindings cost no read.
+	kind2, defined := map[string]int{}, map[string]bool{}
+	for _, p := range set {
+		switch kind, role := borgrec.PolicyEntry(p.Entry.Qualifier); kind {
+		case borgrec.KindOrgBinding:
+			kind2[role]++
+		case borgrec.KindDefinition:
+			if p.Record != nil {
+				defined[role] = true
+			}
+		}
+	}
 	in := map[ref]bool{}
 	for _, p := range set {
 		if p.Record == nil || p.Record.Kind != borgrec.KindOrgBinding || p.Record.ToOrg == nil {
+			continue
+		}
+		if !defined[p.Record.Role] || kind2[p.Record.Role] > borgrec.MaxOrgBindings {
 			continue
 		}
 		t := p.Record.ToOrg

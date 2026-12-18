@@ -52,7 +52,7 @@ func (o *Org) head(issuer v2.Party) borgrec.Head {
 func (o *Org) carrier(issuer v2.Party, rec []byte) borgrec.Entry {
 	tree, ok := o.trees[issuer.Name]
 	if !ok {
-		tree = v2.FundingTree(issuer, 16, o.salt+"/"+issuer.Name)
+		tree = v2.FundingTree(issuer, 48, o.salt+"/"+issuer.Name)
 		o.trees[issuer.Name] = tree
 	}
 	vout := o.vouts[issuer.Name]
@@ -76,7 +76,7 @@ func (o *Org) Grant(issuer, subject v2.Party, scope, expiry string, opaque bool)
 	vout := o.vouts[issuer.Name]
 	tree, ok := o.trees[issuer.Name]
 	if !ok {
-		tree = v2.FundingTree(issuer, 16, o.salt+"/"+issuer.Name)
+		tree = v2.FundingTree(issuer, 48, o.salt+"/"+issuer.Name)
 		o.trees[issuer.Name] = tree
 	}
 	l := func(what, n string) [32]byte {

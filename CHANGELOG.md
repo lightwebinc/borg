@@ -20,7 +20,8 @@ until 1.0, a minor release may change the configuration.
 - `reader` and `enforce` read version 2 ([docs/packages.md](docs/packages.md)).
   A read walks the spine and the steps by spends its spend source answers,
   holds every transaction to the caller's headers, refuses an answer that
-  does not descend from the one it held, and keeps the highest gseq and
+  drops a root token it held (other than by recovery) or does not descend
+  from the walk it held, refuses a spender that does not spend the outpoint, and keeps the highest gseq and
   epoch it has seen per group. A verdict's receipt names the latest root
   token and its height, has fixed bytes (spec 17.1) and is signed by the
   service's wallet under `[1, "borg verdict receipt"]`, key id `receipt`;

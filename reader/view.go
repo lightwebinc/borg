@@ -119,10 +119,8 @@ func (v *view) Spender(o [borgrec.OriginLen]byte) ([32]byte, bool, bool) {
 }
 
 func (v *view) ask(o [borgrec.OriginLen]byte) spendAnswer {
-	v.r.mu.Lock()
-	f, ok := v.r.final[o]
-	v.r.mu.Unlock()
-	if ok {
+	if by, spent, ok := v.r.Memory.Final(o); ok {
+		f := finalAnswer{by: by, spent: spent}
 		if f.spent {
 			// The spender is needed again to judge it: a final answer
 			// saves the spend source, not the bytes.
@@ -138,7 +136,7 @@ func (v *view) ask(o [borgrec.OriginLen]byte) spendAnswer {
 		return spendAnswer{}
 	}
 	if s.Spent {
-		id, ok := v.spender(s)
+		id, ok := v.spender(s, o)
 		if !ok {
 			// A spend the reader cannot verify is no answer.
 			return spendAnswer{}
@@ -151,24 +149,43 @@ func (v *view) ask(o [borgrec.OriginLen]byte) spendAnswer {
 	return spendAnswer{answered: true, pending: s.Pending, asOf: s.AsOfHeight}
 }
 
-// spender is the verified spending transaction of a spend answer: the
-// one the source gave, or the one the hosts answer for its txid.
-func (v *view) spender(s Spend) ([32]byte, bool) {
+// spender is the verified spending transaction of a spend answer for the
+// outpoint o: the one the source gave, or the one the hosts answer for its
+// txid. A transaction that does not spend o is no answer, whatever the
+// source says.
+func (v *view) spender(s Spend, o [borgrec.OriginLen]byte) ([32]byte, bool) {
 	if s.By != nil {
-		id, ok := v.admit(s.By)
-		return id, ok && id == s.Txid
+		if id, ok := v.admit(s.By); !ok || id != s.Txid {
+			return id, false
+		}
 	}
-	_, _, ok := v.Tx(s.Txid)
-	return s.Txid, ok
+	tx, _, ok := v.Tx(s.Txid)
+	if !ok || !spends(tx, o) {
+		return s.Txid, false
+	}
+	return s.Txid, true
+}
+
+// spends reports whether tx has an input that spends o.
+func spends(tx *transaction.Transaction, o [borgrec.OriginLen]byte) bool {
+	for _, in := range tx.Inputs {
+		if in.SourceTXID == nil {
+			continue
+		}
+		var t [32]byte
+		copy(t[:], in.SourceTXID[:])
+		if borgrec.Outpoint(t, in.SourceTxOutIndex) == o {
+			return true
+		}
+	}
+	return false
 }
 
 // settle keeps the recovery anchor answers of the walk w that are final
 // (spec section 8): the anchor of a spine token was seen unspent as of a
 // block at least 1,008 above that token's successor, or was spent. Every
 // other answer is asked again at the next read.
-func (r *Reader) settle(v *view, w *borgrec.Walked) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *Reader) settle(v *view, w *borgrec.Walked) error {
 	for i := 0; i+1 < len(w.Spine); i++ {
 		o := borgrec.Outpoint(w.Spine[i], borgrec.VoutRecovery)
 		a, ok := v.spends[o]
@@ -176,16 +193,23 @@ func (r *Reader) settle(v *view, w *borgrec.Walked) {
 			continue
 		}
 		next := v.txs[w.Spine[i+1]]
+		final := false
 		switch {
 		case !a.spent && borgrec.Final(next.height, a.asOf):
-			r.final[o] = finalAnswer{}
+			final = true
 		case a.spent:
 			// A mined spend the walk acted on: by a recovery token the
 			// choice voided, or by the one it took, which no later token
 			// displaces (borgrec.Settled held the walk until it was deep).
-			r.final[o] = finalAnswer{by: a.by, spent: true}
+			final = true
+		}
+		if final {
+			if err := r.Memory.SetFinal(o, a.by, a.spent); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 var _ borgrec.View = (*view)(nil)

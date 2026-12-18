@@ -463,10 +463,15 @@ at any time, and root tokens under 1,008 blocks old by a recovery. A verdict
 is as final as the root token it rests on is old.
 
 **Descent.** A reader keeps the spine it last walked. Given a new tip it
-walks again and accepts the new tip when the two spines share a token: the
-held latest root token, or an ancestor of it on the held spine, is on the
-new spine. So a step forward, a resume and a recovery are all accepted, and
-a walk of another chain under the same key is not. `spine-v2.json` and
+walks again and accepts the new tip when every root token of the held
+spine is on the new spine, or the new spine leaves the held one through a
+recovery token (which voids the held root tokens after the point where they
+part). A new spine that stops short of a held root token is a rollback,
+whatever a spend source now says: an anchor once spent stays spent. Under
+the same latest root token the new walk must not end before the held tip.
+So a step forward, a resume and a recovery are all accepted, and a walk of
+another chain under the same key is not. A reader keeps the spine, and the
+recovery anchors' final answers, across restarts. `spine-v2.json` and
 `recovery-v2.json` pin the walks.
 
 ## 8. The recovery key

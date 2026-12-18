@@ -71,17 +71,21 @@ it. `module` and the `borg` command still build on version 1
   - `Host`: `Transactions` (mined transactions by txid, each with its
     Merkle path), `Chain` (the transactions a host holds of an
     organization, a hint) and `Carrier` (a carrier by commitment, with its
-    funding tree). An `ls_borg` client fills it; a host is trusted for
-    nothing.
+    funding tree). An `ls_borg` client fills it, `Transactions` from the
+    host's lookup of a held token by txid (voided tokens included), one
+    question per txid; a host is trusted for nothing.
   - `Spends`: an outpoint's `Spend`: spent by a mined transaction (its
     txid, and its bytes when the source has them), or unspent as of a named
     block, with `Pending` when the source has seen an unmined spend.
   - `Headers`: the caller's own chain (`chaintracker.ChainTracker` and
     `HashAt`).
-  - `Memory`: the walk last accepted per organization and the highest
-    gseq and epoch seen per group. `MemMemory` keeps them for the life of
-    the process; an implementation that persists stores what it is handed
-    before it returns.
+  - `Memory`: the walk last accepted per organization (whose root tokens
+    a later walk must keep), the highest gseq and epoch seen per group, and
+    the recovery anchors' final answers. `MemMemory` keeps them for the
+    life of the process. A service that restarts keeps them on disk: an
+    implementation stores what it is handed before it returns, never
+    replaces a held walk with one it extends (`Extends`), never lowers a
+    gseq or an epoch, and never changes a final answer.
 - `Reader.Read(ctx, hall, origin)`: the `Org`. Its `Walk`
   (`borgrec.Walked`), `Status` (live or halted; a nil error is never
   anything else), `Pending`, `Sets` (the state after the tip),
@@ -105,9 +109,14 @@ What a read does, and what it refuses:
 - A recovery anchor's answer is kept once it is final: unspent as of a
   block 1,008 above its root token's successor, or spent. Every other
   answer is asked again.
-- Descent: a walk that does not descend from the one held is
-  `ErrRollback`, and under the same latest root token so is one that ends
-  before the held tip. The reader keeps what it held.
+- Descent: every root token held stays on the new spine unless a
+  recovery token voids it; a spine that stops short of a held root token,
+  or parts from it other than through a recovery token, is `ErrRollback`,
+  and under the same latest root token so is a walk that ends before the
+  held tip. The reader keeps what it held, and reads that finish out of
+  order never put back a shorter walk.
+- A spending transaction counts only when it spends the outpoint asked
+  about; a source that names another is no answer.
 - A carrier counts only when it verifies from its bytes and its own fields
   give the entry that commits it; a host that answers another carrier is
   passed over, and the next asked. A carrier no host answers only narrows:
@@ -119,7 +128,9 @@ What a read does, and what it refuses:
 - A group read below the highest gseq or epoch the reader has seen of it
   is `ErrBehind` and keys nothing.
 - Kind 2: `Effective` reads the other organization for membership (and the
-  group named) only; its own bindings give nothing.
+  group named) only; its own bindings give nothing. Only a role with a
+  definition the reader holds and at most 8 kind 2 entries is read for, so
+  junk bindings cost no read.
 
 **`enforce`**
 

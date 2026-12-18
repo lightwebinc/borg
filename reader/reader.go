@@ -49,7 +49,10 @@ import (
 type Host interface {
 	// Transactions answers mined transactions by txid, each with its
 	// Merkle path (tx.MerklePath). A txid the host does not hold is left
-	// out.
+	// out. An ls_borg client fills it from the host's lookup of a held
+	// token by txid, which answers voided tokens too (owner ruling for
+	// B2, 2026-12-17): one question per txid, the answer's BEEF parsed and
+	// its subject returned with its path.
 	Transactions(ctx context.Context, txids [][32]byte) ([]*transaction.Transaction, error)
 	// Chain answers the transactions the host holds of the organization
 	// [hall, origin]: its tokens, canonical and voided, each with its Merkle
@@ -128,13 +131,11 @@ type Reader struct {
 
 	once     sync.Once
 	mu       sync.Mutex
-	final    map[[borgrec.OriginLen]byte]finalAnswer
 	carriers map[[32]byte]*borgrec.Carrier
 }
 
 func (r *Reader) init() {
 	r.once.Do(func() {
-		r.final = map[[borgrec.OriginLen]byte]finalAnswer{}
 		r.carriers = map[[32]byte]*borgrec.Carrier{}
 		if r.Memory == nil {
 			r.Memory = NewMemMemory()
@@ -215,7 +216,7 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 		}
 	}
 
-	firstID, ok := v.spender(first)
+	firstID, ok := v.spender(first, origin)
 	if !ok {
 		return o, fmt.Errorf("%w: the origin's spender is not held or does not verify", ErrUnverified)
 	}
@@ -228,11 +229,13 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 		o.Status = borgrec.StatusUnverified
 		return o, fmt.Errorf("%w: the origin's spender is not a token of [%s, origin]", ErrUnverified, hall)
 	}
-	if held, ok := r.Memory.Held(hall, origin); ok && !descends(held, w) {
+	if held, ok := r.Memory.Held(hall, origin); ok && !descends(held, w, v) {
 		o.Status = borgrec.StatusUnverified
 		return o, ErrRollback
 	}
-	r.settle(v, w)
+	if err := r.settle(v, w); err != nil {
+		return o, err
+	}
 	if a, ok := v.spends[borgrec.Outpoint(w.Tip, borgrec.VoutToken)]; ok {
 		o.Pending = a.pending
 	}
@@ -242,30 +245,75 @@ func (r *Reader) Read(ctx context.Context, hall string, origin [borgrec.OriginLe
 		return o, fmt.Errorf("%w: a token the fold needs is not held", ErrUnverified)
 	}
 	o.Sets = sets
-	if err := r.Memory.Hold(hall, origin, Held{Spine: w.Spine, Steps: w.Steps, Tip: w.Tip}); err != nil {
+	if err := r.hold(hall, origin, Held{Spine: w.Spine, Steps: w.Steps, Tip: w.Tip}); err != nil {
 		return o, err
 	}
 	return o, nil
 }
 
-// descends is borgrec.Descends with one more rule for a reader that held a
-// walk under the same latest root token: the new walk must not end before
-// the held tip. A mined spend stays spent, so an honest walk never does.
-func descends(held Held, next *borgrec.Walked) bool {
-	h := &borgrec.Walked{Spine: held.Spine, Steps: held.Steps, Tip: held.Tip, Status: borgrec.StatusLive}
-	if !borgrec.Descends(h, next) {
+// hold records h unless the walk held already extends it: two reads that
+// finish out of order never put back the shorter walk.
+func (r *Reader) hold(hall string, origin [borgrec.OriginLen]byte, h Held) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if old, ok := r.Memory.Held(hall, origin); ok && Extends(h, old) && !Extends(old, h) {
+		return nil
+	}
+	return r.Memory.Hold(hall, origin, h)
+}
+
+// Extends reports whether the walk b is a, or continues it: a's spine is a
+// prefix of b's, and under the same latest root token a's steps are a
+// prefix of b's.
+func Extends(a, b Held) bool {
+	if !prefix(a.Spine, b.Spine) {
 		return false
 	}
-	if len(held.Spine) == 0 || next.Root() != held.Spine[len(held.Spine)-1] {
+	if len(a.Spine) < len(b.Spine) {
 		return true
 	}
-	if len(next.Steps) < len(held.Steps) {
+	return prefix(a.Steps, b.Steps)
+}
+
+func prefix(a, b [][32]byte) bool {
+	if len(a) > len(b) {
 		return false
 	}
-	for i, id := range held.Steps {
-		if next.Steps[i] != id {
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}
 	return true
+}
+
+// descends reports whether a reader that held the walk held accepts next
+// (spec 7.3, "Descent"). Every root token held must stay on the new spine,
+// except those a recovery token voids: where the two spines part, the new
+// one must go on through a recovery token, which Walk took by the choice
+// rule (a walk of another chain parts at its first token, which is no
+// recovery token). A new spine that stops short of a held root token is a rollback,
+// whatever the spend source now says, and so is one that parts from it any
+// other way. Under the same latest root token, the new walk must not end
+// before the held tip: a mined spend stays spent.
+func descends(held Held, next *borgrec.Walked, v borgrec.View) bool {
+	k := 0
+	for k < len(held.Spine) && k < len(next.Spine) && held.Spine[k] == next.Spine[k] {
+		k++
+	}
+	if k < len(held.Spine) {
+		if k == len(next.Spine) {
+			return false
+		}
+		tx, _, ok := v.Tx(next.Spine[k])
+		if !ok {
+			return false
+		}
+		t, err := borgrec.ReadToken(tx)
+		return err == nil && t.Org.IsRecovery()
+	}
+	if len(next.Spine) > len(held.Spine) {
+		return true
+	}
+	return prefix(held.Steps, next.Steps)
 }
