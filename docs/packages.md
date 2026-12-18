@@ -273,6 +273,16 @@ grants, groups, wraps and steps (`NewOrg`, `Org.Mint`, `Org.Step`,
 parties. Every key in it is a public test key. Nothing outside tests
 imports it.
 
+`HTTPHost` serves the World's v2 lookups (`POST /lookup`, `ls_borg`) over
+HTTP, so an application tests its `hostclient` wiring end to end without
+building its own host. `NewHTTPHost(w)` starts it on a loopback port
+(`URL`); `Sync` reloads what the World holds after the test mints or steps
+(mined tokens through `index.AddToken`, published carriers through the
+gate), and `Refused` keeps what the gate refused. Answers are the bcommon
+lookup forms a real host gives. A carrier's funding tree goes in the BEEF
+with a stand-in proof: the World never mines trees. Two hosts make the
+two-host minimum of `hostclient.Hosts`.
+
 ## Internal: the version 2 engine
 
 Not part of the supported surface; the tools and the principal client use

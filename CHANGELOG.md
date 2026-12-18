@@ -8,7 +8,8 @@ until 1.0, a minor release may change the configuration.
 ### Added
 
 - `borgtest`: the test kit for applications that read version 2, over
-  borg's own test world and builders.
+  borg's own test world and builders. `borgtest.HTTPHost` serves the
+  World's v2 lookups over HTTP for `hostclient` tests.
 - `internal/engine2` and `internal/state2`: wallet-signed builders for every
   version 2 token shape and carrier, fees and change through bcommon `mint`,
   and a journaled home spine that resends after a crash.
