@@ -241,8 +241,9 @@ file.
 - `Broadcast`: to every `Broadcasters` node at once, each bounded by
   `Timeout` (default 30 s); one acceptance is enough (already known or in
   the chain counts). `ErrRefused` only when every node refuses the bytes
-  (`-22`, or `-26` naming no missing input, orphan, mempool conflict, fee,
-  priority or mempool chain); anything else is passing.
+  (`-22`, or `-26` naming no missing input, orphan, mempool conflict, fee
+  below the node's floor, priority or mempool chain; a fee out of range is
+  the bytes'); anything else is passing.
 - `Submit`: the transaction and its sources as one BEEF, each with its
   checked proof when mined, the transaction's own included (the v2 host
   module admits a token only once it is mined, and wants its parents
@@ -250,12 +251,18 @@ file.
   up once per txid. A host counts as holding it when it admits an output,
   or answers nothing admitted and then holds it by lookup (a duplicate:
   a token by txid, a carrier by commitment). Accepted once `Min` hosts
-  (default `hostclient.MinHosts`) hold it; `ErrRefused` once `Min` refuse
-  it with a 4xx naming no missing piece; anything else is passing.
+  (default `hostclient.MinHosts`) hold it (a token held must be our bytes);
+  `ErrRefused` once `Min` refuse it by the module's machine reason: a 400
+  or 422 whose error is the borg module's final refusal for a reason of
+  the transaction's own (not `beef`, `unmined` or `cap`), or an SPV script
+  refusal. Any other status, a malformed BEEF, a host fee floor, or an SPV
+  structure or merkle refusal is passing.
 - `Status`: mined (with its height) on the first proof the `Headers` hold,
   else known when any `Known` source holds it, for `KnownFor` blocks
   (default 6) from when first seen: past them it is not known, so the
-  engine broadcasts it again; a broadcast taken restarts the clock. An
+  engine broadcasts it again; a broadcast taken restarts the clock. At most `MaxClocks` (4096)
+  clocks are held; past it the oldest goes (that one is known again for
+  `KnownFor` blocks). An
   error only when no source of either view answered.
 - `Transaction`: the first source whose bytes hash to the txid; nil when
   none holds it.

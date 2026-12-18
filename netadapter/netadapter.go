@@ -14,6 +14,7 @@
 package netadapter
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -85,6 +86,8 @@ type Net struct {
 const (
 	DefaultTimeout  = 30 * time.Second
 	DefaultKnownFor = 6
+	// MaxClocks bounds the KnownFor clocks held; past it the oldest go.
+	MaxClocks = 4096
 )
 
 var _ engine2.Net = (*Net)(nil)
@@ -105,8 +108,8 @@ const (
 // acceptance. RPC_DESERIALIZATION_ERROR (-22) and RPC_VERIFY_REJECTED
 // (-26) refuse the bytes, unless the reason names missing inputs, an
 // orphan (a parent the node has not seen), or the node's own state: a
-// mempool conflict, a fee below its floor, too little priority, a mempool
-// chain too long. Everything else, missing or
+// mempool conflict, a fee below its floor (a fee out of range is the
+// bytes'), too little priority, a mempool chain too long. Everything else, missing or
 // spent inputs (-25) included, is passing: a spent input is the chain's
 // state, not the bytes', and the engine proves a conflict itself.
 func classify(err error) int {
@@ -124,7 +127,8 @@ func classify(err error) int {
 		return accepted
 	case strings.Contains(msg, "missing"), strings.Contains(msg, "orphan"),
 		// the node's state, not the bytes: its mempool and fee floor
-		strings.Contains(msg, "conflict"), strings.Contains(msg, "fee"),
+		strings.Contains(msg, "conflict"), strings.Contains(msg, "min fee"),
+		strings.Contains(msg, "min relay fee"), strings.Contains(msg, "insufficient fee"),
 		strings.Contains(msg, "priority"), strings.Contains(msg, "mempool chain"):
 		return passing
 	case code == -22, code == -26:
@@ -306,18 +310,46 @@ func (n *Net) Submit(ctx context.Context, hall string, tx *transaction.Transacti
 	return fmt.Errorf("netadapter: %s: %d of %d hosts hold it: %w", tx.TxID(), count[admitted], n.min(), errors.Join(errs...))
 }
 
-var hostStatus = regexp.MustCompile(`status (\d{3}): (.*)`)
+var (
+	hostStatus = regexp.MustCompile(`status (\d{3}): `)
+	borgReason = regexp.MustCompile(`"error":"refused: borg: refused, ([a-z-]+):`)
+	spvReason  = regexp.MustCompile(`"error":"refused: SPV refused \(([a-z_]+)\)`)
+)
 
-// hostRefused is a host's 4xx that names no missing piece.
+// notTheBytes are the borg module's refusal reasons that judge the BEEF
+// we built or the time, not the transaction: a missing or unproven piece
+// (beef), a block not reached yet (unmined), the host's cap.
+var notTheBytes = map[string]bool{"beef": true, "unmined": true, "cap": true}
+
+// hostRefused is a refusal of the transaction by the v2 module, read by
+// its machine reason: a 400 or 422 whose error is the borg module's final
+// refusal ("borg: refused, <reason>") for a reason of the transaction's
+// own, or an SPV refusal of a script. Everything else is passing: another
+// status (429, 408, 413, 401...), a malformed BEEF (ours to build again),
+// a host fee floor, an SPV structure or merkle refusal (a source or proof
+// missing), a deferral ("not yet", a 503).
 func hostRefused(err error) bool {
 	if !errors.Is(err, hostclient.ErrHost) {
 		return false
 	}
-	m := hostStatus.FindStringSubmatch(err.Error())
-	if m == nil || m[1][0] != '4' {
+	e := err.Error()
+	m := hostStatus.FindStringSubmatch(e)
+	if m == nil || (m[1] != "400" && m[1] != "422") {
 		return false
 	}
-	return !strings.Contains(strings.ToLower(m[2]), "missing")
+	if r := borgReason.FindStringSubmatch(e); r != nil {
+		return !notTheBytes[r[1]]
+	}
+	if r := spvReason.FindStringSubmatch(e); r != nil {
+		return r[1] == "script"
+	}
+	return false
+}
+
+// ours says the host's output is tx, byte for byte (hostclient derives
+// the txid from the bytes; this does not lean on that).
+func ours(o *hostclient.Output, tx *transaction.Transaction) bool {
+	return o != nil && o.Tx != nil && bytes.Equal(o.Tx.Bytes(), tx.Bytes())
 }
 
 // held says whether the host holds tx already: a token by its txid, a
@@ -326,7 +358,10 @@ var held = func(ctx context.Context, c *hostclient.Client, hall string, tx *tran
 	id := borgrec.Txid(tx)
 	if tx.LockTime != borgrec.CarrierLockTime {
 		o, err := c.Token(ctx, hall, id)
-		return o != nil, err
+		if err != nil {
+			return false, err
+		}
+		return ours(o, tx), nil
 	}
 	var tree *transaction.Transaction
 	for _, s := range sources {
@@ -414,6 +449,9 @@ func (n *Net) stillKnown(ctx context.Context, txid chainhash.Hash) bool {
 	}
 	at, ok := n.since[txid]
 	if !ok {
+		if len(n.since) >= MaxClocks {
+			n.dropOldest()
+		}
 		n.since[txid] = tip
 		return true
 	}
@@ -422,6 +460,19 @@ func (n *Net) stillKnown(ctx context.Context, txid chainhash.Hash) bool {
 		k = DefaultKnownFor
 	}
 	return tip < at+k
+}
+
+// dropOldest lets the earliest clock go: that transaction is known again
+// for KnownFor blocks, the worst a bound costs.
+func (n *Net) dropOldest() {
+	var old chainhash.Hash
+	first := true
+	for id, at := range n.since {
+		if first || at < n.since[old] {
+			old, first = id, false
+		}
+	}
+	delete(n.since, old)
 }
 
 // forget stops txid's clock.

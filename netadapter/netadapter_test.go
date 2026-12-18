@@ -153,6 +153,9 @@ func TestClassify(t *testing.T) {
 		{rpcErr(-26, "min relay fee not met"), passing},
 		{rpcErr(-26, "insufficient priority"), passing},
 		{rpcErr(-26, "too-long-mempool-chain"), passing},
+		{rpcErr(-26, "bad-txns-fee-outofrange"), refused},
+		{rpcErr(-26, "bad-txns-fee-negative"), refused},
+		{rpcErr(-26, "insufficient fee"), passing},
 		{errors.New("dial tcp: connection refused"), passing},
 	} {
 		if got := classify(c.err); got != c.want {
@@ -379,6 +382,8 @@ func TestSubmit(t *testing.T) {
 		{"one refuses, one admits", []*host{refusal, {admit: true}}, false, false, false},
 		{"one refuses, one down", []*host{refusal, {status: 500}}, false, false, false},
 		{"two name a missing piece", []*host{missing, missing}, false, false, false},
+		{"two rate-limit a refusal's words", []*host{{status: 429, body: refusal.body}, {status: 429, body: refusal.body}}, false, false, false},
+		{"two refuse with 422", []*host{{status: 422, body: refusal.body}, {status: 422, body: refusal.body}}, false, false, true},
 		{"two down", []*host{{status: 500}, {status: 503}}, false, false, false},
 		{"one admits, one down", []*host{{admit: true}, {status: 500}}, false, false, false},
 	} {
@@ -402,20 +407,79 @@ func TestSubmit(t *testing.T) {
 	}
 }
 
+func hostErr(status int, msg string) error {
+	return fmt.Errorf(`%w: h: status %d: {"error":%q}`, hostclient.ErrHost, status, msg)
+}
+
 func TestHostRefused(t *testing.T) {
+	step := "refused: borg: refused, step: borgrec: step does not follow its parent"
 	for _, c := range []struct {
 		err  error
 		want bool
 	}{
-		{fmt.Errorf("%w: h: status 400: refused: borg: refused, lock", hostclient.ErrHost), true},
-		{fmt.Errorf("%w: h: status 400: malformed: BEEF: missing previous transaction", hostclient.ErrHost), false},
-		{fmt.Errorf("%w: h: status 500: boom", hostclient.ErrHost), false},
-		{errors.New("status 400: not from a host"), false},
+		{hostErr(400, step), true},
+		{hostErr(422, step), true},
+		{hostErr(400, "refused: borg: refused, missing: borgrec: field hall is missing"), true},
+		{hostErr(400, "refused: borg: refused, mineable: borgrec: carrier could be mined"), true},
+		{hostErr(400, "refused: SPV refused (script): script failed"), true},
+		// the module's not-the-bytes reasons, and the engine's own
+		{hostErr(400, "refused: borg: refused, beef: chaintoken: BEEF is not exactly what the object needs"), false},
+		{hostErr(400, "refused: borg: refused, unmined: not final"), false},
+		{hostErr(400, "refused: SPV refused (structure): missing source transaction"), false},
+		{hostErr(400, "refused: SPV refused (merkle): root"), false},
+		{hostErr(400, "malformed: BEEF: missing previous transaction for 00"), false},
+		{hostErr(400, "refused: fee below the floor"), false},
+		{hostErr(503, "pending: borg: not yet, cap: full"), false},
+		// statuses the module never refuses with
+		{hostErr(429, step), false},
+		{hostErr(408, step), false},
+		{hostErr(413, step), false},
+		{hostErr(401, step), false},
+		{hostErr(402, step), false},
+		{hostErr(403, step), false},
+		{hostErr(500, step), false},
+		{errors.New(`status 400: {"error":"refused: borg: refused, step: x"}`), false},
 		{fmt.Errorf("%w: h: no status", hostclient.ErrHost), false},
 	} {
 		if got := hostRefused(c.err); got != c.want {
 			t.Errorf("%v: %v", c.err, got)
 		}
+	}
+}
+
+func TestOurs(t *testing.T) {
+	a, b := tx(20), tx(21)
+	if !ours(&hostclient.Output{Tx: a}, a) {
+		t.Fatal("the same bytes")
+	}
+	if ours(&hostclient.Output{Tx: b}, a) || ours(nil, a) || ours(&hostclient.Output{}, a) {
+		t.Fatal("other bytes, or none, held as ours")
+	}
+}
+
+// TestKnownClocksBounded: past MaxClocks the oldest clock goes.
+func TestKnownClocksBounded(t *testing.T) {
+	a := newChain()
+	hd := &moving{headers: headers{}, tip: 1}
+	n := &Net{Headers: hd, Proofs: []nodeapi.ProofSource{a}, Known: []nodeapi.KnownSource{a}}
+	first := chainhash.Hash{0xff}
+	a.known[first] = true
+	if _, err := n.Status(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	hd.tip = 2
+	for i := 0; i < MaxClocks; i++ {
+		id := chainhash.Hash{byte(i), byte(i >> 8), 1}
+		a.known[id] = true
+		if _, err := n.Status(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(n.since) != MaxClocks {
+		t.Fatalf("%d clocks", len(n.since))
+	}
+	if _, ok := n.since[first]; ok {
+		t.Fatal("the oldest clock kept")
 	}
 }
 
