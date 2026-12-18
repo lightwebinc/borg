@@ -47,6 +47,31 @@ type world struct {
 	txs   map[[32]byte]*transaction.Transaction
 	// hide, when set, keeps the hosts' index as it is (they lag).
 	hide bool
+	// hold, when set, keeps what is broadcast in the mempool until mine.
+	hold bool
+	pool []*transaction.Transaction
+}
+
+// pooled is the held transaction id, or nil.
+func (x *world) pooled(id [32]byte) *transaction.Transaction {
+	for _, tx := range x.pool {
+		if borgrec.Txid(tx) == id {
+			return tx
+		}
+	}
+	return nil
+}
+
+// mine mines the mempool, a block each, in the order it was sent.
+func (x *world) mine() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, tx := range x.pool {
+		x.txs[borgrec.Txid(tx)] = tx
+		x.w.Mine(tx, x.w.Tip+1)
+	}
+	x.pool = nil
+	x.sync()
 }
 
 func newWorld(t *testing.T, n int) *world {
@@ -91,18 +116,27 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	id := borgrec.Txid(tx)
-	if _, ok := x.txs[id]; ok {
+	if _, ok := x.txs[id]; ok || x.pooled(id) != nil {
 		return nil
 	}
 	// first spender wins, as a node's mempool
-	for other, o := range x.txs {
+	all := append([]*transaction.Transaction(nil), x.pool...)
+	for _, o := range x.txs {
+		all = append(all, o)
+	}
+	for _, o := range all {
 		for _, a := range o.Inputs {
 			for _, b := range tx.Inputs {
 				if a.SourceTXID != nil && b.SourceTXID != nil && *a.SourceTXID == *b.SourceTXID && a.SourceTxOutIndex == b.SourceTxOutIndex {
+					other := borgrec.Txid(o)
 					return fmt.Errorf("txn-mempool-conflict with %x", other[:4])
 				}
 			}
 		}
+	}
+	if x.hold {
+		x.pool = append(x.pool, tx)
+		return nil
 	}
 	x.txs[id] = tx
 	x.w.Mine(tx, x.w.Tip+1)
@@ -113,10 +147,9 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 func (x *world) Submit(_ context.Context, _ string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if tx.LockTime == borgrec.CarrierLockTime {
-		if err := x.w.Submit(tx, sources...); err != nil {
-			return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
-		}
+	// a token too: the hosts take it only mined (readertest.World.Submit)
+	if err := x.w.Submit(tx, sources...); err != nil {
+		return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
 	}
 	x.sync()
 	return nil
@@ -128,13 +161,16 @@ func (x *world) Status(_ context.Context, id chainhash.Hash) (TxStatus, error) {
 	if _, ok := x.txs[[32]byte(id)]; ok {
 		return TxStatus{Known: true, Mined: true, Height: x.w.Height([32]byte(id))}, nil
 	}
-	return TxStatus{}, nil
+	return TxStatus{Known: x.pooled([32]byte(id)) != nil}, nil
 }
 
 func (x *world) Transaction(_ context.Context, id chainhash.Hash) (*transaction.Transaction, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.txs[[32]byte(id)], nil
+	if tx := x.txs[[32]byte(id)]; tx != nil {
+		return tx, nil
+	}
+	return x.pooled([32]byte(id)), nil
 }
 
 func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
@@ -859,4 +895,62 @@ func TestAdmitFromAnotherHome(t *testing.T) {
 	if _, st, err := indexGroup(ctx, org); err != nil || !st.Holds(d2.Compressed()) || st.Tip.Seq != 1 {
 		t.Fatalf("index group: %+v %v", st, err)
 	}
+}
+
+// TestTokensWaitForTheirBlock: with blocks held, Mint, Admit and Commit
+// each send a token the hosts do not take before its block. Each counts
+// it as sent (no error, so a caller does not build a conflicting token
+// again), Resend answers ErrWaiting until the block, and the hosts hold
+// each token once it is mined.
+func TestTokensWaitForTheirBlock(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	x.hold = true
+	c := newChain(t, x)
+	root, d1, d2 := rootKey(t, 1), priv(3).PubKey(), priv(4).PubKey()
+	settle := func(what string) {
+		t.Helper()
+		if err := c.Resend(ctx); !errors.Is(err, ErrWaiting) {
+			t.Fatalf("%s: resend before the block: %v, want ErrWaiting", what, err)
+		}
+		x.mine()
+		if err := c.Resend(ctx); err != nil {
+			t.Fatalf("%s: resend after the block: %v", what, err)
+		}
+		for _, e := range c.Journal().List(nil) {
+			if e.Status == state2.Void {
+				t.Fatalf("%s: %s %s void", what, e.Kind, e.Txid)
+			}
+		}
+	}
+	o, err := c.Mint(ctx, principal.Mint{Hall: hall, Root: root, Recovery: priv(2).PubKey(), Device: d1})
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	settle("mint")
+	if m := only(t, must(c.Origins(ctx, hall, root.Public, d1)), o); m.Tokens != 1 || !m.HasDevice {
+		t.Fatalf("minted: %+v", m)
+	}
+	if err := c.Admit(ctx, hall, o, root, d2); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	settle("admit")
+	if m := only(t, must(c.Origins(ctx, hall, root.Public, d2)), o); m.Tokens != 2 || m.Members != 2 {
+		t.Fatalf("admitted: %+v", m)
+	}
+	e := principal.Entry{App: "bweb", Unit: "site-a", Key: d1.Compressed(), Label: "Site A", Added: 1}
+	if err := c.Commit(ctx, hall, o, priv(3), []principal.Entry{e}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	settle("commit")
+	if got, err := c.Index(ctx, hall, o, priv(4)); err != nil || len(got) != 1 {
+		t.Fatalf("index %+v %v", got, err)
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

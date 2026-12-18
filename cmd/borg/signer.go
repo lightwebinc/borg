@@ -195,12 +195,16 @@ func cmdOrgStep(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return refused("%v", err)
 	}
-	if err := e.e.SendToken(ctx, o.hall, o.origin, tx, tip); err != nil {
+	wait, err := sentToken(e.e.SendToken(ctx, o.hall, o.origin, tx, tip))
+	if err != nil {
 		return err
 	}
 	for _, k := range keys {
 		_, _ = fmt.Fprintf(e.stdout, "dropped  %x (the root rotates its groups: borg group rotate)\n", k)
 	}
 	_, _ = fmt.Fprintf(e.stdout, "token    %s (seq %d)\n", tx.TxID(), rec.Seq)
+	if wait {
+		return incomplete(unmined)
+	}
 	return nil
 }

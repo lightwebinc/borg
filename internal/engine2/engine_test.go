@@ -84,10 +84,9 @@ func (d *dev) Submit(_ context.Context, _ string, tx *transaction.Transaction, s
 	if d.fail != nil {
 		return d.fail
 	}
-	if tx.LockTime == borgrec.CarrierLockTime {
-		if err := d.w.Submit(tx, sources...); err != nil {
-			return fmt.Errorf("%w: %w", ErrRefused, err)
-		}
+	// a token too: the hosts take it only mined (readertest.World.Submit)
+	if err := d.w.Submit(tx, sources...); err != nil {
+		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	return nil
 }
@@ -1033,6 +1032,41 @@ func TestBroadcastThenHostsDown(t *testing.T) {
 	}
 	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Sent {
 		t.Fatalf("entry %+v, want sent", en)
+	}
+}
+
+// TestTokenWaitsForItsBlock (lab drill D9): the network takes a token and
+// it is not mined yet. The hosts want a token with its own proof and
+// refuse it unproven as beef (readertest.World.Submit holds the fake to
+// that, as a refusal for good), so the engine holds it back: ErrUnmined,
+// broadcast and not void, and the hosts get it on the resend after its
+// block.
+func TestTokenWaitsForItsBlock(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	ctree, first, origin := firstToken(ctx, t, e)
+	d.hold = true
+	if err := e.SendToken(ctx, hall, origin, first, ctree); !errors.Is(err, ErrUnmined) {
+		t.Fatalf("an unmined token: %v, want ErrUnmined", err)
+	}
+	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Broadcast || en.Hosted {
+		t.Fatalf("entry %+v, want broadcast, not hosted", en)
+	}
+	if err := e.Resend(ctx); !errors.Is(err, ErrUnmined) {
+		t.Fatalf("resend before the block: %v, want ErrUnmined", err)
+	}
+	d.mine()
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend after the block: %v", err)
+	}
+	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Sent || en.Note != "" {
+		t.Fatalf("entry %+v, want sent with no note", en)
+	}
+	if len(notes) != 0 {
+		t.Fatalf("notices %v", notes)
 	}
 }
 

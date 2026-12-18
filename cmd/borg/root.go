@@ -58,17 +58,15 @@ func parseTxid(s string) ([32]byte, error) {
 // sendSpecial sends a resume or a recovery: tokens that do not spend the
 // tip's token output.
 func (o *op) sendSpecial(ctx context.Context, tx *transaction.Transaction, rec *borgrec.Org, sources ...*transaction.Transaction) error {
-	if err := o.e.e.SendToken(ctx, o.hall, o.origin, tx, sources...); err != nil {
+	wait, err := sentToken(o.e.e.SendToken(ctx, o.hall, o.origin, tx, sources...))
+	if err != nil {
 		return err
 	}
 	for _, n := range o.notes {
 		_, _ = fmt.Fprintln(o.e.stdout, n)
 	}
 	_, _ = fmt.Fprintf(o.e.stdout, "token    %s (seq %d)\n", tx.TxID(), rec.Seq)
-	if o.after != nil {
-		return o.after()
-	}
-	return nil
+	return o.finish(tx, wait)
 }
 
 // cmdOrgResume is the root's resume (D5): a root token on the latest root
@@ -234,7 +232,7 @@ func cmdOrgRecover(ctx context.Context, g *global, args []string) error {
 			return err
 		}
 		root = nk.Pub()
-		o.after = func() error { return e.setWallet(*to) }
+		o.newWallet = *to
 	} else {
 		g.say("borg: notice: the root goes back to this wallet's key %x; if that key is compromised, recover with -to-wallet URL instead", root)
 	}
@@ -289,7 +287,7 @@ func cmdOrgHandover(ctx context.Context, g *global, args []string) error {
 		}
 		rec.Org = nk.Pub()
 		o.field = nk
-		o.after = func() error { return o.e.setWallet(*to) }
+		o.newWallet = *to
 		o.notes = append(o.notes, fmt.Sprintf("handover to %x", nk.Pub()), "next     once mined: borg group rotate -all (the home now uses the new wallet)")
 		return rec, tip, anchor, nil
 	})

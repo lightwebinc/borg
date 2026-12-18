@@ -76,6 +76,20 @@ until 1.0, a minor release may change the configuration.
 
 ### Fixed
 
+- A token went to the hosts right after its broadcast, before its block,
+  and every host refused it as `beef` ("a transaction ... unproven that
+  must be"): the hosts admit a token only with its own proof. The engine
+  now holds a token back until it is mined (`engine2.ErrUnmined`), and
+  `borg` reports it as sent, waiting for its block (exit 3: run
+  `borg confirm` after the next block). `readertest.World.Submit` holds
+  token submissions to the host's rule (the token and what its rule reads,
+  each mined; `index.TokenNeeds`), so a test catches a token sent early.
+  `principalchain` counts such a token as sent: `Mint`, `Admit`, `Close`
+  and `Commit` succeed (building it again would conflict with it), and
+  `Resend` answers `principalchain.ErrWaiting` until the block. A handover
+  or a recovery to a new wallet changes the home's wallet only once its
+  token is mined (`borg confirm` takes it then), so a token the network
+  drops cannot leave the home on a key that holds nothing.
 - An image built for arm64 carried amd64 binaries (the published
   image is amd64 only). The builder stage set defaults on `TARGETOS`
   and `TARGETARCH`, which replace the platform BuildKit passes. The

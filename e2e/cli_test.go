@@ -170,6 +170,19 @@ func TestCommandOnDevchain(t *testing.T) {
 		return string(out)
 	}
 	run := func(args ...string) string { t.Helper(); return runOn(home, args...) }
+	runWant := func(code int, args ...string) string {
+		t.Helper()
+		c := exec.Command(bin, append([]string{"-home", home}, args...)...)
+		c.Env = []string{"HOME=" + t.TempDir()}
+		out, err := c.CombinedOutput()
+		if c.ProcessState.ExitCode() != code {
+			t.Fatalf("borg %v: %v, want exit %d\n%s", args, err, code, out)
+		}
+		if strings.Contains(string(out), "refused") {
+			t.Fatalf("borg %v: a host refused\n%s", args, out)
+		}
+		return string(out)
+	}
 	run("-hall", hall, "-wallet", wallet1, "-hosts", strings.Join(hosts, ","), "-chain", "asset:"+cs.URL,
 		"-header-url", cs.URL, "-settle", "rpc:"+cs.URL+"/rpc", "-devchain", "init")
 	run("org", "create", "acme", "-recovery", key(2))
@@ -185,7 +198,40 @@ func TestCommandOnDevchain(t *testing.T) {
 	// D3 and D8 on real hosts: a device paired into the group, the root
 	// handed to a second wallet, every group rotated by it.
 	run("device", "pair", key(5), "-group", "vault")
-	run("org", "handover", "-to-wallet", wallet2)
+	// the handover, its block held: the home keeps its wallet until the
+	// token mines, so a token the network dropped cannot leave it on a
+	// key that holds nothing; confirm takes the new wallet after the block
+	chain.SetHold(true)
+	if out := runWant(3, "org", "handover", "-to-wallet", wallet2); !strings.Contains(out, "wallet   "+wallet2+" once the token mines") {
+		t.Fatalf("handover before its block:\n%s", out)
+	}
+	homeWallet := func() string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(home, "borg.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`"wallet": *"([^"]*)"`).FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("settings:\n%s", b)
+		}
+		return string(m[1])
+	}
+	if w := homeWallet(); w != wallet1 {
+		t.Fatalf("the home took %s before the handover mined", w)
+	}
+	runWant(3, "confirm")
+	if w := homeWallet(); w != wallet1 {
+		t.Fatalf("the home took %s before the handover mined", w)
+	}
+	chain.Mine()
+	if out := runWant(0, "confirm"); !strings.Contains(out, "wallet   "+wallet2) {
+		t.Fatalf("confirm after the handover mined:\n%s", out)
+	}
+	chain.SetHold(false)
+	if w := homeWallet(); w != wallet2 {
+		t.Fatalf("the home is on %s after the handover mined", w)
+	}
 	if out := run("org", "show"); !strings.Contains(out, "ALERT    rotation due") {
 		t.Fatalf("after handover:\n%s", out)
 	}
@@ -200,6 +246,27 @@ func TestCommandOnDevchain(t *testing.T) {
 		t.Fatalf("after rotate:\n%s", out)
 	}
 	run("confirm")
+
+	// D9 kind 1 on real hosts, the blocks held as on the lab: a role
+	// defined, then bound to the group. Each root step waits for its block
+	// before it goes to the hosts, which admit a token only with its own
+	// proof; sent unproven, both refused it as beef (the lab's D9).
+	chain.SetHold(true)
+	for _, args := range [][]string{
+		{"role", "define", "reader", "-permission", "bsecret/release/*"},
+		{"bind", "reader", "-to", "vault", "-expiry", "720h"},
+	} {
+		if out := runWant(3, args...); !strings.Contains(out, "once it mines") {
+			t.Fatalf("borg %v before its block:\n%s", args, out)
+		}
+		runWant(3, "confirm")
+		chain.Mine()
+		runWant(0, "confirm")
+	}
+	chain.SetHold(false)
+	if out := run("policy", "list"); !strings.Contains(out, "kind 0 role reader") || !strings.Contains(out, "kind 1 role reader") {
+		t.Fatalf("policy list:\n%s", out)
+	}
 
 	// D5 on real hosts: a device paired by its own wallet halts the chain
 	// from its own home; the root resumes past the halt, dropping it.
