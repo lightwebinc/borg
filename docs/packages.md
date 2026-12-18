@@ -263,6 +263,16 @@ file.
 A host mounts it as it mounts any module on bcommon's contract, and hands
 the managers the submission's bytes (`module.WithSubmission`).
 
+## Test kit: borgtest
+
+`borgtest` is for the tests of applications that read borg version 2. It
+exports borg's own test world (a chain, headers, hosts and a spend source
+in memory, read by `World.Reader`) and the builders of organizations,
+grants, groups, wraps and steps (`NewOrg`, `Org.Mint`, `Org.Step`,
+`Org.GroupRecord`, `Org.Group`, `Org.Wrap`, `WrapTo`), with the test
+parties. Every key in it is a public test key. Nothing outside tests
+imports it.
+
 ## Internal: the version 2 engine
 
 Not part of the supported surface; the tools and the principal client use
