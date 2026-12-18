@@ -9,7 +9,12 @@ until 1.0, a minor release may change the configuration.
 - `principalchain`: bcommon `principal.Chain` on version 2: mint, admit,
   close and read an organization of one, with the sealed index (the index
   group, sealed pages, `Commit`, `Index`). Needs bcommon past v0.53.0
-  (pinned to a pseudo-version of main until it is tagged).
+  (pinned to a pseudo-version of main until it is tagged; the host's
+  vendored TypeScript library is packed from the same commit, at the same
+  version).
+- `borgrec`: `BuildGrantWallet`, a grant built through a BRC-100 wallet
+  (Encrypt and CreateSignature), and `UnwrapIssuerSide`, a wrap opened by
+  the wallet that issued it.
 
 - `borgtest`: the test kit for applications that read version 2, over
   borg's own test world and builders. `borgtest.HTTPHost` serves the

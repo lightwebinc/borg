@@ -126,17 +126,19 @@ func (c *Chain) now() time.Time {
 	return time.Now()
 }
 
-// rootKeys is the engine's keys for a context key, kept for rebuilds.
+// rootKeys is the engine's keys for a context key, kept for rebuilds. The
+// key's wallet signs, encrypts and decrypts whenever it has one (BRC-100
+// calls: the key stays in it); Private serves only a key made without one.
 func (c *Chain) rootKeys(k *contextkey.Key) (*engine2.Keys, error) {
 	if k == nil || k.Public == nil {
 		return nil, errors.New("principalchain: no root key")
 	}
 	var ks *engine2.Keys
 	var err error
-	if k.Private != nil {
-		ks, err = engine2.FromPrivate(k.Private)
-	} else if k.Wallet != nil {
+	if k.Wallet != nil {
 		ks = &engine2.Keys{W: k.Wallet, Originator: "borg", Identity: k.Public}
+	} else if k.Private != nil {
+		ks, err = engine2.FromPrivate(k.Private)
 	} else {
 		err = errors.New("principalchain: the root key has neither a private key nor a wallet")
 	}
@@ -241,21 +243,39 @@ func (c *Chain) Origins(ctx context.Context, hall string, root, device *ec.Publi
 	}
 	sort.Slice(origins, func(i, j int) bool { return bytes.Compare(origins[i][:], origins[j][:]) < 0 })
 	ans := principal.Answer{Hosts: alike}
+	// Each origin is a host's hint: read whole, and kept only when its
+	// tip names root. One that does not read, or names another root, is
+	// left out with a note; it never fails the others.
 	for _, o := range origins {
 		org, err := c.read(ctx, hall, principal.Origin(o))
 		if errors.Is(err, reader.ErrNoOrg) {
-			continue // a host's hint that names nothing
+			continue // a hint that names nothing
+		}
+		if err == nil && !bytes.Equal(org.Walk.TipOrg.Org, root.Compressed()) {
+			err = fmt.Errorf("%w: %x", ErrOtherRoot, o)
+		}
+		var cand principal.Candidate
+		if err == nil {
+			cand, err = c.candidate(ctx, org, device)
 		}
 		if err != nil {
-			return principal.Answer{}, err
-		}
-		cand, err := c.candidate(ctx, org, device)
-		if err != nil {
-			return principal.Answer{}, err
+			c.note(hex.EncodeToString(o[:]), err)
+			continue
 		}
 		ans.Candidates = append(ans.Candidates, cand)
 	}
 	return ans, nil
+}
+
+// ErrOtherRoot is an origin a host named under root whose chain another
+// root holds.
+var ErrOtherRoot = errors.New("principalchain: the chain's root is another key")
+
+// note tells Options.Notify of an origin left out ("origin").
+func (c *Chain) note(origin string, err error) {
+	if c.o.Notify != nil {
+		c.o.Notify(engine2.Notice{What: "origin", Kind: "origin", Txid: origin, Err: err})
+	}
 }
 
 func (c *Chain) candidate(ctx context.Context, org *reader.Org, device *ec.PublicKey) (principal.Candidate, error) {
@@ -288,9 +308,10 @@ func (c *Chain) candidate(ctx context.Context, org *reader.Org, device *ec.Publi
 
 // grant issues and publishes a device grant under root, revocable by the
 // funding output its carrier spends, and returns its roll entry.
-func (c *Chain) grant(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, rk *engine2.Keys, root *contextkey.Key, device *ec.PublicKey, opaque bool) (borgrec.Entry, error) {
-	if root.Private == nil {
-		return borgrec.Entry{}, errors.New("principalchain: a grant needs the root's private key")
+func (c *Chain) grant(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, rk *engine2.Keys, device *ec.PublicKey, opaque bool) (borgrec.Entry, error) {
+	w, err := full(rk)
+	if err != nil {
+		return borgrec.Entry{}, err
 	}
 	tree, vout, err := c.e.NextOutput(ctx, rk)
 	if err != nil {
@@ -315,7 +336,7 @@ func (c *Chain) grant(ctx context.Context, hall string, origin [borgrec.OriginLe
 		}
 		s.FieldKeys[f], s.FieldIVs[f], s.KeyringIVs[f] = a, b, d
 	}
-	g, err := borgrec.BuildGrant(ctx, root.Private, s)
+	g, err := borgrec.BuildGrantWallet(ctx, w, rk.Originator, s)
 	if err != nil {
 		return borgrec.Entry{}, err
 	}
@@ -355,7 +376,7 @@ func (c *Chain) Mint(ctx context.Context, m principal.Mint) (principal.Origin, e
 		return principal.Origin{}, err
 	}
 	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
-	ent, err := c.grant(ctx, m.Hall, origin, rk, m.Root, m.Device, true)
+	ent, err := c.grant(ctx, m.Hall, origin, rk, m.Device, true)
 	if err != nil {
 		return principal.Origin{}, err
 	}
@@ -424,11 +445,11 @@ func (c *Chain) Admit(ctx context.Context, hall string, origin principal.Origin,
 	if err != nil {
 		return err
 	}
-	ent, err := c.grant(ctx, hall, org.Origin, rk, root, device, parent.Opaque)
+	ent, err := c.grant(ctx, hall, org.Origin, rk, device, parent.Opaque)
 	if err != nil {
 		return err
 	}
-	gid, gent, joined, err := c.joinIndexGroup(ctx, org, rk, root.Private, device)
+	gid, gent, joined, err := c.joinIndexGroup(ctx, org, rk, device)
 	if err != nil {
 		return err
 	}

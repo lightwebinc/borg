@@ -379,6 +379,67 @@ func BuildGrant(ctx context.Context, issuerKey *ec.PrivateKey, s GrantSpec) (*Gr
 	return g, nil
 }
 
+// BuildGrantWallet is BuildGrant through a BRC-100 wallet: the keys stay
+// in it. Each master keyring entry is the wallet's Encrypt of the field
+// key to the subject under [2, "certificate field encryption"] (the wallet
+// picks its IV, so s.KeyringIVs is not read), and the certificate is
+// signed by the wallet's CreateSignature. The issuer is the wallet's
+// identity key. The record opens exactly as BuildGrant's does.
+func BuildGrantWallet(ctx context.Context, w wallet.Interface, originator string, s GrantSpec) (*Grant, error) {
+	id, err := w.GetPublicKey(ctx, wallet.GetPublicKeyArgs{IdentityKey: true}, originator)
+	if err != nil {
+		return nil, fmt.Errorf("borgrec: the issuer's identity key: %w", err)
+	}
+	g := &Grant{
+		Head:    Head{Hall: s.Hall, Origin: s.Origin, Issuer: id.PublicKey.Compressed()},
+		Subject: s.Subject.Compressed(), Serial: s.Serial, Revocation: s.Revocation,
+		Fields: map[string][]byte{}, Keyring: map[string][]byte{},
+	}
+	if s.Reveal {
+		g.Reveal = map[string][]byte{}
+	}
+	names := append([]string(nil), GrantFieldNames...)
+	sort.Strings(names)
+	for _, n := range names {
+		v, ok := s.Values[n]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s missing", ErrFields, n)
+		}
+		if err := CheckFieldValue(n, v); err != nil {
+			return nil, err
+		}
+		fk := s.FieldKeys[n]
+		c, err := keyed.SymmetricSeal(fk[:], s.FieldIVs[n], []byte(v))
+		if err != nil {
+			return nil, err
+		}
+		g.Fields[n] = c
+		proto, keyID := certificates.GetCertificateEncryptionDetails(n, "")
+		r, err := w.Encrypt(ctx, wallet.EncryptArgs{EncryptionArgs: wallet.EncryptionArgs{ProtocolID: proto, KeyID: keyID,
+			Counterparty: wallet.Counterparty{Type: wallet.CounterpartyTypeOther, Counterparty: s.Subject}}, Plaintext: fk[:]}, originator)
+		if err != nil {
+			return nil, fmt.Errorf("borgrec: the keyring of %s: %w", n, err)
+		}
+		g.Keyring[n] = r.Ciphertext
+		if s.Reveal {
+			g.Reveal[n] = append([]byte(nil), fk[:]...)
+		}
+	}
+	c, err := g.Certificate()
+	if err != nil {
+		return nil, err
+	}
+	c.Signature = nil
+	if err := c.Sign(ctx, w); err != nil {
+		return nil, err
+	}
+	g.Signature = c.Signature
+	if err := g.Validate(); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
 // OpenFields is the subject's side: it decrypts its master keyring through
 // its own wallet (counterparty the issuer) and every field with it.
 func (g *Grant) OpenFields(ctx context.Context, subject wallet.Interface) (map[string]string, error) {

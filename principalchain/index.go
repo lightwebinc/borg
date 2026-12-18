@@ -22,6 +22,15 @@ import (
 // seals the organization's index pages (spec 14.1).
 const IndexGroupName = "index"
 
+// ErrNotRootEpoch is an index epoch the root issued no current wrap of.
+var ErrNotRootEpoch = errors.New("principalchain: the root issued no wrap of the index epoch")
+
+// ErrDuplicate is a Commit naming one (app, unit) twice.
+var ErrDuplicate = errors.New("principalchain: an entry named twice")
+
+// ErrLostRace is a Commit whose step another step beat to the tip.
+var ErrLostRace = errors.New("principalchain: another step took the tip first")
+
 // ErrNoIndexGroup is an organization with no readable index group.
 var ErrNoIndexGroup = errors.New("principalchain: no index group")
 
@@ -176,12 +185,18 @@ func indexGroup(ctx context.Context, org *reader.Org) ([borgrec.GroupIDLen]byte,
 	return [borgrec.GroupIDLen]byte{}, nil, ErrNoIndexGroup
 }
 
-// joinIndexGroup adds device to the index group in its current epoch: the
-// root opens the epoch key through its custody key and wraps it to the
-// device, so the device reads every page of the epoch. It returns the
-// group and the next record's groups entry, or ok false when the device is
-// a member already.
-func (c *Chain) joinIndexGroup(ctx context.Context, org *reader.Org, rk *engine2.Keys, rootPriv *ec.PrivateKey, device *ec.PublicKey) ([borgrec.GroupIDLen]byte, borgrec.Entry, bool, error) {
+// joinIndexGroup adds device to the index group in its current epoch, so
+// the device reads every page of the epoch. The root reads the epoch key
+// from a current wrap it issued (borgrec.UnwrapIssuerSide), through its
+// wallet: the key never leaves it. It returns the group and the next
+// record's groups entry, or ok false when the device is a member already.
+//
+// What BRC-100 cannot do: open a wrap to the custody key that another key
+// issued (an epoch a device began). That needs a decryption as the custody
+// key, a child of the root, and BRC-100 decrypts only as the wallet's own
+// identity. This adapter begins every index epoch with the root (Mint), so
+// the root issued a current wrap of it; ErrNotRootEpoch otherwise.
+func (c *Chain) joinIndexGroup(ctx context.Context, org *reader.Org, rk *engine2.Keys, device *ec.PublicKey) ([borgrec.GroupIDLen]byte, borgrec.Entry, bool, error) {
 	var none borgrec.Entry
 	gid, st, err := indexGroup(ctx, org)
 	if err != nil {
@@ -191,19 +206,36 @@ func (c *Chain) joinIndexGroup(ctx context.Context, org *reader.Org, rk *engine2
 	if st.Holds(dev) {
 		return gid, none, false, nil
 	}
-	cp, err := borgrec.CustodyPrivate(rootPriv)
+	rw, err := full(rk)
 	if err != nil {
 		return gid, none, false, err
-	}
-	ck, err := engine2.FromPrivate(cp)
-	if err != nil {
-		return gid, none, false, err
-	}
-	op, err := org.OpenCurrent(ctx, ck.W.(wallet.Interface), ck.Pub(), gid) //nolint:forcetypeassert // FromPrivate's wallet is a whole one
-	if err != nil {
-		return gid, none, false, fmt.Errorf("principalchain: the custody key opens no index epoch: %w", err)
 	}
 	tip := st.Tip
+	ws, err := org.Wraps(ctx, gid, tip.Epoch)
+	if err != nil {
+		return gid, none, false, err
+	}
+	var k [32]byte
+	found := false
+	for _, cw := range ws {
+		if found || !bytes.Equal(cw.Record.Issuer, rk.Pub()) {
+			continue
+		}
+		for _, e := range cw.Record.Entries {
+			if k, err = borgrec.UnwrapIssuerSide(ctx, rw, e, rk.Pub(), tip.EpochID(), uint32(tip.Epoch), tip.Commitment); err == nil { //nolint:gosec // an epoch is at most 2^32-1
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return gid, none, false, ErrNotRootEpoch
+	}
+	op := struct {
+		Epoch   uint64
+		EpochID [32]byte
+		Key     [32]byte
+	}{tip.Epoch, tip.EpochID(), k}
 	w, err := c.wrap(ctx, org.Hall, org.Origin, rk, gid, uint32(op.Epoch), op.EpochID, op.Key, [][]byte{dev}) //nolint:gosec // an epoch is at most 2^32-1
 	if err != nil {
 		return gid, none, false, err
@@ -251,13 +283,23 @@ func pack(es []borgrec.IndexEntry) ([][]borgrec.IndexEntry, error) {
 // key, which device opens from its own wrap, publishes them by device, and
 // commits them in one step signed by device. Pages are appended: the
 // index is the union of the current pages (spec 14.2), so earlier pages
-// stay as they are.
+// stay as they are. Entries are one per (app, unit): a duplicate is
+// ErrDuplicate.
+//
+// The pages go out before the step. When the step loses the race for the
+// tip (another device's step spent it first), Commit is ErrLostRace and
+// the pages stay uncommitted carriers: no token names them, so they cost
+// their fees and nothing else, and the caller commits again on the new
+// tip.
 func (c *Chain) Commit(ctx context.Context, hall string, origin principal.Origin, device *ec.PrivateKey, entries []principal.Entry) error {
 	if device == nil {
 		return errors.New("principalchain: no device")
 	}
 	if len(entries) == 0 {
 		return nil
+	}
+	if len(principal.Dedupe(entries)) != len(entries) {
+		return ErrDuplicate
 	}
 	dk, err := engine2.FromPrivate(device)
 	if err != nil {
@@ -325,7 +367,12 @@ func (c *Chain) Commit(ctx context.Context, hall string, origin principal.Origin
 	if err != nil {
 		return err
 	}
-	return c.e.SendToken(ctx, hall, org.Origin, st, tip)
+	sendErr := c.e.SendToken(ctx, hall, org.Origin, st, tip)
+	// a loss is proven by the tip's spender, whatever the send answered
+	if by, spent, err := c.o.Net.SpentBy(ctx, *tip.TxID(), borgrec.VoutToken); err == nil && spent && by != *st.TxID() {
+		return fmt.Errorf("%w: the tip went to %s", ErrLostRace, by)
+	}
+	return sendErr
 }
 
 // Index is the organization's index as the device reads it: the union of

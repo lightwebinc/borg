@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -17,6 +22,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
+	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/contextkey"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/principal"
@@ -27,6 +33,7 @@ import (
 	"github.com/lightwebinc/borg/internal/engine2"
 	"github.com/lightwebinc/borg/internal/readertest"
 	"github.com/lightwebinc/borg/internal/state2"
+	"github.com/lightwebinc/borg/reader"
 )
 
 var fees = mint.Fees{SatPerByte: 1, Floor: 20}
@@ -86,6 +93,16 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 	id := borgrec.Txid(tx)
 	if _, ok := x.txs[id]; ok {
 		return nil
+	}
+	// first spender wins, as a node's mempool
+	for other, o := range x.txs {
+		for _, a := range o.Inputs {
+			for _, b := range tx.Inputs {
+				if a.SourceTXID != nil && b.SourceTXID != nil && *a.SourceTXID == *b.SourceTXID && a.SourceTxOutIndex == b.SourceTxOutIndex {
+					return fmt.Errorf("txn-mempool-conflict with %x", other[:4])
+				}
+			}
+		}
 	}
 	x.txs[id] = tx
 	x.w.Mine(tx, x.w.Tip+1)
@@ -174,6 +191,18 @@ func rootKey(t *testing.T, b byte) *contextkey.Key {
 	t.Helper()
 	k := priv(b)
 	return &contextkey.Key{Public: k.PubKey(), Private: k}
+}
+
+// walletRoot is a root key with a wallet and no private key: every root
+// operation goes through BRC-100 calls.
+func walletRoot(t *testing.T, b byte) *contextkey.Key {
+	t.Helper()
+	k := priv(b)
+	pw, err := wallet.NewProtoWallet(wallet.ProtoWalletArgs{Type: wallet.ProtoWalletArgsTypePrivateKey, PrivateKey: k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &contextkey.Key{Wallet: &bwallet.Embedded{ProtoWallet: pw, Originator: "test"}, Public: k.PubKey()}
 }
 
 const hall = "principal_hall_vkqzmtrwxp"
@@ -630,4 +659,163 @@ func TestRebuildCommitStepOnTwin(t *testing.T) {
 	if _, _, err := newChain(t, x).rebuild(ctx, state2.Entry{}, step, parents); !errors.Is(err, errNoKey) {
 		t.Fatalf("no device key: %v", err)
 	}
+}
+
+// TestWalletOnlyRoot: mint, admit and commit with a root key that is a
+// wallet alone; the second device reads what the first committed, in the
+// epoch the root opened through its wallet.
+func TestWalletOnlyRoot(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	c := newChain(t, x)
+	root := walletRoot(t, 1)
+	o, err := c.Mint(ctx, principal.Mint{Hall: hall, Root: root, Recovery: priv(2).PubKey(), Device: priv(3).PubKey()})
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	x.blocks(1)
+	e := principal.Entry{App: "bweb", Unit: "site/example.com", Key: priv(3).PubKey().Compressed(), Label: "Site", Added: 1}
+	if err := c.Commit(ctx, hall, o, priv(3), []principal.Entry{e}); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	x.blocks(1)
+	if err := c.Admit(ctx, hall, o, root, priv(4).PubKey()); err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	x.blocks(1)
+	if got, err := c.Index(ctx, hall, o, priv(4)); err != nil || len(got) != 1 {
+		t.Fatalf("the admitted device reads %+v %v", got, err)
+	}
+}
+
+// liar answers the origins class with an extra origin, and forwards the
+// rest to an honest host.
+func liar(t *testing.T, to string, extra [borgrec.OriginLen]byte) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, to+r.URL.Path, bytes.NewReader(body))
+		req.Header = r.Header.Clone()
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = res.Body.Close() }()
+		out, _ := io.ReadAll(res.Body)
+		if bytes.Contains(body, []byte(`"origins"`)) {
+			var a struct {
+				Type   string `json:"type"`
+				Result struct {
+					Origins []string `json:"origins"`
+				} `json:"result"`
+			}
+			_ = json.Unmarshal(out, &a)
+			a.Result.Origins = append(a.Result.Origins, hex.EncodeToString(extra[:]))
+			out, _ = json.Marshal(a)
+		}
+		w.WriteHeader(res.StatusCode)
+		_, _ = w.Write(out)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestOriginsRefusesOtherRoot: a host names a real chain under another
+// root; it is left out with a note, and the others still answer.
+func TestOriginsRefusesOtherRoot(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	c := newChain(t, x)
+	mine, other := rootKey(t, 1), rootKey(t, 6)
+	om, err := c.Mint(ctx, principal.Mint{Hall: hall, Root: mine, Recovery: priv(2).PubKey(), Device: priv(3).PubKey()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oo, err := c.Mint(ctx, principal.Mint{Hall: hall, Root: other, Recovery: priv(2).PubKey(), Device: priv(7).PubKey()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.blocks(1)
+	var notes []engine2.Notice
+	var mu sync.Mutex
+	d, err := New(Options{Journal: filepath.Join(t.TempDir(), "j.jsonl"), Funder: &coins{k: priv(9)}, Fees: fees, Net: x,
+		Hosts:   []*hostclient.Client{{Base: x.hosts[0].URL}, {Base: liar(t, x.hosts[1].URL, [borgrec.OriginLen]byte(oo))}},
+		Headers: x.w.Headers(), Spends: x.w.Spends(),
+		Notify: func(n engine2.Notice) { mu.Lock(); notes = append(notes, n); mu.Unlock() }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Shut() })
+	a, err := d.Origins(ctx, hall, mine.Public, nil)
+	if err != nil {
+		t.Fatalf("origins: %v", err)
+	}
+	if len(a.Candidates) != 1 || a.Candidates[0].Origin != om {
+		t.Fatalf("candidates %+v", a.Candidates)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	found := false
+	for _, n := range notes {
+		found = found || (n.What == "origin" && errors.Is(n.Err, ErrOtherRoot) && n.Txid == hex.EncodeToString(oo[:]))
+	}
+	if !found {
+		t.Fatalf("no note of the other root's chain: %+v", notes)
+	}
+}
+
+// TestCommitDuplicateAndLostRace: an entry named twice is refused; a step
+// another device's step beat to the tip is ErrLostRace, not nil.
+func TestCommitDuplicateAndLostRace(t *testing.T) {
+	ctx := context.Background()
+	x := newWorld(t, 2)
+	c := newChain(t, x)
+	root := rootKey(t, 1)
+	o, err := c.Mint(ctx, principal.Mint{Hall: hall, Root: root, Recovery: priv(2).PubKey(), Device: priv(3).PubKey()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.blocks(1)
+	if err := c.Admit(ctx, hall, o, root, priv(4).PubKey()); err != nil {
+		t.Fatal(err)
+	}
+	x.blocks(1)
+	e := principal.Entry{App: "bweb", Unit: "site/example.com", Key: priv(3).PubKey().Compressed(), Label: "Site", Added: 1}
+	if err := c.Commit(ctx, hall, o, priv(3), []principal.Entry{e, e}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("a duplicate: %v", err)
+	}
+	// the second device's view is a block behind: it builds on the tip the
+	// first device's step spends
+	org, err := c.read(ctx, hall, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := borgrec.Outpoint(org.Walk.Tip, borgrec.VoutToken)
+	if err := c.Commit(ctx, hall, o, priv(3), []principal.Entry{e}); err != nil {
+		t.Fatalf("the first commit: %v", err)
+	}
+	d, err := New(Options{Journal: filepath.Join(t.TempDir(), "j.jsonl"), Funder: &coins{k: priv(9)}, Fees: fees, Net: x,
+		Hosts: x.clients(), Headers: x.w.Headers(), Spends: stale{x.w.Spends(), old}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Shut() })
+	e2 := principal.Entry{App: "bdns", Unit: "zone/example.com", Key: priv(4).PubKey().Compressed(), Label: "Zone", Added: 2}
+	if err := d.Commit(ctx, hall, o, priv(4), []principal.Entry{e2}); !errors.Is(err, ErrLostRace) {
+		t.Fatalf("the lost commit: %v", err)
+	}
+}
+
+// stale is a spends view that has not seen the spend of one outpoint: it
+// answers for it what it answers for an outpoint nothing spends.
+type stale struct {
+	reader.Spends
+	hide [borgrec.OriginLen]byte
+}
+
+func (s stale) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
+	if o == s.hide {
+		return s.Spends.Spend(ctx, [borgrec.OriginLen]byte{0xee})
+	}
+	return s.Spends.Spend(ctx, o)
 }

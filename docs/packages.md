@@ -245,19 +245,30 @@ file.
   a fee funder, the engine's `Net`, the hall's hosts and the caller's
   headers and spends.
 - `Origins`: every host asked, at least `Min` answering; `Hosts` counts
-  those whose origins equal the union. Each origin is read whole.
+  those whose origins equal the union. Each origin is read whole and kept
+  only when its tip names the root asked; one that does not read, or names
+  another root (`ErrOtherRoot`), is left out with an `origin` notice and
+  never fails the others.
 - `Mint`: the chain tree, a device grant, the index group (epoch 0, the
   root's custody key and the device, the key wrapped to both by the root)
   and the opaque `seq` 0 token; the device holds `DevicePermissions` and
   the index group's permission.
 - `Admit`: a grant, the device wrapped into the index group's current
-  epoch (the root opens it through its custody key), and a root token
-  naming the device a signer. A device already a signer is left alone.
+  epoch (the root reads the key from the wrap it issued, as issuer, through
+  its wallet), and a root token naming the device a signer. A device
+  already a signer is left alone. An epoch the root issued no wrap of is
+  `ErrNotRootEpoch`: BRC-100 decrypts only as the wallet's own identity, so
+  a wrap to the custody key by another issuer cannot be opened through it.
+- Keys: the root signs, encrypts and decrypts through its wallet whenever
+  the context key has one (grants by `borgrec.BuildGrantWallet`).
 - `Close`: a root token with no signers and every set empty.
 - `Commit`: the entries sealed into pages under the current epoch key the
   device opens from its own wrap (canonical packing), published by the
   device and committed in one step it signs. Pages are appended; the index
-  is their union. `Index` reads it back as a device.
+  is their union. An entry named twice is `ErrDuplicate`. A step another
+  step beat to the tip is `ErrLostRace`: its pages stay uncommitted
+  carriers, which cost their fees and nothing else. `Index` reads it back
+  as a device.
 - Rebuilds: a root step by the root key, a step by the device keys, each
   as held by this process; a key it does not hold waits.
 
