@@ -457,6 +457,9 @@ func (e *env) dropVoided(g *global) error {
 	}
 	dead := map[string]bool{}
 	for _, t := range e.j.List(func(x state2.Entry) bool { return x.Kind == state2.KindTree && x.Status == state2.Void }) {
+		if !e.e.Dead(t.Txid) {
+			continue // a twin adopted in its place is live
+		}
 		if _, tx, ok := e.j.Get(t.Txid); ok && tx != nil {
 			o := borgrec.Outpoint(borgrec.Txid(tx), 0)
 			dead[hex.EncodeToString(o[:])] = true

@@ -175,7 +175,7 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 				// an input not seen yet keeps it, to be sent again
 				by, conflict, cerr := e.conflicted(ctx, tx)
 				if cerr == nil && conflict {
-					return e.resolve(ctx, ent, tx, fmt.Errorf("%w: input spent by %s", err, by))
+					return e.resolve(ctx, ent, tx, fmt.Errorf("%w: %w: input spent by %s", ErrRefused, err, by))
 				}
 				return fmt.Errorf("%w: %w", ErrUnsent, err)
 			}
@@ -569,6 +569,16 @@ func (e *Engine) Resend(ctx context.Context) error {
 		return err
 	}
 	return errors.Join(append(void, waiting)...)
+}
+
+// Dead says txid is void with no live end to a replacement chain: a twin
+// adopted in its place keeps it alive.
+func (e *Engine) Dead(txid string) bool {
+	if end, ok := chains(e.J.List(nil))[txid]; ok {
+		return end.Status == state2.Void
+	}
+	ent, _, ok := e.J.Get(txid)
+	return ok && ent.Status == state2.Void
 }
 
 // blockedBy says ent spends, or waits on, an entry in blocked.

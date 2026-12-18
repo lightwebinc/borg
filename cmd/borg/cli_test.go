@@ -44,6 +44,8 @@ type world struct {
 	// outpoint spent by another transaction
 	refused   []*transaction.Transaction
 	elsewhere map[string]bool
+	// spender, when set for an outpoint, is the transaction named as its spender
+	spender map[string][32]byte
 }
 
 func newWorld(t *testing.T, n int) *world {
@@ -142,6 +144,9 @@ func (x *world) Transaction(_ context.Context, id chainhash.Hash) (*transaction.
 func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if by, ok := x.spender[fmt.Sprintf("%s:%d", id, vout)]; ok {
+		return chainhash.Hash(by), true, nil
+	}
 	if x.elsewhere[fmt.Sprintf("%s:%d", id, vout)] {
 		return chainhash.Hash{9}, true, nil
 	}
@@ -349,4 +354,36 @@ func TestNetworkNotice(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "-network", "regtest", "init")
 	r.want(exitOK, "network regtest", "-network", "regtest", "confirm")
+}
+
+// TestTwinTreeKeepsOrg: a chain tree whose twin (the same effects, other
+// unlocking bytes) mined in its place is void but alive through the twin:
+// confirm keeps the organization.
+func TestTwinTreeKeepsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	tree := r.x.refused[0]
+	twin, err := transaction.NewTransactionFromBytes(tree.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := append(script.Script{script.Op0, script.OpDROP}, *twin.Inputs[0].UnlockingScript...)
+	twin.Inputs[0].UnlockingScript = &u
+	r.x.mu.Lock()
+	r.x.txs[borgrec.Txid(twin)] = twin
+	r.x.w.Mine(twin, r.x.w.Tip+1)
+	r.x.mu.Unlock()
+	in := tree.Inputs[0]
+	r.x.spender = map[string][32]byte{fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex): borgrec.Txid(twin)}
+	r.x.unsent = 1
+	_, o, e := r.run("confirm")
+	if strings.Contains(o+e, "never created") {
+		t.Fatalf("confirm dropped an organization whose tree has a live twin:\n%s%s", o, e)
+	}
+	s, err := readSettings(r.home)
+	if err != nil || s.Orgs[testHall] == "" {
+		t.Fatalf("organization gone: %v %v", s.Orgs, err)
+	}
 }

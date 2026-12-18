@@ -2294,3 +2294,25 @@ func TestResendPastUnsent(t *testing.T) {
 		t.Fatalf("stuck tree is %q", ent.Status)
 	}
 }
+
+// TestResendPastVoided: an entry the spend view proves dead is voided and
+// Resend alone goes on to an independent entry behind it.
+func TestResendPastVoided(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	d.fail = errMissing
+	a, _ := e.ChainTree(ctx, keys(t, 1), 1)
+	b, _ := e.ChainTree(ctx, keys(t, 2), 1)
+	d.fail = nil
+	d.failOnly = map[[32]byte]error{borgrec.Txid(a): errMissing}
+	in := a.Inputs[0]
+	d.spentBy[fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex)] = [32]byte{7}
+	_ = e.Resend(ctx)
+	if ent, _, _ := e.J.Get(a.TxID().String()); ent.Status != state2.Void {
+		t.Fatalf("dead tree is %q", ent.Status)
+	}
+	if ent, _, _ := e.J.Get(b.TxID().String()); ent.Status == state2.Built {
+		t.Fatal("the independent tree stayed unsent behind the voided one")
+	}
+}
