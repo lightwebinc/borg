@@ -11,8 +11,8 @@ import (
 	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/nodeapi"
 
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 // The pool keeps its coins in a file of its own, and a coin leaves that

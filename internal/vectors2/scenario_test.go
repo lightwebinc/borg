@@ -34,7 +34,8 @@ func TestVectorsMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if _, ok := files[e.Name()]; !ok && strings.HasSuffix(e.Name(), "-v2.json") {
+		// authz-v2.json is internal/authzvectors' file.
+		if _, ok := files[e.Name()]; !ok && strings.HasSuffix(e.Name(), "-v2.json") && e.Name() != "authz-v2.json" {
 			t.Errorf("%s is checked in but nothing generates it", e.Name())
 		}
 	}

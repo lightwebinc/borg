@@ -10,8 +10,8 @@ import (
 
 	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 	"github.com/lightwebinc/borg/internal/engine"
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 const roleHelp = `usage: borg role define <name> -permission P [-permission P ...]

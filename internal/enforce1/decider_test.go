@@ -13,7 +13,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 
 	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
-	"github.com/lightwebinc/borg/reader"
+	"github.com/lightwebinc/borg/internal/reader1"
 )
 
 // noHeaders validates nothing; the reads under test never get as far.

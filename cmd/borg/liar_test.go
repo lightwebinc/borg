@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
-	"github.com/lightwebinc/borg/reader"
+	"github.com/lightwebinc/borg/internal/reader1"
 )
 
 // lie answers a class with one byte of every output's BEEF changed: a host

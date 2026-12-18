@@ -15,6 +15,7 @@ import (
 
 	devvectors "github.com/lightwebinc/bcommon/devkit/vectors"
 
+	"github.com/lightwebinc/borg/internal/authzvectors"
 	"github.com/lightwebinc/borg/internal/vectors"
 	"github.com/lightwebinc/borg/internal/vectors2"
 )
@@ -25,6 +26,14 @@ func main() {
 		var v2 map[string][]byte
 		if v2, err = vectors2.Generate(); err == nil {
 			for name, b := range v2 {
+				files[name] = b
+			}
+		}
+	}
+	if err == nil {
+		var az map[string][]byte
+		if az, err = authzvectors.Generate(); err == nil {
+			for name, b := range az {
 				files[name] = b
 			}
 		}

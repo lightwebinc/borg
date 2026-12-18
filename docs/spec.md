@@ -463,10 +463,15 @@ at any time, and root tokens under 1,008 blocks old by a recovery. A verdict
 is as final as the root token it rests on is old.
 
 **Descent.** A reader keeps the spine it last walked. Given a new tip it
-walks again and accepts the new tip when the two spines share a token: the
-held latest root token, or an ancestor of it on the held spine, is on the
-new spine. So a step forward, a resume and a recovery are all accepted, and
-a walk of another chain under the same key is not. `spine-v2.json` and
+walks again and accepts the new tip when every root token of the held
+spine is on the new spine, or the new spine leaves the held one through a
+recovery token (which voids the held root tokens after the point where they
+part). A new spine that stops short of a held root token is a rollback,
+whatever a spend source now says: an anchor once spent stays spent. Under
+the same latest root token the new walk must not end before the held tip.
+So a step forward, a resume and a recovery are all accepted, and a walk of
+another chain under the same key is not. A reader keeps the spine, and the
+recovery anchors' final answers, across restarts. `spine-v2.json` and
 `recovery-v2.json` pin the walks.
 
 ## 8. The recovery key
@@ -660,8 +665,17 @@ read.
 
 **An opaque grant's expiry binds only its subject.** Without `reveal`, a
 host and an outside reader cannot see the expiry, so they cannot apply it.
-For them an opaque grant is current until its entry leaves the roll: the
-organization ends it by revocation, and tooling revokes at expiry.
+In an organization whose `opaque` is `true` (the tip's record), a reader
+takes a grant without `reveal` as current until its entry leaves the roll:
+the organization ends it by revocation, and tooling revokes at expiry.
+
+**A transparent organization's grants carry their reveal.** In an
+organization whose `opaque` is `false`, a reader counts a grant only if it
+carries `reveal`: one without it is not current, whatever it says, so a
+signer cannot hide a scope or an expiry where the organization publishes
+both. Hosts admit such a grant as before (a carrier is admitted before the
+token that commits it, when the host may not know `opaque`); the rule is the
+reader's, and tooling never issues one.
 
 **A certifier's key alone never proves membership.** A key does not name an
 organization, and a root key that was handed over or recovered from can go
@@ -1064,7 +1078,7 @@ host.
 
 ## 17. Vectors
 
-`GOWORK=off go run ./cmd/vectors` writes the files; with `-check` it
+`GOWORK=off go run ./cmd/vectors` writes the files (`authz-v2.json` from `internal/authzvectors`, the rest from `internal/vectors2`); with `-check` it
 compares them byte for byte. Every case carries the bytes and what a
 conforming implementation reaches from them.
 
@@ -1081,3 +1095,44 @@ conforming implementation reaches from them.
 | `group-v2.json` | the receiving key and its refusals, an epoch that rises by two and one that falls, the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, the transitions, the epoch id |
 | `page-v2.json` | the sealing key, sealed pages, the packing, plaintexts a reader refuses |
 | `qualifier-v2.json` | a carrier against the entry that would commit it |
+| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question, with its receipt and signature byte for byte (section 17.1), and receipts checked alone (a changed field, another key, another protocol or key id, a high-S signature, another magic): bindings to a key, to a group and to another organization's group, a missing definition, an expired grant, a grant without a reveal in a transparent and in an opaque organization, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |
+
+### 17.1 The verdict receipt
+
+A service that decides on a requester's behalf (`enforce.Enforcer`) signs a
+receipt for every verdict and keeps it with what it decided. The receipt
+names what the verdict rested on: the chain's status, the latest root token
+and its height (a verdict is as final as that token is old, section 7.3),
+and the tip. `authz-v2.json` pins receipts byte for byte with their
+signatures.
+
+| Key | Field | Type and bounds | Rule |
+| --- | --- | --- | --- |
+| 0 | `magic` | bytes | `62 6f 76 02` (`bov`, version 2) |
+| 1 | `hall` | text | the organization's hall (section 15) |
+| 2 | `origin` | bytes(36) | the organization's origin: `[hall, origin]` is the organization decided in |
+| 3 | `by` | key | the deciding service's identity key; not the anyone key |
+| 4 | `subject` | key | the key the verdict is about |
+| 5 | `permission` | text | the permission asked, by the grammar of section 13.2 |
+| 6 | `allow` | bool | the verdict |
+| 7 | `reason` | text, 1 to 32 of `a`-`z` and `-` | `allowed` exactly when `allow` is true; otherwise the rule that denied (`not-held`, `ask`, `no-org`, `unverified`, `rollback`, `unresolved`, `halted`, `pending`, `no-reader`) |
+| 8 | `status` | text | `live`, `halted` or `unverified` |
+| 9 | `root` | bytes(32) | the latest root token's txid; 32 zero bytes when `unverified` |
+| 10 | `rootHeight` | uint below 2^32 | its block height; 0 when `unverified`, at least 1 otherwise |
+| 11 | `tip` | bytes(32) | the canonical tip's txid; 32 zero bytes when `unverified` |
+| 12 | `headerHeight` | uint below 2^32 | the service's header tip at the read; not below `rootHeight` |
+| 13 | `time` | uint up to 253402300799 | Unix seconds at the verdict, the service's clock |
+
+The record is canonical CBOR as every record of this contract (section 2),
+at most 1,024 bytes, with exactly keys 0 to 13: a reader refuses any other
+key, and any bytes that are not the receipt's own encoding. An
+`unverified` receipt never allows.
+
+**Signature.** Strict low-S DER over SHA-256 of the record, by the key
+BRC-42 derives from `by` under protocol `[1, "borg verdict receipt"]`, key
+id `receipt`, counterparty anyone, which the service's wallet makes with
+`createSignature`. A checker derives the key from `by` alone and checks
+the signature before it reads any field (`borgrec.VerifyReceipt`). The
+receipt and its signature travel as a pair. Version 1's receipts
+(`[1, "authz decision"]`, magic `azr`) are not version 2's, and a
+signature under one never verifies under the other.
