@@ -285,6 +285,32 @@ func (b *Builder) Step(ctx context.Context, parentTx *transaction.Transaction, p
 	return b.token(ctx, o, keys[0], borgrec.KeyOrg, input(ctx, parentTx, borgrec.VoutToken, borgrec.KeyOrg, signers, keys...))
 }
 
+// Halt spends parentTx's token output, by the signers keys (a quorum of
+// the parent's), to an output that is no token: the chain halts at the
+// parent until the root resumes it (spec 6.3). With a quorum of 1 any one
+// signer can stop every other signer this way.
+func (b *Builder) Halt(ctx context.Context, parentTx *transaction.Transaction, parent *borgrec.Org, keys ...*Keys) (*transaction.Transaction, error) {
+	if parent.Quorum == 0 || uint64(len(keys)) != parent.Quorum {
+		return nil, fmt.Errorf("engine2: a halt is signed by exactly the parent's quorum of %d signers", parent.Quorum)
+	}
+	last := uint64(0)
+	for i, k := range keys {
+		p := Position(parent.Signers, k.Pub())
+		if p == 0 {
+			return nil, fmt.Errorf("engine2: key %d is not a signer", i)
+		}
+		if p <= last {
+			return nil, errors.New("engine2: halt keys in signer order, once each")
+		}
+		last = p
+	}
+	// OP_FALSE OP_RETURN "borg halt": no token, no value
+	data := []byte("borg halt")
+	lock := script.Script(append([]byte{script.Op0, script.OpRETURN, byte(len(data))}, data...))
+	outs := []*transaction.TransactionOutput{{Satoshis: 0, LockingScript: &lock}}
+	return b.spend(ctx, []mint.Input{input(ctx, parentTx, borgrec.VoutToken, borgrec.KeyOrg, signers, keys...)}, outs)
+}
+
 // RootStep is the root token o on parentTx by the parent's root (signer),
 // spending the parent's token output and anchorTx's anchor; field is the
 // token's own root (signer, unless o hands the chain over).

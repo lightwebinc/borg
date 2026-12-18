@@ -27,6 +27,7 @@ const (
 	KindToken   = "token"   // a token (mined)
 	KindCarrier = "carrier" // a carrier (never mined; submitted to hosts)
 	KindReserve = "reserve" // a tree output set aside for a carrier to come
+	KindHalt    = "halt"    // a signer's spend of a token output that is no token (mined)
 )
 
 // Statuses, in order.
@@ -289,13 +290,13 @@ func (j *Journal) MarkOrphan(txid, note string, at uint32) error {
 	return j.append(Entry{Txid: txid, Status: Void, Note: note, VoidAt: at, Orphan: true})
 }
 
-// Unconfirmed is every mineable entry (a tree, a token) not yet known
+// Unconfirmed is every mineable entry (a tree, a token, a halt) not yet known
 // mined, void ones included until their void is VoidAge blocks old at
 // tip: what a confirmation pass asks the chain about. A tip of 0 keeps
 // every void.
 func (j *Journal) Unconfirmed(tip uint32) []Entry {
 	return j.List(func(e Entry) bool {
-		if e.Kind != KindTree && e.Kind != KindToken {
+		if e.Kind != KindTree && e.Kind != KindToken && e.Kind != KindHalt {
 			return false
 		}
 		if e.Status == Void {

@@ -617,6 +617,17 @@ func (e *Engine) SendToken(ctx context.Context, hall string, origin [borgrec.Ori
 	return e.send(ctx, state2.Entry{Kind: state2.KindToken, Hall: hall, Origin: originHex(origin)}, tx, sources...)
 }
 
+// Halt builds, journals and broadcasts a signer's halt of the chain at
+// parentTx (Builder.Halt). It goes to the network only: the hosts hold
+// tokens, and a halt is none.
+func (e *Engine) Halt(ctx context.Context, parentTx *transaction.Transaction, parent *borgrec.Org, keys ...*Keys) (*transaction.Transaction, error) {
+	tx, err := e.Builder.Halt(ctx, parentTx, parent, keys...)
+	if err != nil {
+		return nil, err
+	}
+	return tx, e.send(ctx, state2.Entry{Kind: state2.KindHalt}, tx, parentTx)
+}
+
 // free is issuer's first funding output that no carrier spends and no
 // reservation holds: only outputs locked to its funding script, never a
 // tree's change. It mints a new tree when every one is used. e.mu is held.
