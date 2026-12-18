@@ -1095,7 +1095,7 @@ conforming implementation reaches from them.
 | `group-v2.json` | the receiving key and its refusals, an epoch that rises by two and one that falls, the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, wrap records refused from bytes (no entries, 17, out of order, a recipient twice, 181 and 183 bytes, another version, sender, anyone recipient, key id or epoch), the transitions, the epoch id |
 | `page-v2.json` | the sealing key, sealed pages, the packing, plaintexts a reader refuses |
 | `qualifier-v2.json` | a carrier against the entry that would commit it |
-| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question, with its receipt and signature byte for byte (section 17.1), and receipts checked alone (a changed field, another key, another protocol or key id, a high-S signature, another magic): bindings to a key, to a group and to another organization's group, a missing definition, an expired grant, a grant without a reveal in a transparent and in an opaque organization, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |
+| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question, with its receipt and signature byte for byte (section 17.1), and receipts checked alone (a changed field, another key, another protocol or key id, a high-S signature, another magic, a time of 0): bindings to a key, to a group and to another organization's group, a missing definition, an expired grant, a grant without a reveal in a transparent and in an opaque organization, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |
 
 ### 17.1 The verdict receipt
 
@@ -1121,7 +1121,7 @@ signatures.
 | 10 | `rootHeight` | uint below 2^32 | its block height; 0 when `unverified`, at least 1 otherwise |
 | 11 | `tip` | bytes(32) | the canonical tip's txid; 32 zero bytes when `unverified` |
 | 12 | `headerHeight` | uint below 2^32 | the service's header tip at the read; not below `rootHeight` |
-| 13 | `time` | uint up to 253402300799 | Unix seconds at the verdict, the service's clock |
+| 13 | `time` | uint, 1 to 253402300799 (section 2) | Unix seconds at the verdict, the service's clock |
 
 The record is canonical CBOR as every record of this contract (section 2),
 at most 1,024 bytes, with exactly keys 0 to 13: a reader refuses any other

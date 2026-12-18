@@ -57,7 +57,7 @@ is seen. The registry rows belong in bcommon's registry
 | Spend answers | at most 3 blocks behind the reader's header tip; 6 confirmations for a recovery token that wins or loses within 6 blocks of the boundary | 7.3, 8 | `recovery-v2` |
 | Carrier | the head (keys 0 to 3), the shape, the lock time exactly 4102444800, the lock, the one form of its unlock, the eight admission rules in order | 9 | `grant-v2` |
 | What makes a carrier count | current by the tip's sets; no spend revokes | 9.3 | `qualifier-v2` |
-| Verdict receipt | keys 0 to 13, their types and bounds, the rules across fields, the bytes its own encoding; the signature over SHA-256 of the record | 17.1 | `authz-v2` |
+| Verdict receipt | keys 0 to 13, their types and bounds (`time` from 1), the rules across fields, the bytes its own encoding; the signature over SHA-256 of the record | 17.1 | `authz-v2` |
 | Retention floors | 31 days after a carrier stops being current; 24 hours for one never committed; 8 uncommitted per funding outpoint | 9.3 | |
 | Grant | keys 4 to 10; the type string; the two fields; the content rules | 10 | `grant-v2` |
 | Group record | keys 4 to 19, `rotateEvery` in blocks; the transitions, epochs rising one at a time; the line, read from the set's entries with every record held; the members root | 11 | `group-v2` |
@@ -71,7 +71,7 @@ is seen. The registry rows belong in bcommon's registry
 | Index page | keys 4 to 8; sizes 3,840 and 3,856; the HKDF; the additional data `hall \|\| origin`; entry keys and bounds; the canonical packing and the 36-block grid as defaults | 14 | `page-v2` |
 | Hall identifier | the grammar | 15 | `origin-v2` |
 | Organization name | `[hall, origin]` | 15 | `origin-v2` |
-| Lookup classes | `org`, `path`, `set`, `carrier`, `group`, each by `[hall, origin]`; `origins` by `[hall, key]` | 15 | with the host |
+| Lookup classes | `org`, `path`, `set`, `carrier`, `group`, each by `[hall, origin]`; `origins` by `[hall, key]`; one spelling per question (host.md, "Questions and answers") | 15 | `query-v2` |
 | Bounds | every row of the bounds table | 16 | |
 | Admission | depends only on the submission's bytes: a token with its parent (and, for a root token, the spent anchor's transaction); a carrier with its funding tree (and, for a group record, its predecessor). The canonical tip, the fold and the recovery choice are index and reader rules | 6.2, 7.1, 8, 9.2 | |
 

@@ -39,6 +39,32 @@ func load(t *testing.T, name string) []vcase {
 	return f.Cases
 }
 
+// rawQueries reads each question as its bytes in the file: decoding it
+// into a map and back would merge a field given twice.
+func rawQueries(t *testing.T) map[string][]byte {
+	t.Helper()
+	b, err := os.ReadFile("../testdata/vectors/query-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Cases []struct {
+			Name  string `json:"name"`
+			Input struct {
+				Query json.RawMessage `json:"query"`
+			} `json:"input"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, c := range f.Cases {
+		out[c.Name] = c.Input.Query
+	}
+	return out
+}
+
 func plain(v any) any {
 	b, _ := json.Marshal(v)
 	var out any
@@ -128,8 +154,9 @@ func TestIndexAndQueryVectors(t *testing.T) {
 		}
 	}
 	queries := func(ix *index.Index, what string) {
+		raws := rawQueries(t)
 		for _, c := range load(t, "query-v2") {
-			raw, _ := json.Marshal(c.Input["query"])
+			raw := raws[c.Name]
 			p, err := index.ParseQuestion(raw)
 			got := "ok"
 			if err != nil {

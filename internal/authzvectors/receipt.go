@@ -95,6 +95,12 @@ func receiptCases(f *file, v *enforce.Verdict) error {
 	add("magic", "key 0 of another record", bytes.Replace(rec, borgrec.MagicReceipt, []byte{'b', 'o', 'p', 0x02}, 1), sig, "magic")
 	allowNotAllowed := bytes.Replace(rec, []byte("allowed"), []byte("abcdefg"), 1)
 	add("allow-without-reason-allowed", "allow true with another reason", allowNotAllowed, signWith(v2Service(), borgrec.ReceiptDerivation, allowNotAllowed), "receipt")
+	// Key 13 is the last pair: 0x0d, then the time as a 4-byte uint (0x1a).
+	if n := len(rec); n < 6 || rec[n-6] != 0x0d || rec[n-5] != 0x1a {
+		return fmt.Errorf("authzvectors: the receipt does not end with a 4-byte time")
+	}
+	time0 := append(append([]byte(nil), rec[:len(rec)-5]...), 0x00)
+	add("time-0", "time 0, signed by the service: times run from 1 (spec section 2)", time0, signWith(v2Service(), borgrec.ReceiptDerivation, time0), "range")
 	return bad
 }
 

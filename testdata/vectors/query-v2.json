@@ -919,6 +919,160 @@
       "expect": {
         "verdict": "question"
       }
+    },
+    {
+      "name": "field-name-upper-case",
+      "note": "field names are exact and lowercase",
+      "input": {
+        "query": {
+          "CLASS": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "field-name-mixed-case",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "Origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "field-twice",
+      "note": "a field given twice, even with one value",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "field-not-taken-empty",
+      "note": "a field the class does not take, even empty",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "key": ""
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "field-null",
+      "note": "a field is a string or absent, never null",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "token": null
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "origin-not-a-string",
+      "input": {
+        "query": {
+          "class": "org",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": 7
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "limit-0",
+      "note": "limit is absent or at least 1",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "limit": 0
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "limit-not-an-integer",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "limit": 1.5
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "limit-a-string",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "limit": "2"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "token-empty",
+      "note": "a field taken but empty is not the field absent",
+      "input": {
+        "query": {
+          "class": "path",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "token": ""
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "not-an-object",
+      "input": {
+        "query": [
+          "org"
+        ]
+      },
+      "expect": {
+        "verdict": "question"
+      }
     }
   ]
 }

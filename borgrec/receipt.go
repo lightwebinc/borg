@@ -132,6 +132,9 @@ func (r *Receipt) Validate() error {
 			return fmt.Errorf("%w: key %d", ErrRange, n.k)
 		}
 	}
+	if r.Time == 0 {
+		return fmt.Errorf("%w: key %d", ErrRange, RKTime)
+	}
 	if r.RootHeight > r.HeaderHeight {
 		return fmt.Errorf("%w: the root is above the header tip", ErrReceipt)
 	}
@@ -212,7 +215,7 @@ func DecodeReceipt(b []byte) (*Receipt, error) {
 	if r.HeaderHeight, err = f.Uint(RKHeaderHeight, 0, MaxEpoch); err != nil {
 		return nil, err
 	}
-	if r.Time, err = f.Uint(RKTime, 0, MaxTime); err != nil {
+	if r.Time, err = f.Uint(RKTime, 1, MaxTime); err != nil {
 		return nil, err
 	}
 	again, err := r.Encode()
