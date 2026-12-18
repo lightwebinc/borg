@@ -665,7 +665,9 @@ func (e *Engine) free(ctx context.Context, issuer *Keys) (*transaction.Transacti
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := e.send(ctx, state2.Entry{Kind: state2.KindTree, Issuer: id}, tx); err != nil {
+	// a tree the network did not take yet is journaled: a carrier on it
+	// waits for its block (ErrPending), and confirm sends both
+	if err := e.send(ctx, state2.Entry{Kind: state2.KindTree, Issuer: id}, tx); err != nil && !errors.Is(err, ErrUnsent) {
 		return nil, 0, err
 	}
 	return tx, 0, nil

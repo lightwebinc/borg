@@ -2343,3 +2343,28 @@ func TestCarrierWaitsForMinedTree(t *testing.T) {
 		t.Fatalf("carrier is %q after its tree mined", ent.Status)
 	}
 }
+
+// TestCarrierOnUnsentTree: a new funding tree the node does not take yet
+// (its fee coin not seen) still carries the carrier: the carrier is
+// pending, not an error, so the command goes on to its token.
+func TestCarrierOnUnsentTree(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	iss := keys(t, 7)
+	var origin [borgrec.OriginLen]byte
+	d.fail = errMissing
+	c, _, err := e.Publish(ctx, hall, origin, iss, policy(t, iss, 0))
+	if !errors.Is(err, ErrPending) || c == nil {
+		t.Fatalf("publish on an unsent tree: %v", err)
+	}
+	d.fail = nil
+	_ = e.Resend(ctx)
+	_, _ = e.Confirm(ctx)
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if ent, _, _ := e.J.Get(c.TxID().String()); ent.Status != state2.Sent {
+		t.Fatalf("carrier is %q", ent.Status)
+	}
+}
