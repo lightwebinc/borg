@@ -64,6 +64,13 @@ type Entry struct {
 	// Hosted is set once a hall's hosts took it (or refused it for good):
 	// a mined token not yet hosted is still to be sent to them.
 	Hosted bool `json:"hosted,omitempty"`
+	// Replaces is the txid this entry stands in for: a twin adopted, or a
+	// successor rebuilt on new parents; on its first line only. It is how
+	// a rebuild interrupted by a crash converges.
+	Replaces string `json:"replaces,omitempty"`
+	// Orphan is set on a void entry whose parent will never be mined: what
+	// spends it is void too.
+	Orphan bool `json:"orphan,omitempty"`
 }
 
 // Journal is the home's spine file.
@@ -146,6 +153,9 @@ func (j *Journal) fold(e Entry) {
 	if e.Hosted {
 		old.Hosted = true
 	}
+	if e.Orphan {
+		old.Orphan = true
+	}
 }
 
 // Close closes the file.
@@ -160,9 +170,15 @@ func (j *Journal) Close() error {
 	return err
 }
 
+// ErrClosed is a write to a closed journal.
+var ErrClosed = errors.New("state2: the journal is closed")
+
 func (j *Journal) append(e Entry) error {
 	if j.bad != nil {
 		return j.bad
+	}
+	if j.f == nil {
+		return ErrClosed
 	}
 	b, err := json.Marshal(e)
 	if err != nil {
@@ -256,6 +272,16 @@ func (j *Journal) MarkVoid(txid, note string, at uint32) error {
 		return fmt.Errorf("state2: %s is not journaled", txid)
 	}
 	return j.append(Entry{Txid: txid, Status: Void, Note: note, VoidAt: at})
+}
+
+// MarkOrphan makes txid void because a parent will never be mined.
+func (j *Journal) MarkOrphan(txid, note string, at uint32) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.txs[txid]; !ok {
+		return fmt.Errorf("state2: %s is not journaled", txid)
+	}
+	return j.append(Entry{Txid: txid, Status: Void, Note: note, VoidAt: at, Orphan: true})
 }
 
 // Unconfirmed is every mineable entry (a tree, a token) not yet known

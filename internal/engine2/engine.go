@@ -72,12 +72,6 @@ type Notice struct {
 	Twin  string // for "adopt": the txid adopted in Txid's place; for "rebuild": the rebuilt txid
 }
 
-// Rebuilder builds old again on parent, the twin adopted in place of what
-// old spends (spec 5.2: a successor built on the first txid is rebuilt):
-// the same record but for its parent's txid, signed again. It returns the
-// new transaction and the transactions its inputs spend.
-type Rebuilder func(ctx context.Context, old state2.Entry, oldTx, parent *transaction.Transaction) (*transaction.Transaction, []*transaction.Transaction, error)
-
 // Engine builds, journals and sends.
 type Engine struct {
 	Builder
@@ -277,7 +271,7 @@ func (e *Engine) adopt(ctx context.Context, ent state2.Entry, id string, twin *t
 	if err != nil {
 		return fmt.Errorf("engine2: status of twin %s: %w", twin.TxID(), err)
 	}
-	n := state2.Entry{Kind: ent.Kind, Hall: ent.Hall, Origin: ent.Origin, Issuer: ent.Issuer, Tree: ent.Tree, Vout: ent.Vout, Sources: ent.Sources, Seq: ent.Seq, Status: state2.Broadcast}
+	n := state2.Entry{Kind: ent.Kind, Hall: ent.Hall, Origin: ent.Origin, Issuer: ent.Issuer, Tree: ent.Tree, Vout: ent.Vout, Sources: ent.Sources, Seq: ent.Seq, Replaces: id, Status: state2.Broadcast}
 	if st.Mined {
 		n.Status, n.Height = state2.Mined, st.Height
 	}
@@ -289,7 +283,7 @@ func (e *Engine) adopt(ctx context.Context, ent state2.Entry, id string, twin *t
 		return err
 	}
 	e.notify(Notice{Txid: id, Kind: ent.Kind, What: "adopt", Twin: tid})
-	if err := e.successors(ctx, id, twin); err != nil {
+	if err := e.sweep(ctx); err != nil {
 		return err
 	}
 	if n.Hall == "" {
@@ -315,65 +309,6 @@ func sourcesOf(ent state2.Entry) ([]*transaction.Transaction, error) {
 		srcs = append(srcs, s)
 	}
 	return srcs, nil
-}
-
-// successors settles every journaled, unmined entry that spends an output
-// of old, which will never be mined: rebuilt on parent (old's adopted
-// twin) through Rebuild, else void; and so on down, a rebuilt entry's
-// successors rebuilt on it, a void one's void. What is rebuilt is built,
-// for Resend to send.
-func (e *Engine) successors(ctx context.Context, old string, parent *transaction.Transaction) error {
-	for _, ent := range e.J.List(func(x state2.Entry) bool {
-		return x.Kind != state2.KindReserve && x.Status != state2.Void && x.Status != state2.Mined
-	}) {
-		_, tx, ok := e.J.Get(ent.Txid)
-		if !ok || tx == nil || !spends(tx, old) {
-			continue
-		}
-		var why error
-		if parent != nil && e.Rebuild != nil {
-			ntx, srcs, err := e.Rebuild(ctx, ent, tx, parent)
-			if err == nil {
-				nid := ntx.TxID().String()
-				n := state2.Entry{Kind: ent.Kind, Hall: ent.Hall, Origin: ent.Origin, Issuer: ent.Issuer, Tree: ent.Tree, Vout: ent.Vout,
-					Sources: hexes(srcs), Seq: seqOf(ent.Kind, ntx)}
-				if err := e.J.Add(n, ntx); err != nil {
-					return err
-				}
-				if err := e.J.MarkVoid(ent.Txid, "rebuilt as "+nid, e.tipOr0(ctx)); err != nil {
-					return err
-				}
-				e.notify(Notice{Txid: ent.Txid, Kind: ent.Kind, What: "rebuild", Twin: nid})
-				if err := e.successors(ctx, ent.Txid, ntx); err != nil {
-					return err
-				}
-				continue
-			}
-			why = err
-		}
-		err := fmt.Errorf("engine2: %s spends %s, which will not be mined: %w", ent.Txid, old, ErrRefused)
-		if why != nil {
-			err = fmt.Errorf("%w (rebuild: %v)", err, why)
-		}
-		if err := e.J.MarkVoid(ent.Txid, err.Error(), e.tipOr0(ctx)); err != nil {
-			return err
-		}
-		e.notify(Notice{Txid: ent.Txid, Kind: ent.Kind, Err: err, What: "void"})
-		if err := e.successors(ctx, ent.Txid, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// spends reports tx spending an output of txid.
-func spends(tx *transaction.Transaction, txid string) bool {
-	for _, in := range tx.Inputs {
-		if in.SourceTXID != nil && in.SourceTXID.String() == txid {
-			return true
-		}
-	}
-	return false
 }
 
 // conflicted reports a spender of one of tx's inputs other than tx: the
@@ -465,6 +400,9 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 	}
 	mined := 0
 	var errs []error
+	if err := e.sweep(ctx); err != nil {
+		return 0, err
+	}
 	for _, ent := range e.J.Unconfirmed(tip) {
 		_, tx, ok := e.J.Get(ent.Txid)
 		if !ok || tx == nil {
@@ -536,6 +474,10 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 func (e *Engine) Resend(ctx context.Context) error {
 	if e.Net == nil {
 		return ErrNoNet
+	}
+	// a rebuild a crash interrupted is finished first
+	if err := e.sweep(ctx); err != nil {
+		return err
 	}
 	var void []error
 	tried := map[string]bool{}
