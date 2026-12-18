@@ -20,6 +20,11 @@ until 1.0, a minor release may change the configuration.
   fewer than two independent bases unless the caller allows one;
   hosts count once by their normalized base; `OriginsOf` is the union over
   the hosts that answered well; answers are bounded.
+- `netadapter`: the engine's `Net` over real backends: node broadcast to
+  every node at once with refusals mapped, hall submission counted at `Min`
+  hosts (a duplicate counts, a 4xx is a refusal), a mined transaction sent
+  with its own proof, status and spends from several sources each, every
+  proof checked against the caller's headers.
 - `nodespend`: a `reader.Spends` over a node's chain views, "unspent" as
   of the block the node named before it was asked; `Spenders` for several,
   where a "spent" counts only with a spender the reader can verify.

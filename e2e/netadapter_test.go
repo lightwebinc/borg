@@ -1,0 +1,145 @@
+package e2e
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"testing"
+
+	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/transaction"
+
+	"github.com/lightwebinc/bcommon/nodeapi"
+	"github.com/lightwebinc/overlay-engine/pkg/hosttest"
+
+	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/hostclient"
+	"github.com/lightwebinc/borg/internal/engine2"
+	"github.com/lightwebinc/borg/internal/vectors2"
+	"github.com/lightwebinc/borg/netadapter"
+)
+
+// proofs answers proofs from the scenario's blocks.
+type proofs struct{ b *vectors2.Blocks }
+
+func (p proofs) Proof(_ context.Context, txid string) (*transaction.MerklePath, uint32, error) {
+	id, err := chainhash.NewHashFromHex(txid)
+	if err != nil {
+		return nil, 0, err
+	}
+	h, ok := p.b.Height(*id)
+	if !ok {
+		return nil, 0, nodeapi.ErrNotMined
+	}
+	return p.b.Path(h, *id), h, nil
+}
+
+// subject is the transaction of a BEEF no other spends, and the rest.
+func subject(t *testing.T, raw []byte) (*transaction.Transaction, []*transaction.Transaction) {
+	t.Helper()
+	b, err := transaction.NewBeefFromBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spent := map[chainhash.Hash]bool{}
+	for _, bt := range b.Transactions {
+		for _, in := range bt.Transaction.Inputs {
+			spent[*in.SourceTXID] = true
+		}
+	}
+	var tx *transaction.Transaction
+	var rest []*transaction.Transaction
+	for id, bt := range b.Transactions {
+		if !spent[id] {
+			tx = bt.Transaction
+		} else {
+			rest = append(rest, bt.Transaction)
+		}
+	}
+	return tx, rest
+}
+
+// TestNetadapterSubmitThroughEngine: netadapter's Submit against borg's
+// own v2 host module: a submission admits, its resubmission (a duplicate
+// the module answers with nothing admitted) still counts, and a carrier
+// the module refuses is ErrRefused.
+func TestNetadapterSubmitThroughEngine(t *testing.T) {
+	h := vectors2.BuildHost()
+	roots := map[uint32]chainhash.Hash{}
+	for hs, rs := range h.B.Roots() {
+		n, _ := strconv.ParseUint(hs, 10, 32)
+		r, err := chainhash.NewHashFromHex(rs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[uint32(n)] = *r
+	}
+	hdr := hosttest.NewHeaders(t, vectors2.HostTip, roots)
+	host := hosttest.New(t, hosttest.Options{
+		Modules: []string{name},
+		Settings: map[string]string{
+			"OVERLAY_TOPICS": borgrec.Topic(vectors2.Hall),
+			"BORG_HALLS":     vectors2.Hall,
+			"BORG_STATE_DIR": t.TempDir(),
+		},
+		Headers: hdr,
+	})
+	n := &netadapter.Net{
+		Hosts:   []*hostclient.Client{{Base: host.URL()}},
+		Min:     1,
+		Headers: h.B,
+		Proofs:  []nodeapi.ProofSource{proofs{h.B}},
+	}
+	ctx := context.Background()
+	kinds := map[string]bool{}
+	for _, s := range h.Steps {
+		if s.BEEF == nil || len(s.Txs) == 0 {
+			continue
+		}
+		if s.Name == "token-1" {
+			break // the scenario's later steps are built to be read, not admitted whole
+		}
+		tx, srcs := s.Txs[len(s.Txs)-1], s.Txs[:len(s.Txs)-1]
+		if !direct(tx, srcs) {
+			continue // a BEEF past the parents (a group record's predecessor tree)
+		}
+		kind := "token"
+		if tx.LockTime == borgrec.CarrierLockTime {
+			kind = "carrier"
+		}
+		for i, what := range []string{"submit", "resubmit"} {
+			if err := n.Submit(ctx, vectors2.Hall, tx, srcs...); err != nil {
+				t.Fatalf("%s %s (%d): %v", what, s.Name, i, err)
+			}
+		}
+		kinds[kind] = true
+	}
+	if !kinds["token"] || !kinds["carrier"] {
+		t.Fatalf("resubmitted only %v", kinds)
+	}
+	for _, r := range h.Refusals {
+		if r.Want != "mineable" {
+			continue
+		}
+		tx, srcs := subject(t, r.BEEF)
+		if err := n.Submit(ctx, vectors2.Hall, tx, srcs...); !errors.Is(err, engine2.ErrRefused) {
+			t.Fatalf("a bad carrier: %v", err)
+		}
+		return
+	}
+	t.Fatal("no bad carrier in the scenario")
+}
+
+// direct says every source is a parent of tx.
+func direct(tx *transaction.Transaction, srcs []*transaction.Transaction) bool {
+	parent := map[chainhash.Hash]bool{}
+	for _, in := range tx.Inputs {
+		parent[*in.SourceTXID] = true
+	}
+	for _, s := range srcs {
+		if !parent[*s.TxID()] {
+			return false
+		}
+	}
+	return true
+}
