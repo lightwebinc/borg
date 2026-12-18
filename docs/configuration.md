@@ -145,6 +145,12 @@ entry only, the first that serves them, so an absence answer never falls
 through to another source. The views are the bcommon `nodeapi`
 interfaces ([chain views](https://github.com/lightwebinc/bcommon/blob/main/docs/configuration.md#chain-views-nodeapi-interfaces)).
 
+The spend source must keep spent outputs for at least 1,008 blocks (the
+recovery window) plus margin. A node with shorter retention makes
+organizations older than its retention unreadable, and the reader fails
+closed. Teranode's default `global_blockHeightRetention` is 288 blocks,
+too short: set it to 2016 or more on a node borg reads.
+
 ## Networks
 
 | `network` | Fund address | Header source | Coinbase funding |

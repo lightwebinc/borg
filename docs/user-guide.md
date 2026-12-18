@@ -87,6 +87,12 @@ is the better option where you have one
 ([configuration.md](configuration.md#no-node-needed)). Below, "the node"
 means the chain view, whichever it is.
 
+The spend source must keep spent outputs for at least 1,008 blocks (the
+recovery window) plus margin. A node with shorter retention makes
+organizations older than its retention unreadable, and the reader fails
+closed. Teranode's default `global_blockHeightRetention` is 288 blocks,
+too short: set it to 2016 or more on a node borg reads.
+
 ```text
 # ~/.borg/config, a member on mainnet
 network    = main
