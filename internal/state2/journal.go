@@ -55,6 +55,8 @@ type Entry struct {
 	Sources []string `json:"sources,omitempty"`
 	// Note says why an entry is void.
 	Note string `json:"note,omitempty"`
+	// At is the chain tip when the network last took it (broadcast).
+	At uint32 `json:"at,omitempty"`
 }
 
 // Journal is the home's spine file.
@@ -127,6 +129,9 @@ func (j *Journal) fold(e Entry) {
 	}
 	if e.Note != "" {
 		old.Note = e.Note
+	}
+	if e.At != 0 {
+		old.At = e.At
 	}
 }
 
@@ -201,6 +206,26 @@ func (j *Journal) MarkNote(txid, status string, height uint32, note string) erro
 		return fmt.Errorf("state2: %s is not journaled", txid)
 	}
 	return j.append(Entry{Txid: txid, Status: status, Height: height, Note: note})
+}
+
+// MarkAt records a new status with the chain tip it was reached at (a
+// broadcast).
+func (j *Journal) MarkAt(txid, status string, at uint32) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.txs[txid]; !ok {
+		return fmt.Errorf("state2: %s is not journaled", txid)
+	}
+	return j.append(Entry{Txid: txid, Status: status, At: at})
+}
+
+// Unconfirmed is every mineable entry (a tree, a token) not yet known
+// mined, void ones included: what a confirmation pass asks the chain
+// about.
+func (j *Journal) Unconfirmed() []Entry {
+	return j.List(func(e Entry) bool {
+		return (e.Kind == KindTree || e.Kind == KindToken) && (e.Status == Broadcast || e.Status == Sent || e.Status == Void)
+	})
 }
 
 // ReserveID is the journal key of a reserved tree output.

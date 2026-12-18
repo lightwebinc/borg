@@ -16,35 +16,56 @@ import (
 	"github.com/lightwebinc/borg/internal/state2"
 )
 
-// Net sends what the engine builds. Broadcast gives a mineable
-// transaction (a tree, a token) to the network; Submit gives a token or a
-// carrier, with what it spends, to the hall's hosts; Known asks the
-// network whether it already has a transaction (in a block or waiting
-// for one).
+// Net sends what the engine builds and answers what the chain holds.
 //
-// An error that wraps ErrRefused is final for those bytes. The engine
-// still trusts only the chain: a refused broadcast voids an entry only
-// when Known says the network does not have it (a token already mined
-// answers "inputs spent" to a second broadcast). A host's refusal never
-// voids a transaction the network took. Any other error is taken as
-// passing and the entry stays to be sent again.
+//   - Broadcast gives a mineable transaction (a tree, a token) to the
+//     network.
+//   - Submit gives a token or a carrier, with what it spends, to the hall's
+//     hosts.
+//   - Status says whether the network has a transaction, and whether and
+//     where it is mined.
+//   - SpentBy says which transaction spends an outpoint, if any.
+//
+// The contract on errors: an error wraps ErrRefused only when the refusal
+// depends on the submitted bytes alone (a bad script, a broken record, a
+// conflicting spend), so sending the same bytes again cannot help. A
+// refusal that depends on the receiver's state (a parent it has not seen
+// yet, a missing input, a host behind, a fee policy) is never ErrRefused:
+// it is passing, and the entry stays to be sent again.
+//
+// The engine trusts the chain over either: a refused broadcast voids an
+// entry only once one of its inputs is shown spent by another transaction,
+// and a later Status that finds it undoes the void.
 type Net interface {
 	Broadcast(ctx context.Context, tx *transaction.Transaction) error
 	Submit(ctx context.Context, hall string, tx *transaction.Transaction, sources ...*transaction.Transaction) error
-	Known(ctx context.Context, txid chainhash.Hash) (bool, error)
+	Status(ctx context.Context, txid chainhash.Hash) (TxStatus, error)
+	SpentBy(ctx context.Context, txid chainhash.Hash, vout uint32) (by chainhash.Hash, spent bool, err error)
 }
 
-// ErrRefused marks a final refusal from Net.
+// TxStatus is what the network knows of a transaction.
+type TxStatus struct {
+	Known  bool   // in the mempool or a block
+	Mined  bool   // in a block
+	Height uint32 // the block's height, when mined
+}
+
+// ErrRefused marks a final refusal from Net: see Net.
 var ErrRefused = errors.New("engine2: refused for good")
 
+// ErrPending is a carrier held back because its funding tree is not yet
+// sent: the hosts would refuse it for a parent they have not seen.
+var ErrPending = errors.New("engine2: waiting for the funding tree")
+
 // Notice is something the engine did on its own that its caller should
-// see: an entry made void, or a transaction the network took and the
-// hosts refused (Hosts).
+// see: an entry made void, a void undone, a rebroadcast, or a transaction
+// the network took and the hosts refused (Hosts).
 type Notice struct {
 	Txid  string
 	Kind  string
 	Err   error
 	Hosts bool
+	What  string // "void", "unvoid", "rebroadcast", "hosts"
 }
 
 // Engine builds, journals and sends.
@@ -54,8 +75,14 @@ type Engine struct {
 	Net Net
 	// TreeSize is the outputs of a carrier funding tree; 0 is 48.
 	TreeSize int
-	// Notify, when set, hears of every entry made void.
+	// Notify, when set, hears what the engine did on its own.
 	Notify func(Notice)
+	// Tip is the chain tip (the header source's), for the confirmation
+	// pass; nil leaves rebroadcast off.
+	Tip func(context.Context) (uint32, error)
+	// RebroadcastAfter is the blocks an unmined broadcast waits before it
+	// is sent again; 0 is 6.
+	RebroadcastAfter uint32
 
 	mu sync.Mutex // one tree choice at a time
 }
@@ -89,27 +116,44 @@ func (e *Engine) send(ctx context.Context, ent state2.Entry, tx *transaction.Tra
 
 // settle delivers one entry and records the outcome. A mineable entry is
 // broadcast unless the journal says the network already took it; then it
-// goes to the hosts. A refused broadcast voids it only when the network
-// does not know it. A host refusal of a broadcast transaction is noticed,
-// and the entry is marked sent: it is on the chain whatever the hosts say.
-// A carrier is never broadcast; the hosts' refusal voids it.
+// goes to the hosts. A refused broadcast voids it only when the chain
+// shows one of its inputs spent by another transaction. A host refusal of
+// a broadcast transaction is noticed, and the entry is marked sent: it is
+// on the chain whatever the hosts say. A carrier is never broadcast; it
+// waits while its tree is unsent, and the hosts' refusal of its own bytes
+// voids it.
 func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	id := tx.TxID().String()
+	if ent.Kind == state2.KindCarrier && ent.Tree != "" {
+		t, _, ok := e.J.Get(ent.Tree)
+		if ok && t.Status != state2.Sent && t.Status != state2.Mined {
+			return fmt.Errorf("engine2: carrier %s: %w", id, ErrPending)
+		}
+	}
 	if ent.Kind != state2.KindCarrier && ent.Status != state2.Broadcast {
 		if err := e.Net.Broadcast(ctx, tx); err != nil {
 			err = fmt.Errorf("engine2: broadcast %s: %w", id, err)
 			if !errors.Is(err, ErrRefused) {
 				return err
 			}
-			known, kerr := e.Net.Known(ctx, *tx.TxID())
-			if kerr != nil {
-				return errors.Join(err, fmt.Errorf("engine2: is %s known: %w", id, kerr))
+			st, serr := e.Net.Status(ctx, *tx.TxID())
+			if serr != nil {
+				return errors.Join(err, fmt.Errorf("engine2: status of %s: %w", id, serr))
 			}
-			if !known {
-				return e.void(ent, id, err)
+			if !st.Known {
+				conflict, cerr := e.conflicted(ctx, tx)
+				if cerr != nil {
+					return errors.Join(err, cerr)
+				}
+				if conflict {
+					return e.void(ent, id, err)
+				}
+				// Refused, unknown, and nothing spends its inputs: not
+				// proven dead. It stays to be sent again.
+				return err
 			}
 		}
-		if err := e.J.Mark(id, state2.Broadcast, 0); err != nil {
+		if err := e.J.MarkAt(id, state2.Broadcast, e.tip(ctx)); err != nil {
 			return err
 		}
 	}
@@ -125,30 +169,121 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 			if merr := e.J.MarkNote(id, state2.Sent, 0, err.Error()); merr != nil {
 				return merr
 			}
-			if e.Notify != nil {
-				e.Notify(Notice{Txid: id, Kind: ent.Kind, Err: err, Hosts: true})
-			}
+			e.notify(Notice{Txid: id, Kind: ent.Kind, Err: err, Hosts: true, What: "hosts"})
 			return nil
 		}
 	}
 	return e.J.Mark(id, state2.Sent, 0)
 }
 
+// conflicted reports an input of tx spent on the chain by another
+// transaction: the one proof that tx can never be mined.
+func (e *Engine) conflicted(ctx context.Context, tx *transaction.Transaction) (bool, error) {
+	self := *tx.TxID()
+	for _, in := range tx.Inputs {
+		if in.SourceTXID == nil {
+			continue
+		}
+		by, spent, err := e.Net.SpentBy(ctx, *in.SourceTXID, in.SourceTxOutIndex)
+		if err != nil {
+			return false, fmt.Errorf("engine2: spender of %s:%d: %w", in.SourceTXID, in.SourceTxOutIndex, err)
+		}
+		if spent && by != self {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// tip is the chain tip from the engine's Tip source, or 0.
+func (e *Engine) tip(ctx context.Context) uint32 {
+	if e.Tip == nil {
+		return 0
+	}
+	h, err := e.Tip(ctx)
+	if err != nil {
+		return 0
+	}
+	return h
+}
+
+func (e *Engine) notify(n Notice) {
+	if e.Notify != nil {
+		e.Notify(n)
+	}
+}
+
 func (e *Engine) void(ent state2.Entry, id string, err error) error {
 	if merr := e.J.MarkNote(id, state2.Void, 0, err.Error()); merr != nil {
 		return merr
 	}
-	if e.Notify != nil {
-		e.Notify(Notice{Txid: id, Kind: ent.Kind, Err: err})
-	}
+	e.notify(Notice{Txid: id, Kind: ent.Kind, Err: err, What: "void"})
 	return err
+}
+
+// Confirm is the confirmation pass: for every tree and token the network
+// took and the journal does not yet hold mined (void ones included), it
+// asks the chain. Mined: marked mined, with its height (a void is undone).
+// Known and not mined: a void is undone (back to broadcast). Unknown and
+// broadcast at least RebroadcastAfter blocks ago (a mempool eviction): sent
+// again. It returns how many it marked mined.
+func (e *Engine) Confirm(ctx context.Context) (int, error) {
+	if e.Net == nil {
+		return 0, ErrNoNet
+	}
+	tip := e.tip(ctx)
+	after := e.RebroadcastAfter
+	if after == 0 {
+		after = 6
+	}
+	mined := 0
+	var errs []error
+	for _, ent := range e.J.Unconfirmed() {
+		_, tx, ok := e.J.Get(ent.Txid)
+		if !ok {
+			continue
+		}
+		st, err := e.Net.Status(ctx, *tx.TxID())
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		switch {
+		case st.Mined:
+			if err := e.J.Mark(ent.Txid, state2.Mined, st.Height); err != nil {
+				return mined, err
+			}
+			mined++
+			if ent.Status == state2.Void {
+				e.notify(Notice{Txid: ent.Txid, Kind: ent.Kind, What: "unvoid"})
+			}
+		case st.Known:
+			if ent.Status == state2.Void {
+				if err := e.J.MarkAt(ent.Txid, state2.Broadcast, tip); err != nil {
+					return mined, err
+				}
+				e.notify(Notice{Txid: ent.Txid, Kind: ent.Kind, What: "unvoid"})
+			}
+		case ent.Status != state2.Void && tip != 0 && tip >= ent.At+after:
+			if err := e.Net.Broadcast(ctx, tx); err != nil {
+				errs = append(errs, fmt.Errorf("engine2: rebroadcast %s: %w", ent.Txid, err))
+				continue
+			}
+			if err := e.J.MarkAt(ent.Txid, ent.Status, tip); err != nil {
+				return mined, err
+			}
+			e.notify(Notice{Txid: ent.Txid, Kind: ent.Kind, What: "rebroadcast"})
+		}
+	}
+	return mined, errors.Join(errs...)
 }
 
 // Resend sends every transaction journaled and not known sent, in journal
 // order (a tree before the carriers on it, a parent before its step), each
-// with the sources journaled beside it. An entry refused for good is made
-// void (with a notice) and the rest go on; a passing error stops the run,
-// since what follows may need what did not go.
+// with the sources journaled beside it. An entry refused for good, or a
+// carrier still waiting for its tree, is reported and the rest go on; a
+// passing error stops the run, since what follows may need what did not
+// go.
 func (e *Engine) Resend(ctx context.Context) error {
 	if e.Net == nil {
 		return ErrNoNet
@@ -168,7 +303,7 @@ func (e *Engine) Resend(ctx context.Context) error {
 			srcs = append(srcs, s)
 		}
 		if err := e.settle(ctx, ent, tx, srcs...); err != nil {
-			if errors.Is(err, ErrRefused) {
+			if errors.Is(err, ErrRefused) || errors.Is(err, ErrPending) {
 				void = append(void, err)
 				continue
 			}
