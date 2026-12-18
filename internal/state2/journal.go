@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"sync"
@@ -88,10 +89,27 @@ type Journal struct {
 // ErrCorrupt is a line, other than a torn last one, that does not parse.
 var ErrCorrupt = errors.New("state2: the journal has a line that does not parse")
 
-// Open opens (or creates) the journal at path.
+// ErrInUse is a journal another process (or another Open in this one)
+// has open: two writers would interleave their lines and each fold a
+// journal the other changed under it.
+var ErrInUse = errors.New("state2: the journal is open in another process")
+
+// Open opens (or creates) the journal at path and holds it exclusively
+// until Close: every borg process that writes a journal (a home's, an
+// application home's spine) takes it, so two never write one at once.
+// Lines are appended (O_APPEND).
 func Open(path string) (*Journal, error) {
-	b, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lock(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		_ = f.Close()
 		return nil, err
 	}
 	j := &Journal{path: path, txs: map[string]*Entry{}}
@@ -104,20 +122,13 @@ func Open(path string) (*Journal, error) {
 		line := b[good : good+nl]
 		var e Entry
 		if err := json.Unmarshal(line, &e); err != nil || e.Txid == "" {
+			_ = f.Close()
 			return nil, fmt.Errorf("%w at byte %d", ErrCorrupt, good)
 		}
 		j.fold(e)
 		good += nl + 1
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
 	if err := f.Truncate(int64(good)); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if _, err := f.Seek(int64(good), 0); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -190,16 +201,16 @@ func (j *Journal) append(e Entry) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
-	at, err := j.f.Seek(0, 1)
+	st, err := j.f.Stat()
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
+	at := st.Size()
 	if _, err := j.f.Write(append(b, '\n')); err != nil {
 		if terr := j.f.Truncate(at); terr != nil {
 			j.bad = fmt.Errorf("state2: a write failed and could not be cut back: %w", err)
 			return j.bad
 		}
-		_, _ = j.f.Seek(at, 0)
 		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
 	if err := j.f.Sync(); err != nil {
