@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -51,6 +54,11 @@ type WalletFunder struct {
 	// Zero is Amount/8.
 	Min     uint64
 	Journal *state2.Journal
+	// Coins is the file each coin the wallet paid is kept in before it is
+	// used: a coin whose spending transaction never reached the journal (a
+	// crash, a build that failed) is found there and used again, never
+	// paid for twice.
+	Coins string
 
 	mu     sync.Mutex
 	lock   *script.Script
@@ -116,6 +124,9 @@ func (f *WalletFunder) Fee(ctx context.Context) (mint.Input, *script.Script, err
 	}
 	tx, vout, ok := f.change(lock)
 	if !ok {
+		tx, vout, ok = f.kept(lock)
+	}
+	if !ok {
 		if f.Amount == 0 {
 			return mint.Input{}, nil, errors.New("funder: no fee coin, and no amount to ask the wallet for")
 		}
@@ -129,6 +140,9 @@ func (f *WalletFunder) Fee(ctx context.Context) (mint.Input, *script.Script, err
 		if vout, ok = paysTo(tx, lock); !ok {
 			return mint.Input{}, nil, errors.New("funder: the wallet's payment does not pay the fee script")
 		}
+		if err := f.keep(tx); err != nil {
+			return mint.Input{}, nil, fmt.Errorf("funder: keep the wallet's payment %s (it is the wallet's to recover): %w", tx.TxID(), err)
+		}
 	}
 	f.handed[outpoint(*tx.TxID(), vout)] = true
 	return mint.Input{Tx: tx, Vout: vout, Unlocker: &feeUnlock{ctx: ctx, f: f}}, lock, nil
@@ -141,6 +155,92 @@ func paysTo(tx *transaction.Transaction, lock *script.Script) (uint32, bool) {
 		}
 	}
 	return 0, false
+}
+
+// keptCoin is one line of the Coins file.
+type keptCoin struct {
+	Txid string `json:"txid"`
+	Hex  string `json:"hex"`
+}
+
+// keep appends a wallet payment to the Coins file and syncs it.
+func (f *WalletFunder) keep(tx *transaction.Transaction) error {
+	if f.Coins == "" {
+		return nil
+	}
+	b, err := json.Marshal(keptCoin{Txid: tx.TxID().String(), Hex: tx.Hex()})
+	if err != nil {
+		return err
+	}
+	fh, err := os.OpenFile(f.Coins, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := fh.Write(append(b, '\n')); err != nil {
+		_ = fh.Close()
+		return err
+	}
+	if err := fh.Sync(); err != nil {
+		_ = fh.Close()
+		return err
+	}
+	return fh.Close()
+}
+
+// kept is the largest wallet payment in the Coins file that no live
+// journal entry spends and this process has not handed out.
+func (f *WalletFunder) kept(lock *script.Script) (*transaction.Transaction, uint32, bool) {
+	if f.Coins == "" {
+		return nil, 0, false
+	}
+	b, err := os.ReadFile(f.Coins)
+	if err != nil {
+		return nil, 0, false
+	}
+	spent := f.spent()
+	var best *transaction.Transaction
+	var bestVout uint32
+	var bestSats uint64
+	for _, line := range strings.Split(string(b), "\n") {
+		var c keptCoin
+		if json.Unmarshal([]byte(line), &c) != nil {
+			continue // a torn last line
+		}
+		tx, err := transaction.NewTransactionFromHex(c.Hex)
+		if err != nil || tx.TxID().String() != c.Txid {
+			continue
+		}
+		v, ok := paysTo(tx, lock)
+		if !ok {
+			continue
+		}
+		op := outpoint(*tx.TxID(), v)
+		if spent[op] || f.handed[op] {
+			continue
+		}
+		if s := tx.Outputs[v].Satoshis; s > bestSats {
+			best, bestVout, bestSats = tx, v, s
+		}
+	}
+	return best, bestVout, best != nil
+}
+
+// spent is every outpoint a live journal entry spends.
+func (f *WalletFunder) spent() map[string]bool {
+	spent := map[string]bool{}
+	if f.Journal == nil {
+		return spent
+	}
+	for _, e := range f.Journal.List(func(e state2.Entry) bool { return e.Status != state2.Void && e.Hex != "" }) {
+		if _, tx, ok := f.Journal.Get(e.Txid); ok && tx != nil {
+			for _, in := range tx.Inputs {
+				if in.SourceTXID != nil {
+					spent[outpoint(*in.SourceTXID, in.SourceTxOutIndex)] = true
+				}
+			}
+		}
+	}
+	return spent
 }
 
 // change is the largest unspent fee coin of a mined journal entry, at

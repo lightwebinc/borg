@@ -16,6 +16,7 @@ green field, so nothing runs both.
 | File | What it holds |
 | --- | --- |
 | `borg.json` | the settings below, and the origin of each organization made, by hall |
+| `fee-coins.jsonl` | each fee coin the wallet paid, kept before it is spent |
 | `journal.jsonl` | every transaction built, before it is sent (resent after a crash) |
 | `.lock`, lease | one command at a time, one host at a time (`-take-lease` moves it) |
 
@@ -65,6 +66,7 @@ without its reveal in a transparent organization (R145); `close` without
 | `-settle URLS` | nodes to broadcast to: `rpc:URL`, comma separated |
 | `-fee-amount N` | satoshis one wallet payment for fees brings in (default 2000) |
 | `-timeout DUR` | per request (default 30s) |
+| `-devchain` | a home on a local devchain: trusts its native header source through its asset API |
 | `-take-lease` | move the home's lease to this host |
 | `-v` | verbose |
 
@@ -73,7 +75,10 @@ without its reveal in a transparent organization (R145); `close` without
 Fees come from the wallet. A fee coin is a P2PKH output to a child of the
 wallet's identity key (BRC-42, protocol `borg fee`), which only the wallet
 signs for. The change of each transaction goes back to that script, and
-the next fee spends it once mined. With no coin left, the wallet is asked
+the next fee spends it once mined. Each coin the wallet pays is written to
+`fee-coins.jsonl` in the home before it is used, so a coin whose spender
+never reached the journal (a crash) is used again, not paid for twice.
+With no coin left, the wallet is asked
 to pay `-fee-amount` to the script (createAction; the wallet asks its user
 first).
 
@@ -85,11 +90,13 @@ header source at one URL. A home on it:
 ```sh
 borg -home /tmp/borg-dev -hall acme_example -hosts http://host-a.example:8080,http://host-b.example:8080 \
   -chain asset:http://127.0.0.1:18332 -header-url http://127.0.0.1:18332 \
-  -settle rpc:http://127.0.0.1:18332/rpc init
+  -settle rpc:http://127.0.0.1:18332/rpc -devchain init
 ```
 
-A native header source carries no header fields: the hash of a block by
-height is then the asset API's.
+A native header source carries no header fields to check, so a home
+refuses one unless it is marked `-devchain`; only then is the hash of a
+block by height the devchain's asset API's. A header service is never
+replaced by the node: a header that does not check is an error.
 
 ## Exit codes
 

@@ -39,6 +39,7 @@ const Originator = "borg"
 const (
 	settingsFile = "borg.json"
 	journalFile  = "journal.jsonl"
+	coinsFile    = "fee-coins.jsonl"
 )
 
 // Defaults.
@@ -53,6 +54,7 @@ const (
 type settings struct {
 	Home      string `json:"-"`
 	TakeLease bool   `json:"-"`
+	dir       string // the home, resolved
 	Hall      string `json:"hall,omitempty"`
 	Wallet    string `json:"wallet,omitempty"`
 	Hosts     string `json:"hosts,omitempty"`
@@ -61,6 +63,9 @@ type settings struct {
 	HeaderURL string `json:"header_url,omitempty"`
 	Settle    string `json:"settle,omitempty"`
 	FeeAmount uint64 `json:"fee_amount,omitempty"`
+	// Devchain marks a home on a local devchain: its native header source
+	// is trusted for block hashes through the devchain's asset API.
+	Devchain bool `json:"devchain,omitempty"`
 	Timeout   string `json:"timeout,omitempty"`
 	// Orgs are the organizations this home made, by hall: the origin in
 	// hex.
@@ -79,6 +84,7 @@ func (s *settings) bind(fs *flag.FlagSet) {
 	fs.StringVar(&s.Settle, "settle", "", "nodes a transaction is broadcast to")
 	fs.Uint64Var(&s.FeeAmount, "fee-amount", 0, "satoshis one wallet payment for fees brings in")
 	fs.StringVar(&s.Timeout, "timeout", "", "per request")
+	fs.BoolVar(&s.Devchain, "devchain", false, "a home on a local devchain")
 }
 
 // over is s with every flag given on the command line put over it.
@@ -88,7 +94,7 @@ func (s settings) over(f settings, set map[string]bool) settings {
 		"hosts": func() { s.Hosts = f.Hosts }, "min": func() { s.Min = f.Min },
 		"chain": func() { s.Chain = f.Chain }, "header-url": func() { s.HeaderURL = f.HeaderURL },
 		"settle": func() { s.Settle = f.Settle }, "fee-amount": func() { s.FeeAmount = f.FeeAmount },
-		"timeout": func() { s.Timeout = f.Timeout },
+		"timeout": func() { s.Timeout = f.Timeout }, "devchain": func() { s.Devchain = f.Devchain },
 	}
 	for k, fn := range pick {
 		if set[k] {
@@ -226,9 +232,9 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	if err != nil {
 		return nil, usage("chain: %v", err)
 	}
-	hdr := headerChain{c: hc}
-	if a, ok := chain.Spends.(*nodeapi.Asset); ok {
-		hdr.asset = a // a native header source carries no header fields: the hash by height is the node's
+	hdr, err := newHeaderChain(s, hc, chain)
+	if err != nil {
+		return nil, err
 	}
 	hosts, err := hostclient.Clients(s.hosts(), hostclient.Options{Min: s.Min})
 	if err != nil {
@@ -259,41 +265,65 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	if amount == 0 {
 		amount = defaultFeeAmount
 	}
-	f := &WalletFunder{W: w, Originator: Originator, Amount: amount, Journal: j}
+	f := &WalletFunder{W: w, Originator: Originator, Amount: amount, Journal: j, Coins: filepath.Join(s.dir, coinsFile)}
 	return &backends{w: w, net: n, hosts: hosts, headers: hdr, spends: src, funder: f}, nil
 }
 
-// headerChain is the reader's header chain over a header source; the hash
-// by height comes from the source's header fields, or from the node when
-// the source is native (devchain).
+// headerChain is the reader's header chain over a header source. The hash
+// of a block by height is the source's checked header, and nothing else:
+// a check failure, a transport error or an unknown height is an error. Only
+// a home marked -devchain, whose header source is the native devchain one
+// (no header fields to check), takes the hash from the devchain's asset
+// API, which is the same process as its header source.
 type headerChain struct {
 	c     *headers.Client
-	asset *nodeapi.Asset
+	asset *nodeapi.Asset // set only on a devchain home
+}
+
+// newHeaderChain refuses a native header source outside a devchain home,
+// and a devchain home without a native source and an asset chain view.
+func newHeaderChain(s settings, hc *headers.Client, chain *nodeapi.Sources) (headerChain, error) {
+	kind, _, _, err := headers.Parse(s.HeaderURL)
+	if err != nil {
+		return headerChain{}, usage("header-url: %v", err)
+	}
+	h := headerChain{c: hc}
+	switch {
+	case s.Devchain && kind != headers.Native:
+		return h, usage("-devchain takes the devchain's own header source (a native URL)")
+	case s.Devchain:
+		a, ok := chain.Spends.(*nodeapi.Asset)
+		if !ok {
+			return h, usage("-devchain takes the devchain's asset API as the chain view (asset:URL)")
+		}
+		h.asset = a
+	case kind == headers.Native:
+		return h, usage("header-url %q carries no header fields to check: give a header service, or -devchain for a local devchain", s.HeaderURL)
+	}
+	return h, nil
 }
 
 func (h headerChain) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
 	return h.c.IsValidRootForHeight(ctx, root, height)
 }
 
-func (h headerChain) CurrentHeight(ctx context.Context) (uint32, error) {
-	return h.c.CurrentHeight(ctx)
-}
+func (h headerChain) CurrentHeight(ctx context.Context) (uint32, error) { return h.c.CurrentHeight(ctx) }
 
 func (h headerChain) HashAt(ctx context.Context, height uint32) (chainhash.Hash, error) {
-	hd, err := h.c.HeaderAt(ctx, height)
-	if err == nil {
+	if h.asset == nil {
+		hd, err := h.c.HeaderAt(ctx, height)
+		if err != nil {
+			return chainhash.Hash{}, err
+		}
 		return hd.Hash, nil
 	}
-	if h.asset == nil {
+	s, err := h.asset.HashAtHeight(ctx, height)
+	if err != nil {
 		return chainhash.Hash{}, err
 	}
-	s, aerr := h.asset.HashAtHeight(ctx, height)
-	if aerr != nil {
-		return chainhash.Hash{}, errors.Join(err, aerr)
-	}
-	hh, aerr := chainhash.NewHashFromHex(s)
-	if aerr != nil {
-		return chainhash.Hash{}, aerr
+	hh, err := chainhash.NewHashFromHex(s)
+	if err != nil {
+		return chainhash.Hash{}, err
 	}
 	return *hh, nil
 }
@@ -319,6 +349,7 @@ func (g *global) open(ctx context.Context) (*env, error) {
 		return nil, err
 	}
 	s = s.over(g.flags, g.set)
+	s.dir = dir
 	unlock, err := homelock.Lock(ctx, dir, homelock.Options{TakeLease: s.TakeLease, Override: "-take-lease"})
 	if err != nil {
 		return nil, fmt.Errorf("home %s: %w", dir, err)

@@ -78,6 +78,8 @@ global flags:
   -fee-amount N       satoshis one wallet payment for fees brings in
                       (default 2000)
   -timeout DUR        per request (default 30s)
+  -devchain           a home on a local devchain: its native header source
+                      is trusted through the devchain's asset API
   -v                  verbose
 
 Run 'borg <command> -h' for a command's flags.
