@@ -201,6 +201,40 @@ func TestCommandOnDevchain(t *testing.T) {
 	}
 	run("confirm")
 
+	// D9 kind 1 on real hosts, the blocks held as on the lab: a role
+	// defined, then bound to the group. Each root step waits for its block
+	// before it goes to the hosts, which admit a token only with its own
+	// proof; sent unproven, both refused it as beef (the lab's D9).
+	runWant := func(code int, args ...string) string {
+		t.Helper()
+		c := exec.Command(bin, append([]string{"-home", home}, args...)...)
+		c.Env = []string{"HOME=" + t.TempDir()}
+		out, err := c.CombinedOutput()
+		if c.ProcessState.ExitCode() != code {
+			t.Fatalf("borg %v: %v, want exit %d\n%s", args, err, code, out)
+		}
+		if strings.Contains(string(out), "refused") {
+			t.Fatalf("borg %v: a host refused\n%s", args, out)
+		}
+		return string(out)
+	}
+	chain.SetHold(true)
+	for _, args := range [][]string{
+		{"role", "define", "reader", "-permission", "bsecret/release/*"},
+		{"bind", "reader", "-to", "vault", "-expiry", "720h"},
+	} {
+		if out := runWant(3, args...); !strings.Contains(out, "once it mines") {
+			t.Fatalf("borg %v before its block:\n%s", args, out)
+		}
+		runWant(3, "confirm")
+		chain.Mine()
+		runWant(0, "confirm")
+	}
+	chain.SetHold(false)
+	if out := run("policy", "list"); !strings.Contains(out, "kind 0 role reader") || !strings.Contains(out, "kind 1 role reader") {
+		t.Fatalf("policy list:\n%s", out)
+	}
+
 	// D5 on real hosts: a device paired by its own wallet halts the chain
 	// from its own home; the root resumes past the halt, dropping it.
 	run("device", "pair", "-device-wallet", wallet3)

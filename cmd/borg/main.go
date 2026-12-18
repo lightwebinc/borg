@@ -137,6 +137,19 @@ func refused(format string, args ...any) error {
 	return &exitError{exitRefused, fmt.Sprintf(format, args...)}
 }
 
+// unmined is the message of a token the network took and the hosts get
+// once it mines (engine2.ErrUnmined).
+const unmined = "sent; the hosts take the token once it mines: run borg confirm after the next block"
+
+// sentToken splits SendToken's answer: a token held for its block is
+// sent (wait is set), anything else is err.
+func sentToken(err error) (wait bool, _ error) {
+	if errors.Is(err, engine2.ErrUnmined) {
+		return true, nil
+	}
+	return false, err
+}
+
 func incomplete(format string, args ...any) error {
 	return &exitError{exitIncomplete, fmt.Sprintf(format, args...)}
 }

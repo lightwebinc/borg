@@ -198,34 +198,9 @@ func admitToken(ctx context.Context, w *chaintoken.Wire, tx *transaction.Transac
 	if o.Hall != h.Hall {
 		return ErrWrongHall
 	}
-	if len(tx.Inputs) == 0 {
-		return fmt.Errorf("%w: a token spends", borgrec.ErrShape)
-	}
-	prev := chainhash.Hash(o.Prev)
 	var need []chainhash.Hash
-	switch {
-	case o.Seq == 0:
-		a.Kind = TokFirst
-		need = []chainhash.Hash{source(tx.Inputs[0])}
-	case o.IsRecovery():
-		a.Kind = TokRecovery
-		need = []chainhash.Hash{prev}
-	case o.IsRoot():
-		a.Kind = TokResume
-		anchorIn := 0
-		if source(tx.Inputs[0]) == prev && tx.Inputs[0].SourceTxOutIndex == borgrec.VoutToken {
-			a.Kind, anchorIn = TokRootStep, 1
-		}
-		if anchorIn >= len(tx.Inputs) {
-			return fmt.Errorf("%w: a root step spends an anchor", borgrec.ErrShape)
-		}
-		need = []chainhash.Hash{prev}
-		if anchor := source(tx.Inputs[anchorIn]); anchor != prev {
-			need = append(need, anchor)
-		}
-	default:
-		a.Kind = TokStep
-		need = []chainhash.Hash{prev}
+	if a.Kind, need, err = TokenNeeds(tx, o); err != nil {
+		return err
 	}
 	want := map[chainhash.Hash]bool{chainhash.Hash(a.Txid): true}
 	for _, id := range need {
@@ -283,6 +258,38 @@ func admitToken(ctx context.Context, w *chaintoken.Wire, tx *transaction.Transac
 		}
 	}
 	return nil
+}
+
+// TokenNeeds is the rule a token o in tx is held to, and the transactions
+// that rule reads, which its submission carries besides it, each proven
+// (docs/host.md, "Admission"): a first token's chain tree; a step's and a
+// recovery's parent; a root step's and a resume's parent and, when it is
+// another transaction, the anchor's.
+func TokenNeeds(tx *transaction.Transaction, o *borgrec.Org) (TokenKind, []chainhash.Hash, error) {
+	if len(tx.Inputs) == 0 {
+		return "", nil, fmt.Errorf("%w: a token spends", borgrec.ErrShape)
+	}
+	prev := chainhash.Hash(o.Prev)
+	switch {
+	case o.Seq == 0:
+		return TokFirst, []chainhash.Hash{source(tx.Inputs[0])}, nil
+	case o.IsRecovery():
+		return TokRecovery, []chainhash.Hash{prev}, nil
+	case o.IsRoot():
+		kind, anchorIn := TokResume, 0
+		if source(tx.Inputs[0]) == prev && tx.Inputs[0].SourceTxOutIndex == borgrec.VoutToken {
+			kind, anchorIn = TokRootStep, 1
+		}
+		if anchorIn >= len(tx.Inputs) {
+			return "", nil, fmt.Errorf("%w: a root step spends an anchor", borgrec.ErrShape)
+		}
+		need := []chainhash.Hash{prev}
+		if anchor := source(tx.Inputs[anchorIn]); anchor != prev {
+			need = append(need, anchor)
+		}
+		return kind, need, nil
+	}
+	return TokStep, []chainhash.Hash{prev}, nil
 }
 
 // admitCarrier is a carrier: the shape of the submission, borgrec's

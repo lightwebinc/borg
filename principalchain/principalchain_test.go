@@ -113,10 +113,9 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 func (x *world) Submit(_ context.Context, _ string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if tx.LockTime == borgrec.CarrierLockTime {
-		if err := x.w.Submit(tx, sources...); err != nil {
-			return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
-		}
+	// a token too: the hosts take it only mined (readertest.World.Submit)
+	if err := x.w.Submit(tx, sources...); err != nil {
+		return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
 	}
 	x.sync()
 	return nil

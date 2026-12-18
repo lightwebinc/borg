@@ -58,7 +58,8 @@ func parseTxid(s string) ([32]byte, error) {
 // sendSpecial sends a resume or a recovery: tokens that do not spend the
 // tip's token output.
 func (o *op) sendSpecial(ctx context.Context, tx *transaction.Transaction, rec *borgrec.Org, sources ...*transaction.Transaction) error {
-	if err := o.e.e.SendToken(ctx, o.hall, o.origin, tx, sources...); err != nil {
+	wait, err := sentToken(o.e.e.SendToken(ctx, o.hall, o.origin, tx, sources...))
+	if err != nil {
 		return err
 	}
 	for _, n := range o.notes {
@@ -66,7 +67,12 @@ func (o *op) sendSpecial(ctx context.Context, tx *transaction.Transaction, rec *
 	}
 	_, _ = fmt.Fprintf(o.e.stdout, "token    %s (seq %d)\n", tx.TxID(), rec.Seq)
 	if o.after != nil {
-		return o.after()
+		if err := o.after(); err != nil {
+			return err
+		}
+	}
+	if wait {
+		return incomplete(unmined)
 	}
 	return nil
 }

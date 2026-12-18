@@ -21,6 +21,7 @@ import (
 	"github.com/lightwebinc/bcommon/pushdrop"
 
 	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/index"
 	"github.com/lightwebinc/borg/reader"
 )
 
@@ -100,17 +101,23 @@ func (w *World) Publish(c, tree *transaction.Transaction) [32]byte {
 	return id
 }
 
-// ErrBEEF is a carrier submission that is not exactly what the hosts
-// admit (docs/host.md): its funding tree, and for a group record past
-// gseq 0 also its predecessor carrier and that one's tree.
+// ErrBEEF is a submission that is not exactly what the hosts admit
+// (docs/host.md): a carrier with its funding tree, and for a group record
+// past gseq 0 also its predecessor carrier and that one's tree; a token
+// mined, with the transactions its rule reads, each mined.
 var ErrBEEF = errors.New("readertest: beef")
 
-// Submit is a carrier submission as a v2 host takes it: c with sources,
-// exactly the transactions admission needs, the carriers unproven
-// (ErrBEEF otherwise), then
-// published. A predecessor must be a carrier the world holds, or one
-// among the sources.
+// Submit is a submission as a v2 host takes it: c with sources, exactly
+// the transactions admission needs, else ErrBEEF. A carrier and its
+// predecessor go unproven, then the carrier is published; a predecessor
+// must be a carrier the world holds, or one among the sources. A token
+// and every source must be mined in the world, as the host wants each
+// proven (index.TokenNeeds names them): a token sent before its block is
+// refused here as the hosts refuse it.
 func (w *World) Submit(c *transaction.Transaction, sources ...*transaction.Transaction) error {
+	if c.LockTime != borgrec.CarrierLockTime {
+		return w.submitToken(c, sources)
+	}
 	if len(c.Inputs) != 1 || c.Inputs[0].SourceTXID == nil {
 		return fmt.Errorf("%w: a carrier has one input", ErrBEEF)
 	}
@@ -150,6 +157,43 @@ func (w *World) Submit(c *transaction.Transaction, sources ...*transaction.Trans
 		}
 	}
 	w.Publish(c, by[treeID])
+	return nil
+}
+
+// submitToken holds a token submission to the host's token shape: the
+// token and the transactions its rule reads, each once and each mined.
+func (w *World) submitToken(t *transaction.Transaction, sources []*transaction.Transaction) error {
+	tok, err := borgrec.ReadToken(t)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBEEF, err)
+	}
+	_, need, err := index.TokenNeeds(t, tok.Org)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBEEF, err)
+	}
+	want := map[chainhash.Hash]bool{}
+	for _, id := range need {
+		want[id] = true
+	}
+	got := map[chainhash.Hash]bool{}
+	for _, s := range sources {
+		id := *s.TxID()
+		if got[id] {
+			continue // a source given twice goes once (netadapter merges)
+		}
+		got[id] = true
+		if !want[id] {
+			return fmt.Errorf("%w: %s is not needed", ErrBEEF, id)
+		}
+	}
+	if len(got) != len(want) {
+		return fmt.Errorf("%w: %d transactions, the token needs %d", ErrBEEF, len(got), len(want))
+	}
+	for _, id := range append([]chainhash.Hash{*t.TxID()}, need...) {
+		if _, mined := w.heights[[32]byte(id)]; !mined {
+			return fmt.Errorf("%w: %s unproven, and a token's submission carries every transaction proven", ErrBEEF, id)
+		}
+	}
 	return nil
 }
 

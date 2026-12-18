@@ -210,7 +210,8 @@ func (o *op) send(ctx context.Context, rec *borgrec.Org, tip, anchor *transactio
 	if err != nil {
 		return err
 	}
-	if err := o.e.e.SendToken(ctx, o.hall, o.origin, tx, tip, anchor); err != nil {
+	wait, err := sentToken(o.e.e.SendToken(ctx, o.hall, o.origin, tx, tip, anchor))
+	if err != nil {
 		return err
 	}
 	for _, n := range o.notes {
@@ -224,6 +225,9 @@ func (o *op) send(ctx context.Context, rec *borgrec.Org, tip, anchor *transactio
 	}
 	if o.pending {
 		return incomplete("sent; a carrier waits for its funding tree to mine: run borg confirm after the next block")
+	}
+	if wait {
+		return incomplete(unmined)
 	}
 	return nil
 }
@@ -534,7 +538,7 @@ func cmdOrgCreate(ctx context.Context, g *global, args []string) error {
 	if err := e.keep(hall, origin); err != nil {
 		return err
 	}
-	if err := e.e.SendToken(ctx, hall, origin, first, ctree); err != nil && !errors.Is(err, engine2.ErrUnsent) {
+	if err := e.e.SendToken(ctx, hall, origin, first, ctree); err != nil && !errors.Is(err, engine2.ErrUnsent) && !errors.Is(err, engine2.ErrUnmined) {
 		return err
 	} else if unsent == nil {
 		unsent = err

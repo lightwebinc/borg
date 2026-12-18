@@ -60,6 +60,12 @@ var ErrRefused = errors.New("engine2: refused for good")
 // sent: the hosts would refuse it for a parent they have not seen.
 var ErrPending = errors.New("engine2: waiting for the funding tree")
 
+// ErrUnmined is a token broadcast and held back from the hosts until it
+// mines: a host admits a token only with its own proof (docs/host.md, the
+// token BEEF carries every transaction proven), and refuses it unproven as
+// beef. Confirm sends it once it is mined.
+var ErrUnmined = errors.New("engine2: the hosts take a token once it mines")
+
 // ErrUnsent is a journaled transaction no broadcaster took this time, for
 // a passing reason (a node that has not seen its parent yet, a busy or
 // unreachable node): it stays in the journal and the next confirm sends
@@ -205,6 +211,17 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 		}
 		if err := e.markBroadcast(ctx, id, state2.Broadcast); err != nil {
 			return err
+		}
+	}
+	if ent.Hall != "" && ent.Kind == state2.KindToken && ent.Status != state2.Mined {
+		// a token goes to the hosts with its own proof, so not before its
+		// block: sent unproven, every host refuses it as beef
+		st, err := e.Net.Status(ctx, *tx.TxID())
+		if err != nil {
+			return fmt.Errorf("engine2: token %s: %w: %w", id, ErrUnmined, err)
+		}
+		if !st.Mined {
+			return fmt.Errorf("engine2: token %s: %w", id, ErrUnmined)
 		}
 	}
 	if ent.Hall != "" {
@@ -567,7 +584,7 @@ func (e *Engine) Resend(ctx context.Context) error {
 				continue
 			}
 			if err := e.settle(ctx, cur, tx, srcs...); err != nil {
-				if errors.Is(err, ErrRefused) || errors.Is(err, ErrPending) {
+				if errors.Is(err, ErrRefused) || errors.Is(err, ErrPending) || errors.Is(err, ErrUnmined) {
 					void = append(void, err)
 					continue
 				}
