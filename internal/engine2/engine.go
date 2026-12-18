@@ -199,7 +199,7 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 				if cerr == nil && conflict {
 					return e.resolve(ctx, ent, tx, fmt.Errorf("%w: %w: input spent by %s", ErrRefused, err, by))
 				}
-				return fmt.Errorf("%w: %w", ErrUnsent, err)
+				return e.unsent(ctx, ent, id, err)
 			}
 			st, serr := e.Net.Status(ctx, *tx.TxID())
 			if serr != nil {
@@ -241,6 +241,41 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 		}
 	}
 	return e.hosted(id, ent.Status, "")
+}
+
+// unsent answers a built entry no node took this time, for a passing
+// reason. The first such answer starts its clock at the tip; once no node
+// has taken it for RebroadcastAfter blocks (the clock Confirm gives a
+// dropped broadcast) it is void, with a notice: an input that never
+// arrives (a fee coin the wallet never sent on) or a spend no node will
+// name would otherwise keep it, and every entry behind it, waiting for
+// ever. What spends it is void after it (sweep), a carrier's reservation
+// is given back with the carrier, and a fee coin it spent is free again.
+func (e *Engine) unsent(ctx context.Context, ent state2.Entry, id string, cause error) error {
+	err := fmt.Errorf("%w: %w", ErrUnsent, cause)
+	tip, ok := e.tip(ctx)
+	// send passes the entry as given, before the journal set it built
+	if !ok || (ent.Status != state2.Built && ent.Status != "") {
+		return err
+	}
+	if ent.At == 0 {
+		if merr := e.J.MarkAt(id, state2.Built, tip); merr != nil {
+			return merr
+		}
+		return err
+	}
+	if tip < ent.At+e.after() {
+		return err
+	}
+	return e.void(ctx, ent, id, fmt.Errorf("%w: no node took it in %d blocks: %w", ErrRefused, tip-ent.At, cause))
+}
+
+// after is RebroadcastAfter, 6 when unset.
+func (e *Engine) after() uint32 {
+	if e.RebroadcastAfter == 0 {
+		return 6
+	}
+	return e.RebroadcastAfter
 }
 
 // hosted records that the hosts took id (or refused it for good, note): a
@@ -447,10 +482,7 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 		return 0, ErrNoNet
 	}
 	tip, haveTip := e.tip(ctx)
-	after := e.RebroadcastAfter
-	if after == 0 {
-		after = 6
-	}
+	after := e.after()
 	mined := 0
 	var errs []error
 	pending, err := e.sweep(ctx)
