@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/borg/borgrec"
@@ -17,26 +18,33 @@ import (
 
 // Net sends what the engine builds. Broadcast gives a mineable
 // transaction (a tree, a token) to the network; Submit gives a token or a
-// carrier, with what it spends, to the hall's hosts.
+// carrier, with what it spends, to the hall's hosts; Known asks the
+// network whether it already has a transaction (in a block or waiting
+// for one).
 //
-// An error that wraps ErrRefused is final: sending the same bytes again
-// can never succeed (a double spend, a refusal by the contract). Any other
-// error is taken as passing (the network or a host down) and the entry
-// stays to be sent again.
+// An error that wraps ErrRefused is final for those bytes. The engine
+// still trusts only the chain: a refused broadcast voids an entry only
+// when Known says the network does not have it (a token already mined
+// answers "inputs spent" to a second broadcast). A host's refusal never
+// voids a transaction the network took. Any other error is taken as
+// passing and the entry stays to be sent again.
 type Net interface {
 	Broadcast(ctx context.Context, tx *transaction.Transaction) error
 	Submit(ctx context.Context, hall string, tx *transaction.Transaction, sources ...*transaction.Transaction) error
+	Known(ctx context.Context, txid chainhash.Hash) (bool, error)
 }
 
 // ErrRefused marks a final refusal from Net.
 var ErrRefused = errors.New("engine2: refused for good")
 
 // Notice is something the engine did on its own that its caller should
-// see: an entry made void.
+// see: an entry made void, or a transaction the network took and the
+// hosts refused (Hosts).
 type Notice struct {
-	Txid string
-	Kind string
-	Err  error
+	Txid  string
+	Kind  string
+	Err   error
+	Hosts bool
 }
 
 // Engine builds, journals and sends.
@@ -79,35 +87,61 @@ func (e *Engine) send(ctx context.Context, ent state2.Entry, tx *transaction.Tra
 	return e.settle(ctx, ent, tx, sources...)
 }
 
-// settle delivers one entry and records the outcome.
+// settle delivers one entry and records the outcome. A mineable entry is
+// broadcast unless the journal says the network already took it; then it
+// goes to the hosts. A refused broadcast voids it only when the network
+// does not know it. A host refusal of a broadcast transaction is noticed,
+// and the entry is marked sent: it is on the chain whatever the hosts say.
+// A carrier is never broadcast; the hosts' refusal voids it.
 func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
-	err := e.deliver(ctx, ent, tx, sources...)
-	if err == nil {
-		return e.J.Mark(tx.TxID().String(), state2.Sent, 0)
-	}
-	if errors.Is(err, ErrRefused) {
-		if merr := e.J.MarkNote(tx.TxID().String(), state2.Void, 0, err.Error()); merr != nil {
-			return merr
-		}
-		if e.Notify != nil {
-			e.Notify(Notice{Txid: tx.TxID().String(), Kind: ent.Kind, Err: err})
-		}
-	}
-	return err
-}
-
-func (e *Engine) deliver(ctx context.Context, ent state2.Entry, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
-	if ent.Kind != state2.KindCarrier {
+	id := tx.TxID().String()
+	if ent.Kind != state2.KindCarrier && ent.Status != state2.Broadcast {
 		if err := e.Net.Broadcast(ctx, tx); err != nil {
-			return fmt.Errorf("engine2: broadcast %s: %w", tx.TxID(), err)
+			err = fmt.Errorf("engine2: broadcast %s: %w", id, err)
+			if !errors.Is(err, ErrRefused) {
+				return err
+			}
+			known, kerr := e.Net.Known(ctx, *tx.TxID())
+			if kerr != nil {
+				return errors.Join(err, fmt.Errorf("engine2: is %s known: %w", id, kerr))
+			}
+			if !known {
+				return e.void(ent, id, err)
+			}
+		}
+		if err := e.J.Mark(id, state2.Broadcast, 0); err != nil {
+			return err
 		}
 	}
 	if ent.Hall != "" {
 		if err := e.Net.Submit(ctx, ent.Hall, tx, sources...); err != nil {
-			return fmt.Errorf("engine2: submit %s: %w", tx.TxID(), err)
+			err = fmt.Errorf("engine2: submit %s: %w", id, err)
+			if !errors.Is(err, ErrRefused) {
+				return err
+			}
+			if ent.Kind == state2.KindCarrier {
+				return e.void(ent, id, err)
+			}
+			if merr := e.J.MarkNote(id, state2.Sent, 0, err.Error()); merr != nil {
+				return merr
+			}
+			if e.Notify != nil {
+				e.Notify(Notice{Txid: id, Kind: ent.Kind, Err: err, Hosts: true})
+			}
+			return nil
 		}
 	}
-	return nil
+	return e.J.Mark(id, state2.Sent, 0)
+}
+
+func (e *Engine) void(ent state2.Entry, id string, err error) error {
+	if merr := e.J.MarkNote(id, state2.Void, 0, err.Error()); merr != nil {
+		return merr
+	}
+	if e.Notify != nil {
+		e.Notify(Notice{Txid: id, Kind: ent.Kind, Err: err})
+	}
+	return err
 }
 
 // Resend sends every transaction journaled and not known sent, in journal
@@ -229,25 +263,35 @@ func (e *Engine) Publish(ctx context.Context, hall string, origin [borgrec.Origi
 	return tx, tree, err
 }
 
-// PublishOn is Publish on the output NextOutput reserved.
+// PublishOn is Publish on the output NextOutput reserved. The carrier's
+// journal entry is what consumes the reservation.
 func (e *Engine) PublishOn(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, issuer *Keys, rec []byte, tree *transaction.Transaction, vout uint32) (*transaction.Transaction, error) {
+	if e.Net == nil {
+		return nil, ErrNoNet
+	}
 	tid := tree.TxID().String()
+	v := vout
+	ent := state2.Entry{Kind: state2.KindCarrier, Hall: hall, Origin: originHex(origin), Issuer: hex.EncodeToString(issuer.Pub()), Tree: tid, Vout: &v, Sources: hexes([]*transaction.Transaction{tree})}
 	e.mu.Lock()
 	if !e.J.Reserved(tid, vout) {
 		e.mu.Unlock()
 		return nil, ErrNotReserved
 	}
 	tx, err := Carrier(ctx, issuer, rec, tree, vout)
-	if err != nil {
-		e.mu.Unlock()
-		return nil, err
-	}
-	if err := e.J.Mark(state2.ReserveID(tid, vout), state2.Sent, 0); err != nil {
-		e.mu.Unlock()
-		return nil, err
+	if err == nil {
+		err = e.J.Add(ent, tx)
 	}
 	e.mu.Unlock()
-	v := vout
-	ent := state2.Entry{Kind: state2.KindCarrier, Hall: hall, Origin: originHex(origin), Issuer: hex.EncodeToString(issuer.Pub()), Tree: tid, Vout: &v}
-	return tx, e.send(ctx, ent, tx, tree)
+	if err != nil {
+		return nil, err
+	}
+	ent.Status = state2.Built
+	return tx, e.settle(ctx, ent, tx, tree)
+}
+
+// Release gives back an output NextOutput reserved and no carrier took.
+func (e *Engine) Release(tree *transaction.Transaction, vout uint32, why string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.J.Release(tree.TxID().String(), vout, why)
 }

@@ -194,7 +194,11 @@ func (b *Builder) spend(ctx context.Context, ins []mint.Input, outs []*transacti
 			return nil, err
 		}
 		tx.Inputs[i].UnlockingScript = us
-		tx.Inputs[i].UnlockingScriptTemplate = &signer
+	}
+	// The transaction is final: no template stays on it, so a later Sign
+	// cannot ask a wallet again.
+	for _, in := range tx.Inputs {
+		in.UnlockingScriptTemplate = nil
 	}
 	return tx, nil
 }

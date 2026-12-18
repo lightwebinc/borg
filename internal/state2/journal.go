@@ -31,10 +31,11 @@ const (
 
 // Statuses, in order.
 const (
-	Built = "built" // journaled, not yet known to be sent
-	Sent  = "sent"  // the network or the hosts took it
-	Mined = "mined" // in a block
-	Void  = "void"  // will never count (spent elsewhere, refused)
+	Built     = "built"     // journaled, not yet known to be sent
+	Broadcast = "broadcast" // the network took it; the hosts not yet
+	Sent      = "sent"      // the network and the hosts took it
+	Mined     = "mined"     // in a block
+	Void      = "void"      // will never count (spent elsewhere, refused)
 )
 
 // Entry is one journaled transaction.
@@ -211,7 +212,7 @@ func (j *Journal) Reserve(issuer, tree string, vout uint32) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	id := ReserveID(tree, vout)
-	if _, ok := j.txs[id]; ok {
+	if e, ok := j.txs[id]; ok && e.Status != Void {
 		return fmt.Errorf("state2: %s:%d is already reserved", tree, vout)
 	}
 	for _, e := range j.txs {
@@ -223,12 +224,29 @@ func (j *Journal) Reserve(issuer, tree string, vout uint32) error {
 	return j.append(Entry{Kind: KindReserve, Issuer: issuer, Tree: tree, Vout: &v, Txid: id, Status: Built})
 }
 
-// Reserved reports a reservation of tree:vout no carrier has taken yet.
+// Reserved reports a reservation of tree:vout that is not released and
+// that no carrier has taken: the carrier's own entry consumes it.
 func (j *Journal) Reserved(tree string, vout uint32) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	e, ok := j.txs[ReserveID(tree, vout)]
-	return ok && e.Status == Built
+	if !ok || e.Status != Built {
+		return false
+	}
+	for _, c := range j.txs {
+		if c.Kind == KindCarrier && c.Tree == tree && c.Vout != nil && *c.Vout == vout {
+			return false
+		}
+	}
+	return true
+}
+
+// Release gives a reserved output back, unless a carrier has taken it.
+func (j *Journal) Release(tree string, vout uint32, note string) error {
+	if !j.Reserved(tree, vout) {
+		return fmt.Errorf("state2: %s:%d is not reserved, or a carrier took it", tree, vout)
+	}
+	return j.MarkNote(ReserveID(tree, vout), Void, 0, note)
 }
 
 // Get is the journaled entry and its transaction.
@@ -262,7 +280,7 @@ func (j *Journal) List(keep func(Entry) bool) []Entry {
 // Unsent is every transaction built and not known sent, in journal order:
 // what to send again after a crash.
 func (j *Journal) Unsent() []Entry {
-	return j.List(func(e Entry) bool { return e.Status == Built && e.Kind != KindReserve })
+	return j.List(func(e Entry) bool { return (e.Status == Built || e.Status == Broadcast) && e.Kind != KindReserve })
 }
 
 // Spine is a chain's tokens in journal order, void ones left out.

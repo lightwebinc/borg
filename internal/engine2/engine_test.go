@@ -60,6 +60,11 @@ func (d *dev) Submit(_ context.Context, _ string, tx *transaction.Transaction, s
 	return nil
 }
 
+func (d *dev) Known(_ context.Context, id chainhash.Hash) (bool, error) {
+	_, ok := d.trees[[32]byte(id)]
+	return ok, nil
+}
+
 // coins is a funder of P2PKH coins of 100,000 satoshis under one key.
 type coins struct {
 	k *ec.PrivateKey
@@ -594,19 +599,28 @@ func TestReserve(t *testing.T) {
 // refusing is a network that refuses some transactions for good.
 type refusing struct {
 	*dev
-	refuse map[string]bool
-	subs   map[string]int
+	refuse     map[string]bool // broadcasts refused for good
+	hostRefuse map[string]bool // submissions refused for good
+	subs       map[string]int
 }
 
+// Broadcast refuses what refuse names, and anything already mined (its
+// inputs are spent), as a node does.
 func (r *refusing) Broadcast(ctx context.Context, tx *transaction.Transaction) error {
 	if r.refuse[tx.TxID().String()] {
 		return fmt.Errorf("double spend: %w", ErrRefused)
+	}
+	if _, ok := r.trees[borgrec.Txid(tx)]; ok {
+		return fmt.Errorf("inputs spent: %w", ErrRefused)
 	}
 	return r.dev.Broadcast(ctx, tx)
 }
 
 func (r *refusing) Submit(ctx context.Context, h string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	r.subs[tx.TxID().String()] = len(sources)
+	if r.hostRefuse[tx.TxID().String()] {
+		return fmt.Errorf("host: refused: %w", ErrRefused)
+	}
 	return r.dev.Submit(ctx, h, tx, sources...)
 }
 
@@ -648,7 +662,7 @@ func TestResendVoidsRefusedAndKeepsSources(t *testing.T) {
 		t.Fatal("sent while down")
 	}
 	d.fail = nil
-	r := &refusing{dev: d, refuse: map[string]bool{bad.TxID().String(): true}, subs: map[string]int{}}
+	r := &refusing{dev: d, refuse: map[string]bool{bad.TxID().String(): true}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
 	e.Net = r
 	if err := e.Resend(ctx); !errors.Is(err, ErrRefused) {
 		t.Fatalf("resend: %v, want the refusal reported", err)
@@ -840,4 +854,149 @@ func apply(t *testing.T, l Lists, o *borgrec.Org, st [4]borgrec.State) [4]borgre
 		t.Fatal(err)
 	}
 	return after
+}
+
+// firstToken is a chain tree and its first token, built and not sent.
+func firstToken(ctx context.Context, t *testing.T, e *Engine) (*transaction.Transaction, *transaction.Transaction, [borgrec.OriginLen]byte) {
+	t.Helper()
+	root := keys(t, 1)
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Created: 1798761600, Origin: origin}.Org()
+	apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
+	first, err := e.First(ctx, root, ctree, 0, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctree, first, origin
+}
+
+// TestHostRefusalNeverVoidsBroadcast: the network takes a token and the
+// hosts refuse it for good: the token stays (sent, with a note and a
+// notice), never void.
+func TestHostRefusalNeverVoidsBroadcast(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	ctree, first, origin := firstToken(ctx, t, e)
+	e.Net = &refusing{dev: d, refuse: map[string]bool{}, hostRefuse: map[string]bool{first.TxID().String(): true}, subs: map[string]int{}}
+	if err := e.SendToken(ctx, hall, origin, first, ctree); err != nil {
+		t.Fatalf("a host refusal failed the send: %v", err)
+	}
+	en, _, _ := e.J.Get(first.TxID().String())
+	if en.Status != state2.Sent || en.Note == "" {
+		t.Fatalf("entry %+v, want sent with a note", en)
+	}
+	if len(notes) != 1 || !notes[0].Hosts {
+		t.Fatalf("notices %v, want one host notice", notes)
+	}
+	if _, ok := d.trees[borgrec.Txid(first)]; !ok {
+		t.Fatal("the token was not broadcast")
+	}
+}
+
+// TestResendOfMinedToken: the network took a token and the process died
+// before the journal said so; the resend's broadcast is refused (its
+// inputs are spent) and the network knows the txid, so it is not void.
+func TestResendOfMinedToken(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	var notes []Notice
+	e.Notify = func(n Notice) { notes = append(notes, n) }
+	ctree, first, origin := firstToken(ctx, t, e)
+	if err := e.J.Add(state2.Entry{Kind: state2.KindToken, Hall: hall, Origin: originHex(origin), Sources: hexes([]*transaction.Transaction{ctree})}, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Broadcast(ctx, first); err != nil { // the crash: sent, not marked
+		t.Fatal(err)
+	}
+	r := &refusing{dev: d, refuse: map[string]bool{}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
+	e.Net = r
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend of a mined token: %v", err)
+	}
+	en, _, _ := e.J.Get(first.TxID().String())
+	if en.Status != state2.Sent {
+		t.Fatalf("entry %+v, want sent", en)
+	}
+	if len(notes) != 0 {
+		t.Fatalf("notices %v for a token the chain has", notes)
+	}
+	if r.subs[first.TxID().String()] != 1 {
+		t.Fatal("the hosts did not get the mined token")
+	}
+}
+
+// TestBroadcastThenHostsDown: the network takes a token and the hosts are
+// down: the next resend goes to the hosts only, never to the network.
+func TestBroadcastThenHostsDown(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	ctree, first, origin := firstToken(ctx, t, e)
+	down := &hostsDown{dev: d}
+	e.Net = down
+	if err := e.SendToken(ctx, hall, origin, first, ctree); err == nil {
+		t.Fatal("hosts down, and the send succeeded")
+	}
+	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Broadcast {
+		t.Fatalf("entry %+v, want broadcast", en)
+	}
+	e.Net = d
+	before := d.sent
+	if err := e.Resend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d.sent != before {
+		t.Fatal("the resend broadcast a token the network had")
+	}
+	if en, _, _ := e.J.Get(first.TxID().String()); en.Status != state2.Sent {
+		t.Fatalf("entry %+v, want sent", en)
+	}
+}
+
+type hostsDown struct{ *dev }
+
+func (h *hostsDown) Submit(context.Context, string, *transaction.Transaction, ...*transaction.Transaction) error {
+	return errors.New("hosts down")
+}
+
+// TestRelease: a released output is offered again; a taken one cannot be
+// released; no template stays on a built transaction.
+func TestRelease(t *testing.T) {
+	ctx := context.Background()
+	e := newEngine(t, newDev())
+	iss := keys(t, 7)
+	tr, v, err := e.NextOutput(ctx, iss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Release(tr, v, "grant abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	tr2, v2, err := e.NextOutput(ctx, iss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if borgrec.Txid(tr2) != borgrec.Txid(tr) || v2 != v {
+		t.Fatalf("released %s:%d, then offered %s:%d", tr.TxID(), v, tr2.TxID(), v2)
+	}
+	if _, err := e.PublishOn(ctx, hall, [borgrec.OriginLen]byte{}, iss, policy(t, iss, 1), tr2, v2); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Release(tr2, v2, "late"); err == nil {
+		t.Fatal("released an output a carrier took")
+	}
+	_, first, _ := firstToken(ctx, t, e)
+	for i, in := range first.Inputs {
+		if in.UnlockingScriptTemplate != nil {
+			t.Fatalf("input %d keeps a template", i)
+		}
+	}
 }

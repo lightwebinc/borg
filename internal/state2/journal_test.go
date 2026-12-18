@@ -111,3 +111,35 @@ func TestUsedVouts(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// TestReleaseAndReserveAgain: a released output can be reserved again; a
+// carrier's entry consumes a reservation, which then cannot be released.
+func TestReleaseAndReserveAgain(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "j"))
+	defer func() { _ = j.Close() }()
+	if err := j.Reserve("i", "t", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Reserve("i", "t", 0); err == nil {
+		t.Fatal("reserved twice")
+	}
+	if err := j.Release("t", 0, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if j.Reserved("t", 0) || len(j.UsedVouts("t")) != 0 {
+		t.Fatal("a released output still held")
+	}
+	if err := j.Reserve("i", "t", 0); err != nil {
+		t.Fatalf("reserve after release: %v", err)
+	}
+	v := uint32(0)
+	if err := j.Add(Entry{Kind: KindCarrier, Tree: "t", Vout: &v}, tx(99)); err != nil {
+		t.Fatal(err)
+	}
+	if j.Reserved("t", 0) {
+		t.Fatal("a reservation a carrier took is still open")
+	}
+	if err := j.Release("t", 0, "late"); err == nil {
+		t.Fatal("released an output a carrier took")
+	}
+}
