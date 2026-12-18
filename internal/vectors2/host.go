@@ -357,6 +357,22 @@ func (h *Host) questions(origin [borgrec.OriginLen]byte) {
 	q("limit-above-the-bound", "", base("path", map[string]any{"limit": index.MaxPath + 1}), "question")
 	q("origin-missing", "", map[string]any{"class": "org", "hall": Hall}, "question")
 	q("bad-hall", "", map[string]any{"class": "org", "hall": "Not_A_Hall", "origin": o}, "question")
+	// One question has one spelling.
+	qr := func(name, note, raw string) {
+		h.Questions = append(h.Questions, HostQuestion{Name: name, Note: note, Query: raw, Want: "question"})
+	}
+	head := `"class":"org","hall":"` + Hall + `"`
+	qr("field-name-upper-case", "field names are exact and lowercase", `{"CLASS":"org","hall":"`+Hall+`","origin":"`+o+`"}`)
+	qr("field-name-mixed-case", "", `{`+head+`,"Origin":"`+o+`"}`)
+	qr("field-twice", "a field given twice, even with one value", `{`+head+`,"origin":"`+o+`","origin":"`+o+`"}`)
+	qr("field-not-taken-empty", "a field the class does not take, even empty", `{`+head+`,"origin":"`+o+`","key":""}`)
+	qr("field-null", "a field is a string or absent, never null", `{`+head+`,"origin":"`+o+`","token":null}`)
+	qr("origin-not-a-string", "", `{`+head+`,"origin":7}`)
+	qr("limit-0", "limit is absent or at least 1", `{"class":"path","hall":"`+Hall+`","origin":"`+o+`","limit":0}`)
+	qr("limit-not-an-integer", "", `{"class":"path","hall":"`+Hall+`","origin":"`+o+`","limit":1.5}`)
+	qr("limit-a-string", "", `{"class":"path","hall":"`+Hall+`","origin":"`+o+`","limit":"2"}`)
+	qr("token-empty", "a field taken but empty is not the field absent", `{"class":"path","hall":"`+Hall+`","origin":"`+o+`","token":""}`)
+	qr("not-an-object", "", `["org"]`)
 }
 
 func txidOf(tx *transaction.Transaction) ([]byte, error) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/lightwebinc/borg/borgrec"
@@ -83,14 +84,13 @@ func lowerHex(s string, n int) ([]byte, bool) {
 // ParseQuestion reads a query: one JSON object, the fields its class
 // takes and no other.
 func ParseQuestion(raw []byte) (*Parsed, error) {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	var q Question
-	if err := d.Decode(&q); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrQuestion, err)
+	present, err := scanQuestion(raw)
+	if err != nil {
+		return nil, err
 	}
-	if d.More() {
-		return nil, fmt.Errorf("%w: more than one value", ErrQuestion)
+	var q Question
+	if err := json.Unmarshal(raw, &q); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrQuestion, err)
 	}
 	p := &Parsed{Question: q}
 	if borgrec.CheckHall(q.Hall) != nil {
@@ -116,10 +116,8 @@ func ParseQuestion(raw []byte) (*Parsed, error) {
 	default:
 		return nil, fmt.Errorf("%w: class %q", ErrQuestion, q.Class)
 	}
-	given := map[string]bool{"origin": q.Origin != "", "key": q.Key != "", "commitment": q.Commitment != "", "group": q.Group != "",
-		"set": q.Set != "", "token": q.Token != "", "after": q.After != "", "limit": q.Limit != 0}
-	for f, set := range given {
-		if set && !takes[f] {
+	for f := range present {
+		if f != "class" && f != "hall" && !takes[f] {
 			return nil, fmt.Errorf("%w: %s does not take %s", ErrQuestion, q.Class, f)
 		}
 	}
@@ -162,10 +160,10 @@ func ParseQuestion(raw []byte) (*Parsed, error) {
 			return nil, fmt.Errorf("%w: set", ErrQuestion)
 		}
 	}
-	if q.Class == ClassToken && q.Token == "" {
+	if q.Class == ClassToken && !present["token"] {
 		return nil, fmt.Errorf("%w: token", ErrQuestion)
 	}
-	if q.Token != "" {
+	if present["token"] {
 		b, ok := lowerHex(q.Token, 32)
 		if !ok {
 			return nil, fmt.Errorf("%w: token", ErrQuestion)
@@ -173,7 +171,7 @@ func ParseQuestion(raw []byte) (*Parsed, error) {
 		copy(p.Token[:], b)
 		p.HasToken = true
 	}
-	if q.After != "" {
+	if present["after"] {
 		b, ok := lowerHex(q.After, 32)
 		if !ok {
 			return nil, fmt.Errorf("%w: after", ErrQuestion)
@@ -185,7 +183,7 @@ func ParseQuestion(raw []byte) (*Parsed, error) {
 	if q.Class == ClassSet {
 		most = MaxEntries
 	}
-	if q.Limit < 0 || q.Limit > most {
+	if present["limit"] && (q.Limit < 1 || q.Limit > most) {
 		return nil, fmt.Errorf("%w: limit", ErrQuestion)
 	}
 	return p, nil
@@ -425,4 +423,55 @@ func (ix *Index) answerSet(p *Parsed, v *View) *Answer {
 		out.Entries = append(out.Entries, SetEntry{Commitment: hx(e.Commitment[:]), Qualifier: hx(e.Qualifier), Status: st})
 	}
 	return &Answer{Result: out}
+}
+
+// questionFields are the field names of a question, each spelled exactly
+// so: one question has one spelling.
+var questionFields = map[string]bool{"class": true, "hall": true, "origin": true, "key": true, "commitment": true,
+	"group": true, "set": true, "token": true, "after": true, "limit": true}
+
+// scanQuestion holds raw to the one spelling of a question: one JSON object
+// whose keys are exact, lowercase field names, each at most once, every
+// value a string except limit, an integer; nothing after the object. It
+// returns the fields present, whatever their value.
+func scanQuestion(raw []byte) (map[string]bool, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, fmt.Errorf("%w: not one object", ErrQuestion)
+	}
+	present := map[string]bool{}
+	for d.More() {
+		t, err := d.Token()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrQuestion, err)
+		}
+		k, _ := t.(string)
+		if !questionFields[k] {
+			return nil, fmt.Errorf("%w: unknown field %q", ErrQuestion, k)
+		}
+		if present[k] {
+			return nil, fmt.Errorf("%w: %s twice", ErrQuestion, k)
+		}
+		present[k] = true
+		v, err := d.Token()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrQuestion, err)
+		}
+		if k == "limit" {
+			n, ok := v.(json.Number)
+			if _, err := n.Int64(); !ok || err != nil {
+				return nil, fmt.Errorf("%w: limit is not an integer", ErrQuestion)
+			}
+		} else if _, ok := v.(string); !ok {
+			return nil, fmt.Errorf("%w: %s is not a string", ErrQuestion, k)
+		}
+	}
+	if _, err := d.Token(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrQuestion, err)
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, fmt.Errorf("%w: more than one value", ErrQuestion)
+	}
+	return present, nil
 }

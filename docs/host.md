@@ -116,8 +116,13 @@ commits it.
 ## Questions and answers
 
 `ls_borg` answers a BRC-24 lookup whose query is one JSON question.
-Fields are strict: an unknown field, a field the class does not take, or
-hexadecimal that is not lowercase is refused. Every class names the
+A question has one spelling. It is one JSON object; each field name is
+exactly as below, in lowercase, and appears at most once; every value is a
+string except `limit`, an integer from 1 to the class's bound. Refused: an
+unknown field, a field name in another case, a field given twice, a field
+the class does not take (even empty), `null` or another type, `limit` 0,
+and hexadecimal that is not lowercase. A field is absent or it is given:
+an empty string is not absent. Every class names the
 organization by `hall` and `origin` (the first token's txid), but
 `origins` and `token`. Every class is free.
 
@@ -185,7 +190,7 @@ These are fixed by the vectors and do not change within version 2:
 - the submission shapes in the table under "Admission", the group
   record's predecessor and its tree, and a root step's anchor carried only
   when it is not the parent;
-- the question forms and fields, `set` and `origins` answering freeform,
+- the question forms and fields, each with one spelling (above), `set` and `origins` answering freeform,
   `path` starting at the first token by default, and the page limits 256
   (`path`) and 1024 (`set`);
 - the `token` class: any held token of the hall by txid, voided ones
