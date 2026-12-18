@@ -283,7 +283,8 @@ func (e *Engine) adopt(ctx context.Context, ent state2.Entry, id string, twin *t
 		return err
 	}
 	e.notify(Notice{Txid: id, Kind: ent.Kind, What: "adopt", Twin: tid})
-	if err := e.sweep(ctx); err != nil {
+	// a rebuild that fails for now is the next sweep's
+	if _, err := e.sweep(ctx); err != nil && !errors.Is(err, errPassing) {
 		return err
 	}
 	if n.Hall == "" {
@@ -400,10 +401,17 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 	}
 	mined := 0
 	var errs []error
-	if err := e.sweep(ctx); err != nil {
+	pending, err := e.sweep(ctx)
+	if err != nil && !errors.Is(err, errPassing) {
 		return 0, err
 	}
+	if err != nil {
+		errs = append(errs, err)
+	}
 	for _, ent := range e.J.Unconfirmed(tip) {
+		if pending[ent.Txid] {
+			continue
+		}
 		_, tx, ok := e.J.Get(ent.Txid)
 		if !ok || tx == nil {
 			continue
@@ -475,16 +483,31 @@ func (e *Engine) Resend(ctx context.Context) error {
 	if e.Net == nil {
 		return ErrNoNet
 	}
-	// a rebuild a crash interrupted is finished first
-	if err := e.sweep(ctx); err != nil {
-		return err
-	}
 	var void []error
+	// a rebuild a crash interrupted is finished first, and again before
+	// every entry (an adoption may have replaced its parent); what cannot
+	// be rebuilt yet is not sent on its old parents
+	var waiting error
+	resweep := func() (map[string]bool, error) {
+		pending, err := e.sweep(ctx)
+		if err != nil && !errors.Is(err, errPassing) {
+			return nil, err
+		}
+		waiting = err
+		return pending, nil
+	}
 	tried := map[string]bool{}
 	for more := true; more; {
 		more = false
 		for _, ent := range e.J.Unsent() {
 			if tried[ent.Txid] {
+				continue
+			}
+			pending, err := resweep()
+			if err != nil {
+				return err
+			}
+			if pending[ent.Txid] {
 				continue
 			}
 			tried[ent.Txid], more = true, true
@@ -510,7 +533,10 @@ func (e *Engine) Resend(ctx context.Context) error {
 			}
 		}
 	}
-	return errors.Join(void...)
+	if _, err := resweep(); err != nil {
+		return err
+	}
+	return errors.Join(append(void, waiting)...)
 }
 
 // ChainTree builds and sends root's chain tree of n outputs.

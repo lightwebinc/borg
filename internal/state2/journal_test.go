@@ -168,3 +168,32 @@ func TestSpineInSeqOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestNotWritten: a write refused before it began is ErrNotWritten; a
+// failed fsync is not (the line may be on disk).
+func TestNotWritten(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "j"))
+	if err := j.Add(Entry{Kind: KindTree}, tx(1)); err != nil {
+		t.Fatal(err)
+	}
+	file := j.f
+	null, err := os.OpenFile("/dev/null", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skip(err)
+	}
+	j.f = null // writes go through, fsync fails
+	err = j.Add(Entry{Kind: KindTree}, tx(2))
+	if err == nil || errors.Is(err, ErrNotWritten) {
+		t.Fatalf("fsync failure: %v, want an error that may have written", err)
+	}
+	// every later write is refused before it begins
+	if err := j.Add(Entry{Kind: KindTree}, tx(3)); !errors.Is(err, ErrNotWritten) {
+		t.Fatalf("after a bad fsync: %v", err)
+	}
+	j.f = file
+	_ = null.Close()
+	_ = j.Close()
+	if err := j.Add(Entry{Kind: KindTree}, tx(4)); !errors.Is(err, ErrNotWritten) || !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed: %v", err)
+	}
+}

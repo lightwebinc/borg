@@ -173,20 +173,25 @@ func (j *Journal) Close() error {
 // ErrClosed is a write to a closed journal.
 var ErrClosed = errors.New("state2: the journal is closed")
 
+// ErrNotWritten wraps a write that left nothing on disk: refused before
+// it began, or cut back after it failed. An fsync failure is not one: the
+// line may be on disk.
+var ErrNotWritten = errors.New("state2: nothing written")
+
 func (j *Journal) append(e Entry) error {
-	if j.bad != nil {
-		return j.bad
-	}
 	if j.f == nil {
-		return ErrClosed
+		return fmt.Errorf("%w: %w", ErrNotWritten, ErrClosed)
+	}
+	if j.bad != nil {
+		return fmt.Errorf("%w: %w", ErrNotWritten, j.bad)
 	}
 	b, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
 	at, err := j.f.Seek(0, 1)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
 	if _, err := j.f.Write(append(b, '\n')); err != nil {
 		if terr := j.f.Truncate(at); terr != nil {
@@ -194,7 +199,7 @@ func (j *Journal) append(e Entry) error {
 			return j.bad
 		}
 		_, _ = j.f.Seek(at, 0)
-		return err
+		return fmt.Errorf("%w: %w", ErrNotWritten, err)
 	}
 	if err := j.f.Sync(); err != nil {
 		// After a failed fsync the kernel may have dropped the page: refuse
