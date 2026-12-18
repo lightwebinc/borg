@@ -364,7 +364,6 @@ func TestVoidedTreeDropsOrg(t *testing.T) {
 	r.x.elsewhere = map[string]bool{fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex): true}
 	r.x.unsent = 1
 	r.want(exitIncomplete, "never created", "confirm")
-	r.want(exitUsage, "no organization", "org", "show")
 	r.x.elsewhere = nil
 	r.must("org", "create", "acme")
 }
@@ -406,4 +405,24 @@ func TestTwinTreeKeepsOrg(t *testing.T) {
 	if err != nil || s.Orgs[testHall] == "" {
 		t.Fatalf("organization gone: %v %v", s.Orgs, err)
 	}
+}
+
+// TestRestoreFindsOrg: a fresh home on the same wallet finds its
+// organization through the hosts; with two under the wallet it refuses
+// until -name narrows to one.
+func TestRestoreFindsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "acme")
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	r.want(exitOK, "found the organization", "org", "show")
+	r.want(exitOK, "name     acme", "org", "show")
+	r.home = filepath.Join(t.TempDir(), "other")
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "beta")
+	r.home = filepath.Join(t.TempDir(), "third")
+	r.must("-hall", testHall, "init")
+	r.want(exitRefused, "roots 2 organizations", "org", "show")
+	r.want(exitOK, "name     beta", "org", "show", "-name", "beta")
 }

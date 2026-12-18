@@ -124,7 +124,7 @@ func beginWith(ctx context.Context, e *env, halted bool) (*op, error) {
 	if err != nil {
 		return nil, err
 	}
-	origin, err := e.origin(hall)
+	origin, err := e.origin(ctx, hall)
 	if err != nil {
 		return nil, err
 	}
@@ -550,10 +550,14 @@ func cmdOrgCreate(ctx context.Context, g *global, args []string) error {
 
 func cmdOrgShow(ctx context.Context, g *global, args []string) error {
 	fs := newFlags(g, "org show")
+	name := fs.String("name", "", "a home with no organization in the hall finds the one of this name")
 	if _, err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	e, err := g.open(ctx)
+	if err == nil {
+		e.find = *name
+	}
 	if err != nil {
 		return err
 	}
@@ -562,7 +566,7 @@ func cmdOrgShow(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return err
 	}
-	origin, err := e.origin(hall)
+	origin, err := e.origin(ctx, hall)
 	if err != nil {
 		return err
 	}
@@ -844,7 +848,7 @@ func cmdGroupList(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return err
 	}
-	origin, err := e.origin(hall)
+	origin, err := e.origin(ctx, hall)
 	if err != nil {
 		return err
 	}

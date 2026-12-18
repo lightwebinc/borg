@@ -2316,3 +2316,30 @@ func TestResendPastVoided(t *testing.T) {
 		t.Fatal("the independent tree stayed unsent behind the voided one")
 	}
 }
+
+// TestCarrierWaitsForMinedTree: a carrier on a funding tree broadcast but
+// not yet mined is pending, not sent (the hosts refuse it without the
+// tree's proof: the lab's group create); once the tree mines, Resend sends
+// it.
+func TestCarrierWaitsForMinedTree(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	d.hold = true
+	e := newEngine(t, d)
+	iss := keys(t, 7)
+	var origin [borgrec.OriginLen]byte
+	c, _, err := e.Publish(ctx, hall, origin, iss, policy(t, iss, 0))
+	if !errors.Is(err, ErrPending) {
+		t.Fatalf("publish on an unmined tree: %v", err)
+	}
+	if ent, _, _ := e.J.Get(c.TxID().String()); ent.Status == state2.Sent {
+		t.Fatal("carrier sent before its tree mined")
+	}
+	d.mine()
+	if err := e.Resend(ctx); err != nil {
+		t.Fatalf("resend: %v", err)
+	}
+	if ent, _, _ := e.J.Get(c.TxID().String()); ent.Status != state2.Sent {
+		t.Fatalf("carrier is %q after its tree mined", ent.Status)
+	}
+}
