@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,15 @@ type world struct {
 	txs   map[[32]byte]*transaction.Transaction
 	// hide, when set, keeps the hosts' index as it is (they lag).
 	hide bool
+	// unsent, while above zero, answers that many broadcasts as a node
+	// that has not seen the parent yet.
+	unsent int
+	// refused are the transactions answered so; elsewhere marks an
+	// outpoint spent by another transaction
+	refused   []*transaction.Transaction
+	elsewhere map[string]bool
+	// spender, when set for an outpoint, is the transaction named as its spender
+	spender map[string][32]byte
 }
 
 func newWorld(t *testing.T, n int) *world {
@@ -91,6 +101,11 @@ func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error 
 	if _, ok := x.txs[id]; ok {
 		return nil
 	}
+	if x.unsent > 0 {
+		x.unsent--
+		x.refused = append(x.refused, tx)
+		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
+	}
 	// first spender wins, as a node's mempool
 	for other, o := range x.txs {
 		for _, a := range o.Inputs {
@@ -137,6 +152,12 @@ func (x *world) Transaction(_ context.Context, id chainhash.Hash) (*transaction.
 func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if by, ok := x.spender[fmt.Sprintf("%s:%d", id, vout)]; ok {
+		return chainhash.Hash(by), true, nil
+	}
+	if x.elsewhere[fmt.Sprintf("%s:%d", id, vout)] {
+		return chainhash.Hash{9}, true, nil
+	}
 	for txid, tx := range x.txs {
 		for _, in := range tx.Inputs {
 			if in.SourceTXID != nil && *in.SourceTXID == id && in.SourceTxOutIndex == vout {
@@ -294,4 +315,95 @@ func TestUsage(t *testing.T) {
 	r.want(exitUsage, "no home", "org", "show")
 	r.want(exitUsage, "unknown command", "frob")
 	r.want(0, "borg dev", "version")
+}
+
+// TestUnsentIsIncomplete: a node that has not seen a fee coin's parent yet
+// answers missing inputs; the create is journaled, exits 3, and confirm
+// sends it again.
+func TestUnsentIsIncomplete(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	r.must("confirm")
+	if o := r.must("org", "show"); !strings.Contains(o, "name     acme") {
+		t.Fatalf("show: %s", o)
+	}
+}
+
+// TestNetwork: -network sets the header source's proof-of-work floor, and
+// anything but main, test or regtest is refused.
+func TestNetwork(t *testing.T) {
+	s := settings{Wallet: "json+http://127.0.0.1:1", HeaderURL: "arcade:http://127.0.0.1:1", Chain: "asset:http://127.0.0.1:1",
+		Settle: "rpc:http://127.0.0.1:1/", Hosts: "http://127.0.0.1:1,http://127.0.0.2:1", dir: t.TempDir()}
+	s.Network = "regtest"
+	b, err := openBackends(context.Background(), s, nil)
+	if err != nil {
+		t.Fatalf("regtest: %v", err)
+	}
+	if h, ok := b.headers.(headerChain); !ok || h.c.Network != "regtest" {
+		t.Fatalf("regtest: header source network not set")
+	}
+	s.Network = "bogus"
+	_, err = openBackends(context.Background(), s, nil)
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != exitUsage || !strings.Contains(ee.msg, "network") {
+		t.Fatalf("bogus: %v", err)
+	}
+}
+
+// TestVoidedTreeDropsOrg: a create whose fee coin turns out spent
+// elsewhere voids its tree on confirm, and the home forgets the
+// organization, so org create may run again.
+func TestVoidedTreeDropsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	in := r.x.refused[0].Inputs[0]
+	r.x.elsewhere = map[string]bool{fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex): true}
+	r.x.unsent = 1
+	r.want(exitIncomplete, "never created", "confirm")
+	r.want(exitUsage, "no organization", "org", "show")
+	r.x.elsewhere = nil
+	r.must("org", "create", "acme")
+}
+
+// TestNetworkNotice: a home off main says so on every command.
+func TestNetworkNotice(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "-network", "regtest", "init")
+	r.want(exitOK, "network regtest", "-network", "regtest", "confirm")
+}
+
+// TestTwinTreeKeepsOrg: a chain tree whose twin (the same effects, other
+// unlocking bytes) mined in its place is void but alive through the twin:
+// confirm keeps the organization.
+func TestTwinTreeKeepsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	tree := r.x.refused[0]
+	twin, err := transaction.NewTransactionFromBytes(tree.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := append(script.Script{script.Op0, script.OpDROP}, *twin.Inputs[0].UnlockingScript...)
+	twin.Inputs[0].UnlockingScript = &u
+	r.x.mu.Lock()
+	r.x.txs[borgrec.Txid(twin)] = twin
+	r.x.w.Mine(twin, r.x.w.Tip+1)
+	r.x.mu.Unlock()
+	in := tree.Inputs[0]
+	r.x.spender = map[string][32]byte{fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex): borgrec.Txid(twin)}
+	r.x.unsent = 1
+	_, o, e := r.run("confirm")
+	if strings.Contains(o+e, "never created") {
+		t.Fatalf("confirm dropped an organization whose tree has a live twin:\n%s%s", o, e)
+	}
+	s, err := readSettings(r.home)
+	if err != nil || s.Orgs[testHall] == "" {
+		t.Fatalf("organization gone: %v %v", s.Orgs, err)
+	}
 }

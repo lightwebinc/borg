@@ -100,6 +100,7 @@ root admits it.
 | `-min N` | hosts that must take a submission (default 2) |
 | `-chain SPEC` | the chain view (`asset:URL`, `woc:main`, ...) |
 | `-header-url SPEC` | the header source every proof is checked against |
+| `-network NET` | the header source's network, `main`, `test` or `regtest`: the proof-of-work floor its headers are held to (default: what the source's kind implies, `main` for `chaintracks:`, `arcade:`, `bhs:` and `wallet:`). A local `bheaderd` on a regtest chain is `-header-url arcade:http://127.0.0.1:8090 -network regtest` |
 | `-settle URLS` | nodes to broadcast to: `rpc:URL`, comma separated. RPC basic auth comes from `BORG_RPC_USER` and `BORG_RPC_PASS`, or from the URL (`rpc:http://user:pass@host:port/`, then kept in `borg.json`); it never appears in output |
 | `-fee-amount N` | satoshis one wallet payment for fees brings in (default 2000) |
 | `-timeout DUR` | per request (default 30s) |
@@ -138,4 +139,6 @@ replaced by the node: a header that does not check is an error.
 ## Exit codes
 
 0 done; 1 refused; 2 usage, configuration, local or transport error; 3
-incomplete (sent, not yet seen back, or a token pending).
+incomplete (sent, not yet seen back, or a token pending; or journaled and
+not yet taken by the network, such as a node that has not seen a fee
+coin's parent yet: `borg confirm` sends it again).

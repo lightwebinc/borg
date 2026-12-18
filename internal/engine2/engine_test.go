@@ -38,6 +38,8 @@ type dev struct {
 	sent    int
 	fail    error
 	hold    bool
+	// failOnly, when set, fails the broadcast of that one transaction
+	failOnly map[[32]byte]error
 }
 
 func newDev() *dev {
@@ -48,6 +50,9 @@ func newDev() *dev {
 func (d *dev) Broadcast(_ context.Context, tx *transaction.Transaction) error {
 	if d.fail != nil {
 		return d.fail
+	}
+	if err := d.failOnly[borgrec.Txid(tx)]; err != nil {
+		return err
 	}
 	d.sent++
 	if d.hold {
@@ -2239,5 +2244,75 @@ func TestRebuildFeeKeptAfterFsyncError(t *testing.T) {
 	}
 	if len(rel.back) != 0 {
 		t.Fatalf("fee given back after an fsync error: %v", rel.back)
+	}
+}
+
+var errMissing = errors.New("rpc error -25: TX rejected: Missing inputs")
+
+// TestUnsentDoubleSpent: a tree the node answers "missing inputs" for is
+// kept while its fee coin is unspent, and made void once another
+// transaction spends that coin: never kept as unsent forever.
+func TestUnsentDoubleSpent(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	d.fail = errMissing
+	tx, err := e.ChainTree(ctx, keys(t, 1), 1)
+	if !errors.Is(err, ErrUnsent) || tx == nil {
+		t.Fatalf("first send: %v", err)
+	}
+	id := tx.TxID().String()
+	if ent, _, _ := e.J.Get(id); ent.Status == state2.Void {
+		t.Fatal("void with its coin unspent")
+	}
+	in := tx.Inputs[0]
+	d.spentBy[fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex)] = [32]byte{7}
+	_ = e.Resend(ctx)
+	if ent, _, _ := e.J.Get(id); ent.Status != state2.Void {
+		t.Fatalf("status %q after its coin was spent elsewhere, want void", ent.Status)
+	}
+}
+
+// TestResendPastUnsent: an entry the network does not take holds back
+// only its own descendants; an independent chain behind it is sent.
+func TestResendPastUnsent(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	d.fail = errMissing
+	a, _ := e.ChainTree(ctx, keys(t, 1), 1)
+	b, _ := e.ChainTree(ctx, keys(t, 2), 1)
+	d.fail = nil
+	d.failOnly = map[[32]byte]error{borgrec.Txid(a): errMissing}
+	if err := e.Resend(ctx); !errors.Is(err, ErrUnsent) {
+		t.Fatalf("resend: %v", err)
+	}
+	if ent, _, _ := e.J.Get(b.TxID().String()); ent.Status == state2.Built {
+		t.Fatal("the independent tree stayed unsent behind the stuck one")
+	}
+	if ent, _, _ := e.J.Get(a.TxID().String()); ent.Status != state2.Built {
+		t.Fatalf("stuck tree is %q", ent.Status)
+	}
+}
+
+// TestResendPastVoided: an entry the spend view proves dead is voided and
+// Resend alone goes on to an independent entry behind it.
+func TestResendPastVoided(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	d.fail = errMissing
+	a, _ := e.ChainTree(ctx, keys(t, 1), 1)
+	b, _ := e.ChainTree(ctx, keys(t, 2), 1)
+	d.fail = nil
+	d.failOnly = map[[32]byte]error{borgrec.Txid(a): errMissing}
+	in := a.Inputs[0]
+	d.spentBy[fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex)] = [32]byte{7}
+	_ = e.Resend(ctx)
+	if ent, _, _ := e.J.Get(a.TxID().String()); ent.Status != state2.Void {
+		t.Fatalf("dead tree is %q", ent.Status)
+	}
+	if ent, _, _ := e.J.Get(b.TxID().String()); ent.Status == state2.Built {
+		t.Fatal("the independent tree stayed unsent behind the voided one")
 	}
 }

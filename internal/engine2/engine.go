@@ -60,6 +60,12 @@ var ErrRefused = errors.New("engine2: refused for good")
 // sent: the hosts would refuse it for a parent they have not seen.
 var ErrPending = errors.New("engine2: waiting for the funding tree")
 
+// ErrUnsent is a journaled transaction no broadcaster took this time, for
+// a passing reason (a node that has not seen its parent yet, a busy or
+// unreachable node): it stays in the journal and the next confirm sends
+// it again.
+var ErrUnsent = errors.New("engine2: not yet taken by the network")
+
 // Notice is something the engine did on its own that its caller should
 // see: an entry made void, a void undone, a rebroadcast, or a transaction
 // the network took and the hosts refused (Hosts).
@@ -163,7 +169,15 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 		if err := e.Net.Broadcast(ctx, tx); err != nil {
 			err = fmt.Errorf("engine2: broadcast %s: %w", id, err)
 			if !errors.Is(err, ErrRefused) {
-				return err
+				// a passing answer ("missing inputs", a mempool conflict)
+				// is also what a double-spent input looks like: an input
+				// spent by another transaction settles it (twin or void);
+				// an input not seen yet keeps it, to be sent again
+				by, conflict, cerr := e.conflicted(ctx, tx)
+				if cerr == nil && conflict {
+					return e.resolve(ctx, ent, tx, fmt.Errorf("%w: %w: input spent by %s", ErrRefused, err, by))
+				}
+				return fmt.Errorf("%w: %w", ErrUnsent, err)
 			}
 			st, serr := e.Net.Status(ctx, *tx.TxID())
 			if serr != nil {
@@ -502,6 +516,7 @@ func (e *Engine) Resend(ctx context.Context) error {
 		return pending, nil
 	}
 	tried := map[string]bool{}
+	blocked := map[string]bool{}
 	for more := true; more; {
 		more = false
 		for _, ent := range e.J.Unsent() {
@@ -529,8 +544,20 @@ func (e *Engine) Resend(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			if blockedBy(blocked, cur, tx) {
+				// a descendant of an entry the network did not take: its
+				// parent must go first
+				blocked[ent.Txid] = true
+				continue
+			}
 			if err := e.settle(ctx, cur, tx, srcs...); err != nil {
 				if errors.Is(err, ErrRefused) || errors.Is(err, ErrPending) {
+					void = append(void, err)
+					continue
+				}
+				if errors.Is(err, ErrUnsent) {
+					// independent chains behind it still go
+					blocked[ent.Txid] = true
 					void = append(void, err)
 					continue
 				}
@@ -542,6 +569,37 @@ func (e *Engine) Resend(ctx context.Context) error {
 		return err
 	}
 	return errors.Join(append(void, waiting)...)
+}
+
+// Dead says txid is void with no live end to a replacement chain: a twin
+// adopted in its place keeps it alive.
+func (e *Engine) Dead(txid string) bool {
+	if end, ok := chains(e.J.List(nil))[txid]; ok {
+		return end.Status == state2.Void
+	}
+	ent, _, ok := e.J.Get(txid)
+	return ok && ent.Status == state2.Void
+}
+
+// blockedBy says ent spends, or waits on, an entry in blocked.
+func blockedBy(blocked map[string]bool, ent state2.Entry, tx *transaction.Transaction) bool {
+	if len(blocked) == 0 {
+		return false
+	}
+	if blocked[ent.Tree] {
+		return true
+	}
+	for _, in := range tx.Inputs {
+		if in.SourceTXID != nil && blocked[in.SourceTXID.String()] {
+			return true
+		}
+	}
+	for _, h := range ent.Sources {
+		if s, err := transaction.NewTransactionFromHex(h); err == nil && blocked[s.TxID().String()] {
+			return true
+		}
+	}
+	return false
 }
 
 // ChainTree builds and sends root's chain tree of n outputs.

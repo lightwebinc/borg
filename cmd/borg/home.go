@@ -63,6 +63,10 @@ type settings struct {
 	Min       int    `json:"min,omitempty"`
 	Chain     string `json:"chain,omitempty"`
 	HeaderURL string `json:"header_url,omitempty"`
+	// Network is the header source's network (main, test or regtest): it
+	// sets the proof-of-work floor a header is held to. Empty is what
+	// the source's kind implies.
+	Network   string `json:"network,omitempty"`
 	Settle    string `json:"settle,omitempty"`
 	FeeAmount uint64 `json:"fee_amount,omitempty"`
 	// Devchain marks a home on a local devchain: its native header source
@@ -83,6 +87,7 @@ func (s *settings) bind(fs *flag.FlagSet) {
 	fs.IntVar(&s.Min, "min", 0, "hosts that must take a submission")
 	fs.StringVar(&s.Chain, "chain", "", "the chain view")
 	fs.StringVar(&s.HeaderURL, "header-url", "", "the header source")
+	fs.StringVar(&s.Network, "network", "", "the header source's network: main, test or regtest")
 	fs.StringVar(&s.Settle, "settle", "", "nodes a transaction is broadcast to")
 	fs.Uint64Var(&s.FeeAmount, "fee-amount", 0, "satoshis one wallet payment for fees brings in")
 	fs.StringVar(&s.Timeout, "timeout", "", "per request")
@@ -95,7 +100,8 @@ func (s settings) over(f settings, set map[string]bool) settings {
 		"hall": func() { s.Hall = f.Hall }, "wallet": func() { s.Wallet = f.Wallet },
 		"hosts": func() { s.Hosts = f.Hosts }, "min": func() { s.Min = f.Min },
 		"chain": func() { s.Chain = f.Chain }, "header-url": func() { s.HeaderURL = f.HeaderURL },
-		"settle": func() { s.Settle = f.Settle }, "fee-amount": func() { s.FeeAmount = f.FeeAmount },
+		"network": func() { s.Network = f.Network },
+		"settle":  func() { s.Settle = f.Settle }, "fee-amount": func() { s.FeeAmount = f.FeeAmount },
 		"timeout": func() { s.Timeout = f.Timeout }, "devchain": func() { s.Devchain = f.Devchain },
 	}
 	for k, fn := range pick {
@@ -269,6 +275,13 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	if err != nil {
 		return nil, usage("header-url: %v", err)
 	}
+	switch s.Network {
+	case "":
+	case headers.Mainnet, headers.Testnet, headers.Regtest:
+		hc.Network = s.Network
+	default:
+		return nil, usage("network %q: want main, test or regtest", s.Network)
+	}
 	chain, err := nodeapi.ParseChain(s.Chain, nodeapi.ChainOptions{Headers: hc})
 	if err != nil {
 		return nil, usage("chain: %v", err)
@@ -405,6 +418,9 @@ func (g *global) open(ctx context.Context) (*env, error) {
 		return nil, fmt.Errorf("home %s: %w", dir, err)
 	}
 	e := &env{dir: dir, s: s, unlock: unlock, rd: map[string]*reader.Reader{}, stdout: g.stdout}
+	if s.Network != "" && s.Network != headers.Mainnet {
+		g.say("borg: network %s: headers are held to its proof-of-work floor, not main's", s.Network)
+	}
 	if e.j, err = state2.Open(filepath.Join(dir, journalFile)); err != nil {
 		e.close()
 		return nil, err
@@ -470,6 +486,42 @@ func (e *env) keep(hall string, o [borgrec.OriginLen]byte) error {
 		s.Orgs = map[string]string{}
 	}
 	s.Orgs[hall] = hex.EncodeToString(o[:])
+	e.s.Orgs = s.Orgs
+	return writeSettings(e.dir, s)
+}
+
+// dropVoided forgets an organization whose chain tree the network proved
+// dead (its fee coin spent elsewhere): its origin can never exist, and
+// org create may run again.
+func (e *env) dropVoided(g *global) error {
+	if len(e.s.Orgs) == 0 {
+		return nil
+	}
+	dead := map[string]bool{}
+	for _, t := range e.j.List(func(x state2.Entry) bool { return x.Kind == state2.KindTree && x.Status == state2.Void }) {
+		if !e.e.Dead(t.Txid) {
+			continue // a twin adopted in its place is live
+		}
+		if _, tx, ok := e.j.Get(t.Txid); ok && tx != nil {
+			o := borgrec.Outpoint(borgrec.Txid(tx), 0)
+			dead[hex.EncodeToString(o[:])] = true
+		}
+	}
+	s, err := readSettings(e.dir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for hall, o := range s.Orgs {
+		if dead[o] {
+			delete(s.Orgs, hall)
+			changed = true
+			g.say("borg: the organization in %s was never created: its chain tree is void; run borg org create again", hall)
+		}
+	}
+	if !changed {
+		return nil
+	}
 	e.s.Orgs = s.Orgs
 	return writeSettings(e.dir, s)
 }
@@ -541,6 +593,9 @@ func cmdConfirm(ctx context.Context, g *global, args []string) error {
 	rerr := e.e.Resend(ctx)
 	n, cerr := e.e.Confirm(ctx)
 	g.out("confirmed %d", n)
+	if err := e.dropVoided(g); err != nil {
+		return err
+	}
 	left := len(e.j.Unconfirmed(0))
 	if err := errors.Join(rerr, cerr); err != nil {
 		return incomplete("%d still unconfirmed: %v", left, err)
