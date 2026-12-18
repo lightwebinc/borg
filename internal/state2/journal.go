@@ -1,0 +1,309 @@
+// Package state2 is a borg version 2 home's spine: every transaction the
+// engine builds, journaled before it is sent, and what became of it. It is
+// an append-only file of JSON lines, one fsync per line; a torn last line
+// (a crash mid-write) is cut off when the file is opened, and any other
+// line that does not parse is an error, so nothing after it is lost
+// silently.
+//
+// A home is used from one host at a time (it holds spend state).
+package state2
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"sync"
+
+	"github.com/bsv-blockchain/go-sdk/transaction"
+)
+
+// Kinds of journaled transaction.
+const (
+	KindTree    = "tree"    // a chain or carrier funding tree (mined)
+	KindToken   = "token"   // a token (mined)
+	KindCarrier = "carrier" // a carrier (never mined; submitted to hosts)
+	KindReserve = "reserve" // a tree output set aside for a carrier to come
+)
+
+// Statuses, in order.
+const (
+	Built     = "built"     // journaled, not yet known to be sent
+	Broadcast = "broadcast" // the network took it; the hosts not yet
+	Sent      = "sent"      // the network and the hosts took it
+	Mined     = "mined"     // in a block
+	Void      = "void"      // will never count (spent elsewhere, refused)
+)
+
+// Entry is one journaled transaction.
+type Entry struct {
+	Kind   string  `json:"kind"`
+	Hall   string  `json:"hall,omitempty"`
+	Origin string  `json:"origin,omitempty"` // hex of the 36-byte origin
+	Issuer string  `json:"issuer,omitempty"` // a tree's or carrier's key, hex
+	Txid   string  `json:"txid"`
+	Hex    string  `json:"hex,omitempty"` // the transaction; on its first line only
+	Status string  `json:"status"`
+	Vout   *uint32 `json:"vout,omitempty"` // a carrier: the tree output it spends
+	Tree   string  `json:"tree,omitempty"` // a carrier: its tree's txid
+	Height uint32  `json:"height,omitempty"`
+	// Sources are the transactions a token's inputs spend (hex), sent to
+	// the hosts with it; on its first line only.
+	Sources []string `json:"sources,omitempty"`
+	// Note says why an entry is void.
+	Note string `json:"note,omitempty"`
+}
+
+// Journal is the home's spine file.
+type Journal struct {
+	mu   sync.Mutex
+	path string
+	f    *os.File
+	// by txid, the latest line folded over the first
+	txs   map[string]*Entry
+	order []string
+	bad   error
+}
+
+// ErrCorrupt is a line, other than a torn last one, that does not parse.
+var ErrCorrupt = errors.New("state2: the journal has a line that does not parse")
+
+// Open opens (or creates) the journal at path.
+func Open(path string) (*Journal, error) {
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	j := &Journal{path: path, txs: map[string]*Entry{}}
+	good := 0
+	for len(b[good:]) > 0 {
+		nl := bytes.IndexByte(b[good:], '\n')
+		if nl < 0 {
+			break // torn last line
+		}
+		line := b[good : good+nl]
+		var e Entry
+		if err := json.Unmarshal(line, &e); err != nil || e.Txid == "" {
+			return nil, fmt.Errorf("%w at byte %d", ErrCorrupt, good)
+		}
+		j.fold(e)
+		good += nl + 1
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Truncate(int64(good)); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if _, err := f.Seek(int64(good), 0); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	j.f = f
+	return j, nil
+}
+
+func (j *Journal) fold(e Entry) {
+	old, ok := j.txs[e.Txid]
+	if !ok {
+		c := e
+		j.txs[e.Txid] = &c
+		j.order = append(j.order, e.Txid)
+		return
+	}
+	if e.Status != "" {
+		old.Status = e.Status
+	}
+	if e.Height != 0 {
+		old.Height = e.Height
+	}
+	if old.Hex == "" {
+		old.Hex = e.Hex
+	}
+	if e.Note != "" {
+		old.Note = e.Note
+	}
+}
+
+// Close closes the file.
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.f == nil {
+		return nil
+	}
+	err := j.f.Close()
+	j.f = nil
+	return err
+}
+
+func (j *Journal) append(e Entry) error {
+	if j.bad != nil {
+		return j.bad
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	at, err := j.f.Seek(0, 1)
+	if err != nil {
+		return err
+	}
+	if _, err := j.f.Write(append(b, '\n')); err != nil {
+		if terr := j.f.Truncate(at); terr != nil {
+			j.bad = fmt.Errorf("state2: a write failed and could not be cut back: %w", err)
+			return j.bad
+		}
+		_, _ = j.f.Seek(at, 0)
+		return err
+	}
+	if err := j.f.Sync(); err != nil {
+		// After a failed fsync the kernel may have dropped the page: refuse
+		// every later write until the home is opened again.
+		j.bad = fmt.Errorf("state2: fsync failed: %w", err)
+		return j.bad
+	}
+	j.fold(e)
+	return nil
+}
+
+// Add journals a transaction as built. Adding one already journaled is a
+// no-op.
+func (j *Journal) Add(e Entry, tx *transaction.Transaction) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e.Txid = tx.TxID().String()
+	if _, ok := j.txs[e.Txid]; ok {
+		return nil
+	}
+	e.Hex = hex.EncodeToString(tx.Bytes())
+	if e.Status == "" {
+		e.Status = Built
+	}
+	return j.append(e)
+}
+
+// Mark records a new status (and a height, for Mined).
+func (j *Journal) Mark(txid, status string, height uint32) error {
+	return j.MarkNote(txid, status, height, "")
+}
+
+// MarkNote is Mark with a note (why an entry is void).
+func (j *Journal) MarkNote(txid, status string, height uint32, note string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.txs[txid]; !ok {
+		return fmt.Errorf("state2: %s is not journaled", txid)
+	}
+	return j.append(Entry{Txid: txid, Status: status, Height: height, Note: note})
+}
+
+// ReserveID is the journal key of a reserved tree output.
+func ReserveID(tree string, vout uint32) string { return fmt.Sprintf("reserve/%s/%d", tree, vout) }
+
+// Reserve sets output vout of tree aside for issuer's next carrier, unless
+// a carrier or another reservation already holds it.
+func (j *Journal) Reserve(issuer, tree string, vout uint32) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	id := ReserveID(tree, vout)
+	if e, ok := j.txs[id]; ok && e.Status != Void {
+		return fmt.Errorf("state2: %s:%d is already reserved", tree, vout)
+	}
+	for _, e := range j.txs {
+		if e.Kind == KindCarrier && e.Tree == tree && e.Vout != nil && *e.Vout == vout {
+			return fmt.Errorf("state2: %s:%d is already spent by a carrier", tree, vout)
+		}
+	}
+	v := vout
+	return j.append(Entry{Kind: KindReserve, Issuer: issuer, Tree: tree, Vout: &v, Txid: id, Status: Built})
+}
+
+// Reserved reports a reservation of tree:vout that is not released and
+// that no carrier has taken: the carrier's own entry consumes it.
+func (j *Journal) Reserved(tree string, vout uint32) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.txs[ReserveID(tree, vout)]
+	if !ok || e.Status != Built {
+		return false
+	}
+	for _, c := range j.txs {
+		if c.Kind == KindCarrier && c.Tree == tree && c.Vout != nil && *c.Vout == vout {
+			return false
+		}
+	}
+	return true
+}
+
+// Release gives a reserved output back, unless a carrier has taken it.
+func (j *Journal) Release(tree string, vout uint32, note string) error {
+	if !j.Reserved(tree, vout) {
+		return fmt.Errorf("state2: %s:%d is not reserved, or a carrier took it", tree, vout)
+	}
+	return j.MarkNote(ReserveID(tree, vout), Void, 0, note)
+}
+
+// Get is the journaled entry and its transaction.
+func (j *Journal) Get(txid string) (Entry, *transaction.Transaction, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.txs[txid]
+	if !ok {
+		return Entry{}, nil, false
+	}
+	tx, err := transaction.NewTransactionFromHex(e.Hex)
+	if err != nil {
+		return *e, nil, false
+	}
+	return *e, tx, true
+}
+
+// List is the entries matching keep, in journal order.
+func (j *Journal) List(keep func(Entry) bool) []Entry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []Entry
+	for _, id := range j.order {
+		if e := j.txs[id]; keep == nil || keep(*e) {
+			out = append(out, *e)
+		}
+	}
+	return out
+}
+
+// Unsent is every transaction built and not known sent, in journal order:
+// what to send again after a crash.
+func (j *Journal) Unsent() []Entry {
+	return j.List(func(e Entry) bool { return (e.Status == Built || e.Status == Broadcast) && e.Kind != KindReserve })
+}
+
+// Spine is a chain's tokens in journal order, void ones left out.
+func (j *Journal) Spine(hall, origin string) []Entry {
+	return j.List(func(e Entry) bool {
+		return e.Kind == KindToken && e.Hall == hall && e.Origin == origin && e.Status != Void
+	})
+}
+
+// UsedVouts is the outputs of tree that carriers spend or reservations
+// hold.
+func (j *Journal) UsedVouts(tree string) []uint32 {
+	var out []uint32
+	for _, e := range j.List(func(e Entry) bool {
+		return (e.Kind == KindCarrier || e.Kind == KindReserve) && e.Tree == tree && e.Vout != nil && e.Status != Void
+	}) {
+		out = append(out, *e.Vout)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a] < out[b] })
+	return out
+}
+
+// Trees is issuer's funding trees, in journal order.
+func (j *Journal) Trees(issuer string) []Entry {
+	return j.List(func(e Entry) bool { return e.Kind == KindTree && e.Issuer == issuer && e.Status != Void })
+}

@@ -1,0 +1,145 @@
+package state2
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bsv-blockchain/go-sdk/transaction"
+)
+
+func tx(n uint32) *transaction.Transaction {
+	t := transaction.NewTransaction()
+	t.LockTime = n
+	return t
+}
+
+func open(t *testing.T, p string) *Journal {
+	t.Helper()
+	j, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func TestFoldAndReopen(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "j")
+	j := open(t, p)
+	a, b := tx(1), tx(2)
+	if err := j.Add(Entry{Kind: KindToken, Hall: "h", Origin: "o"}, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Add(Entry{Kind: KindToken, Hall: "h", Origin: "o"}, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Add(Entry{Kind: KindToken, Hall: "h", Origin: "o"}, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Mark(a.TxID().String(), Mined, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Mark(b.TxID().String(), Void, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Mark("nope", Sent, 0); err == nil {
+		t.Fatal("marked a transaction never journaled")
+	}
+	_ = j.Close()
+	j = open(t, p)
+	defer func() { _ = j.Close() }()
+	e, got, ok := j.Get(a.TxID().String())
+	if !ok || e.Status != Mined || e.Height != 7 || got.TxID().String() != a.TxID().String() {
+		t.Fatalf("after reopen: %+v %v", e, ok)
+	}
+	if sp := j.Spine("h", "o"); len(sp) != 1 {
+		t.Fatalf("spine keeps void tokens: %v", sp)
+	}
+	if len(j.Unsent()) != 0 {
+		t.Fatal("unsent after mined and void")
+	}
+}
+
+// TestTornTail: a last line with no newline is cut off, and the next
+// write lands on a clean line.
+func TestTornTail(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "j")
+	j := open(t, p)
+	if err := j.Add(Entry{Kind: KindTree, Issuer: "i"}, tx(1)); err != nil {
+		t.Fatal(err)
+	}
+	_ = j.Close()
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	_, _ = f.WriteString(`{"kind":"tree","txid":"ab` + strings.Repeat("c", 600))
+	_ = f.Close()
+	j = open(t, p)
+	if err := j.Add(Entry{Kind: KindTree, Issuer: "i"}, tx(2)); err != nil {
+		t.Fatal(err)
+	}
+	_ = j.Close()
+	j = open(t, p)
+	defer func() { _ = j.Close() }()
+	if n := len(j.Trees("i")); n != 2 {
+		t.Fatalf("%d trees after a torn tail and a write, want 2", n)
+	}
+}
+
+// TestCorrupt: a bad line that is not the last is an error, not a skip.
+func TestCorrupt(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "j")
+	if err := os.WriteFile(p, []byte("not json\n{\"txid\":\"aa\",\"status\":\"built\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(p); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("got %v, want ErrCorrupt", err)
+	}
+}
+
+func TestUsedVouts(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "j"))
+	defer func() { _ = j.Close() }()
+	for i, v := range []uint32{3, 0, 1} {
+		vv := v
+		if err := j.Add(Entry{Kind: KindCarrier, Tree: "t", Vout: &vv}, tx(uint32(10+i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := j.UsedVouts("t")
+	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 3 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// TestReleaseAndReserveAgain: a released output can be reserved again; a
+// carrier's entry consumes a reservation, which then cannot be released.
+func TestReleaseAndReserveAgain(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "j"))
+	defer func() { _ = j.Close() }()
+	if err := j.Reserve("i", "t", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Reserve("i", "t", 0); err == nil {
+		t.Fatal("reserved twice")
+	}
+	if err := j.Release("t", 0, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if j.Reserved("t", 0) || len(j.UsedVouts("t")) != 0 {
+		t.Fatal("a released output still held")
+	}
+	if err := j.Reserve("i", "t", 0); err != nil {
+		t.Fatalf("reserve after release: %v", err)
+	}
+	v := uint32(0)
+	if err := j.Add(Entry{Kind: KindCarrier, Tree: "t", Vout: &v}, tx(99)); err != nil {
+		t.Fatal(err)
+	}
+	if j.Reserved("t", 0) {
+		t.Fatal("a reservation a carrier took is still open")
+	}
+	if err := j.Release("t", 0, "late"); err == nil {
+		t.Fatal("released an output a carrier took")
+	}
+}

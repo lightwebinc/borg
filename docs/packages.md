@@ -184,6 +184,16 @@ file.
 A host mounts it as it mounts any module on bcommon's contract, and hands
 the managers the submission's bytes (`module.WithSubmission`).
 
+## Internal: the version 2 engine
+
+Not part of the supported surface; the tools and the principal client use
+them.
+
+| Package | What it does |
+| --- | --- |
+| `internal/engine2` | Builds and signs every version 2 transaction: the chain tree and carrier funding trees, the first token, a step, a root step, a resume, a recovery token, a close, and carriers. Every signature is a wallet call (`CreateSignature` on a BRC-42 child under `[1, "borg organisation"]`, counterparty anyone). Token inputs come first and the fee input last; the token's outputs come first and change last, through bcommon `mint` and the caller's `Funder`. A carrier carries no fee: it is never mined. The fee is settled with placeholder signatures, then each chain input is signed once, so a wallet is asked once per key per input. It refuses before signing what a reader would halt on: a step under quorum or outside its signers' permissions, lists that do not fold, a root token not by the parent's root, a carrier or first token on anything but its key's funding output (never a tree's change). `NextOutput` reserves a funding output in the journal and `PublishOn` takes that one, so a grant's revocation outpoint is the output its carrier spends. It journals what it builds, with the transactions a token spends, before it sends it; `Resend` sends the same bytes and sources after a crash, and goes on past an entry refused for good. It trusts the chain over the hosts: a refused broadcast (`ErrRefused`) voids an entry only when `Net.Known` says the network does not have the txid, so a token already mined is never voided by its own resend; a host's refusal of a broadcast token leaves it sent, with a note and a notice; a broadcast token whose hosts were down goes to the hosts again, never to the network. `Release` gives a reserved output back. No unlocking template stays on a built transaction. It asks hosts only through `reader.Host`, and sends through `Net` (`Broadcast` and `Known` to the network, `Submit` to a hall's hosts) |
+| `internal/state2` | The home's spine: an append-only JSON-lines journal of trees, tokens, carriers and reserved tree outputs and their status (built, broadcast, sent, mined, void, with a note). A torn last line is cut off when the file opens; any other bad line refuses the file. After a failed fsync it refuses every later write until reopened |
+
 ## Versions
 
 The packages are versioned by the repository's tags, as plain semantic
