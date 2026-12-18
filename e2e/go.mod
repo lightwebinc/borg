@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/bsv-blockchain/go-sdk v1.7.12
+	github.com/lightwebinc/bcommon v0.53.1-0.20261218002820-865fbe17f7b4
 	github.com/lightwebinc/borg v0.13.0
 	github.com/lightwebinc/overlay-engine v0.32.2
 )
@@ -30,7 +31,6 @@ require (
 	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
-	github.com/lightwebinc/bcommon v0.53.1-0.20261218002820-865fbe17f7b4 // indirect
 	github.com/lightwebinc/overlay-bridge v0.19.2 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/minio/minlz v1.0.1-0.20250507153514-87eb42fe8882 // indirect

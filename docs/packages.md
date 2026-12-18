@@ -18,6 +18,7 @@ as `borg`. Everything else stays under
 | `github.com/lightwebinc/borg/hostclient` | The `ls_borg` questions of version 2 over HTTP, and submission (BRC-22): a `Client` per host, bound to a hall it fills `reader.Host`; host lists built from several independent bases, never one by default; `origins` as the union over hosts. It parses and bounds answers and verifies nothing: that is the reader's. |
 | `github.com/lightwebinc/borg/principalchain` | bcommon `principal.Chain` on version 2: an organization of one minted, admitted to, closed and read through the engine, with its sealed index (the index group and `Commit`) |
 | `github.com/lightwebinc/borg/nodespend` | A `reader.Spends` over a node's chain views (bcommon `nodeapi`): the spender with its proof, or "unspent" as of the block the node named before it was asked; several sources as one. |
+| `github.com/lightwebinc/borg/netadapter` | The engine's `Net` over real backends: broadcast to nodes (bcommon `publish.RPCSettler`), submission to a hall's hosts (`hostclient`), and the chain's views from several sources each, every proof checked against the caller's own headers |
 | `github.com/lightwebinc/borg/module` | The host module in Go, on bcommon's engine-neutral module contract: `tm_borg_` managers, `ls_borg` (also an ordered replayer), the terms route. A host calls `New` with its environment and runs `Mounted.Start`. |
 
 ## Supported surface
@@ -271,6 +272,42 @@ file.
   as a device.
 - Rebuilds: a root step by the root key, a step by the device keys, each
   as held by this process; a key it does not hold waits.
+**`netadapter`**
+
+- `Net` implements the engine's `Net`; every view takes several
+  independent sources.
+- `Broadcast`: to every `Broadcasters` node at once, each bounded by
+  `Timeout` (default 30 s); one acceptance is enough (already known or in
+  the chain counts). `ErrRefused` only when every node refuses the bytes
+  (`-22`, or `-26` naming no missing input, orphan, mempool conflict, fee
+  below the node's floor, priority or mempool chain; a fee out of range is
+  the bytes'); anything else is passing.
+- `Submit`: the transaction and its sources as one BEEF, each with its
+  checked proof when mined, the transaction's own included (the v2 host
+  module admits a token only once it is mined, and wants its parents
+  still), to every host at once, under the hall's topic. Proofs are looked
+  up once per txid. A host counts as holding it when it admits an output,
+  or answers nothing admitted and then holds it by lookup (a duplicate:
+  a token by txid, a carrier by commitment). Accepted once `Min` hosts
+  (default `hostclient.MinHosts`) hold it (a token held must be our bytes);
+  `ErrRefused` once `Min` refuse it by the module's machine reason: a 400
+  or 422 whose error is the borg module's final refusal for a reason of
+  the transaction's own (not `beef`, `unmined` or `cap`), or an SPV script
+  refusal. Any other status, a malformed BEEF, a host fee floor, or an SPV
+  structure or merkle refusal is passing.
+- `Status`: mined (with its height) on the first proof the `Headers` hold,
+  else known when any `Known` source holds it, for `KnownFor` blocks
+  (default 6) from when first seen: past them it is not known, so the
+  engine broadcasts it again; a broadcast taken restarts the clock. At most `MaxClocks` (4096)
+  clocks are held; past it the oldest goes (that one is known again for
+  `KnownFor` blocks). An
+  error only when no source of either view answered.
+- `Transaction`: the first source whose bytes hash to the txid; nil when
+  none holds it.
+- `SpentBy`: through `nodespend.Spenders`: spent only with a mined spender
+  the reader can verify, whose proof the `Headers` hold.
+- Not yet: a `Status` answered by a node alone, and a second kind of
+  broadcaster (Arcade); both are bcommon follow-ups.
 
 **`nodespend`**
 
