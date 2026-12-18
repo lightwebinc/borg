@@ -57,6 +57,8 @@ type Entry struct {
 	Note string `json:"note,omitempty"`
 	// At is the chain tip when the network last took it (broadcast).
 	At uint32 `json:"at,omitempty"`
+	// VoidAt is the chain tip when it was made void.
+	VoidAt uint32 `json:"voidAt,omitempty"`
 }
 
 // Journal is the home's spine file.
@@ -132,6 +134,9 @@ func (j *Journal) fold(e Entry) {
 	}
 	if e.At != 0 {
 		old.At = e.At
+	}
+	if e.VoidAt != 0 {
+		old.VoidAt = e.VoidAt
 	}
 }
 
@@ -219,12 +224,34 @@ func (j *Journal) MarkAt(txid, status string, at uint32) error {
 	return j.append(Entry{Txid: txid, Status: status, At: at})
 }
 
+// VoidAge is the blocks after which a void is final: a void entry older
+// than that is no longer asked about.
+const VoidAge = 144
+
+// MarkVoid makes an entry void, with why and the chain tip (0 when
+// unknown: such a void is asked about until a tip is known).
+func (j *Journal) MarkVoid(txid, note string, at uint32) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if _, ok := j.txs[txid]; !ok {
+		return fmt.Errorf("state2: %s is not journaled", txid)
+	}
+	return j.append(Entry{Txid: txid, Status: Void, Note: note, VoidAt: at})
+}
+
 // Unconfirmed is every mineable entry (a tree, a token) not yet known
-// mined, void ones included: what a confirmation pass asks the chain
-// about.
-func (j *Journal) Unconfirmed() []Entry {
+// mined, void ones included until their void is VoidAge blocks old at
+// tip: what a confirmation pass asks the chain about. A tip of 0 keeps
+// every void.
+func (j *Journal) Unconfirmed(tip uint32) []Entry {
 	return j.List(func(e Entry) bool {
-		return (e.Kind == KindTree || e.Kind == KindToken) && (e.Status == Broadcast || e.Status == Sent || e.Status == Void)
+		if e.Kind != KindTree && e.Kind != KindToken {
+			return false
+		}
+		if e.Status == Void {
+			return tip == 0 || e.VoidAt == 0 || tip < e.VoidAt+VoidAge
+		}
+		return e.Status == Broadcast || e.Status == Sent
 	})
 }
 
@@ -281,6 +308,9 @@ func (j *Journal) Get(txid string) (Entry, *transaction.Transaction, bool) {
 	e, ok := j.txs[txid]
 	if !ok {
 		return Entry{}, nil, false
+	}
+	if e.Hex == "" { // a reservation holds no transaction
+		return *e, nil, true
 	}
 	tx, err := transaction.NewTransactionFromHex(e.Hex)
 	if err != nil {
