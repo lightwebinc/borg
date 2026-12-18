@@ -119,6 +119,10 @@ func (c *Chain) carrier(ctx context.Context, hall string, origin [borgrec.Origin
 	return nil, errors.Join(errs...)
 }
 
+// Journal is the home spine's journal: a fee funder reads its own spends
+// from it.
+func (c *Chain) Journal() *state2.Journal { return c.j }
+
 // Shut closes the journal.
 func (c *Chain) Shut() error { return c.j.Close() }
 

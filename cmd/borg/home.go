@@ -183,6 +183,7 @@ type env struct {
 	hosts   []*hostclient.Client
 	headers reader.Headers
 	spends  reader.Spends
+	funder  engine2.Funder
 	rd      map[string]*reader.Reader
 	now     func() time.Time
 	unlock  func()
@@ -209,6 +210,44 @@ type backends struct {
 	now     func() time.Time
 }
 
+// openWallet opens a BRC-100 wallet by URL. Tests replace it.
+var openWallet = func(url string, timeout time.Duration) (wallet.Interface, error) {
+	w, err := jsonwallet.Open(Originator, url, timeout)
+	if err != nil {
+		return nil, usage("wallet %s: %v", url, err)
+	}
+	return w, nil
+}
+
+// openKeys is the keys of the wallet at url, for a second wallet a
+// command names (a device, the next root, the recovery key).
+func (e *env) openKeys(ctx context.Context, url string) (*engine2.Keys, wallet.Interface, error) {
+	to, err := e.s.timeout()
+	if err != nil {
+		return nil, nil, err
+	}
+	w, err := openWallet(url, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	k, err := engine2.NewKeys(ctx, w, Originator)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wallet %s: %w", url, err)
+	}
+	return k, w, nil
+}
+
+// setWallet makes url the home's wallet: after a handover or a recovery
+// to a new root.
+func (e *env) setWallet(url string) error {
+	s, err := readSettings(e.dir)
+	if err != nil {
+		return err
+	}
+	s.Wallet = url
+	return writeSettings(e.dir, s)
+}
+
 // openBackends makes the backends from the settings. Tests replace it.
 var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*backends, error) {
 	to, err := s.timeout()
@@ -219,9 +258,9 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	if wu == "" {
 		wu = defaultWallet
 	}
-	w, err := jsonwallet.Open(Originator, wu, to)
+	w, err := openWallet(wu, to)
 	if err != nil {
-		return nil, usage("wallet %s: %v", wu, err)
+		return nil, err
 	}
 	if s.HeaderURL == "" || s.Chain == "" || s.Settle == "" {
 		return nil, usage("the home needs a header source, a chain view and a node to broadcast to (-header-url, -chain, -settle)")
@@ -242,8 +281,11 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	if err != nil {
 		return nil, usage("hosts: %v", err)
 	}
+	// "Unspent" names the chain view's own best block, as of which it
+	// answered; a devchain's asset API carries no header fields, so there
+	// the tip is the devchain's header source, the same process.
 	var tip nodespend.Tip = hdr
-	if a, ok := chain.Spends.(*nodeapi.Asset); ok {
+	if a, ok := chain.Spends.(*nodeapi.Asset); ok && !s.Devchain {
 		tip = nodespend.AssetTip(a)
 	}
 	src := &nodespend.Source{Spends: chain, Tip: tip, Proofs: chain}
@@ -372,7 +414,7 @@ func (g *global) open(ctx context.Context) (*env, error) {
 		e.close()
 		return nil, err
 	}
-	e.w, e.net, e.hosts, e.headers, e.spends, e.now = b.w, b.net, b.hosts, b.headers, b.spends, b.now
+	e.w, e.net, e.hosts, e.headers, e.spends, e.funder, e.now = b.w, b.net, b.hosts, b.headers, b.spends, b.funder, b.now
 	if e.now == nil {
 		e.now = time.Now
 	}

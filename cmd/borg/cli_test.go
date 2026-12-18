@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -66,6 +68,12 @@ func (x *world) clients() []*hostclient.Client {
 		out = append(out, &hostclient.Client{Base: h.URL})
 	}
 	return out
+}
+
+func (x *world) tip() uint32 {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.w.Tip
 }
 
 // blocks moves the tip on n empty blocks.
@@ -141,20 +149,20 @@ func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chai
 
 // coins funds fees with fresh P2PKH coins.
 type coins struct {
-	mu sync.Mutex
-	k  *ec.PrivateKey
-	n  int
+	k *ec.PrivateKey
 }
 
+// coinSeq numbers every fee coin of the test binary: a coin named by the
+// funder's address and a count per funder repeated when a later command's
+// funder took a freed one's address (a txn-mempool-conflict in CI).
+var coinSeq atomic.Int64
+
 func (c *coins) Fee(context.Context) (mint.Input, *script.Script, error) {
-	c.mu.Lock()
-	c.n++
-	n := c.n
-	c.mu.Unlock()
+	n := coinSeq.Add(1)
 	addr, _ := script.NewAddressFromPublicKey(c.k.PubKey(), true)
 	lock, _ := p2pkh.Lock(addr)
 	src := transaction.NewTransaction()
-	id := chainhash.Hash(sha256.Sum256([]byte(fmt.Sprintf("coin %p %d", c, n))))
+	id := chainhash.Hash(sha256.Sum256([]byte(fmt.Sprintf("coin %d", n))))
 	u := script.Script{script.Op0}
 	src.AddInput(&transaction.TransactionInput{SourceTXID: &id, SequenceNumber: 0xffffffff, UnlockingScript: &u})
 	src.AddOutput(&transaction.TransactionOutput{Satoshis: 100000, LockingScript: lock})
@@ -176,13 +184,25 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	x := newWorld(t, 2)
-	w, err := wallet.NewCompletedProtoWallet(priv(1))
-	if err != nil {
-		t.Fatal(err)
+	old, oldW := openBackends, openWallet
+	t.Cleanup(func() { openBackends, openWallet = old, oldW })
+	// Wallet "w:N" is the wallet of priv(N).
+	openWallet = func(url string, _ time.Duration) (wallet.Interface, error) {
+		var n byte
+		if _, err := fmt.Sscanf(url, "w:%d", &n); err != nil {
+			return nil, fmt.Errorf("no test wallet %q", url)
+		}
+		return wallet.NewCompletedProtoWallet(priv(n))
 	}
-	old := openBackends
-	t.Cleanup(func() { openBackends = old })
-	openBackends = func(_ context.Context, _ settings, _ *state2.Journal) (*backends, error) {
+	openBackends = func(_ context.Context, s settings, _ *state2.Journal) (*backends, error) {
+		u := s.Wallet
+		if u == "" {
+			u = "w:1"
+		}
+		w, err := openWallet(u, 0)
+		if err != nil {
+			return nil, err
+		}
 		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: &coins{k: priv(9)}}, nil
 	}
 	return &rig{t: t, x: x, home: filepath.Join(t.TempDir(), "home")}

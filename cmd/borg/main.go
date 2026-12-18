@@ -55,11 +55,39 @@ the organization (the wallet's identity key is its root):
   group create <name> [-member KEY]...
                                 a group with a fresh epoch key
   group list                    the organization's groups
-  group rotate <group>          a new epoch with the same members
+  group rotate <group> | -all   a new epoch with the same members; -all after
+                                a handover or a recovery
+  group replace <group> [-member KEY]...
+                                fork the group: its tip record is replaced by one
+                                of a higher epoch
+  device pair <key> | -device-wallet URL [-group G]...
+                                grant a device, name it a signer, add it to groups
+  device out <key>              put a device out: signer, groups and roll
+  org resume [-base TXID] [-drop-signer KEY]...
+                                the root takes back a halted chain, or drops steps
+  org recover -recovery-wallet URL [-from TXID] [-to-wallet URL] [-new-recovery KEY]
+                                a recovery token: recover-to-self, or to a new root
+  org handover -to-wallet URL   the root moves to another wallet's key
   signer add <key> -permission P...
                                 name a signer (quorum 1); refused without a
                                 recovery key
   signer drop <key>             a signer no more
+  role define <role> -permission P...
+                                a role and the permissions it carries
+  bind <role> -to KEY|GROUP | -to-org HALL:ORIGIN[:GROUP] [-expiry DUR] [-permission P]...
+                                bind a role to a key or group, or to another
+                                organization's members (another hall too)
+  unbind <commitment>           take a policy record off the set
+  policy list                   the policy set as the reader verifies it
+  index show|step -app-home DIR [-name N]
+                                an app's principal (bcommon): one step on the
+                                grid (find, mint or join; commit when due)
+  index record -app-home DIR -app A -unit U -key KEY -label L
+                                queue a unit for the sealed index
+  index pair "<hall> <origin>" -app-home DIR
+                                a device joins another's index; prints its key
+  index admit <device key> -app-home DIR
+                                on the root's device: admit a paired device
   close -confirm CLOSE          close the chain: no signers, every set empty
 
   version                       print the version
@@ -209,6 +237,12 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 			return cmdOrgAdd(ctx, g, rest)
 		case "remove":
 			return cmdOrgRemove(ctx, g, rest)
+		case "resume":
+			return cmdOrgResume(ctx, g, rest)
+		case "recover":
+			return cmdOrgRecover(ctx, g, rest)
+		case "handover":
+			return cmdOrgHandover(ctx, g, rest)
 		}
 	case "group":
 		s, rest := sub()
@@ -219,6 +253,16 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 			return cmdGroupList(ctx, g, rest)
 		case "rotate":
 			return cmdGroupRotate(ctx, g, rest)
+		case "replace":
+			return cmdGroupReplace(ctx, g, rest)
+		}
+	case "device":
+		s, rest := sub()
+		switch s {
+		case "pair":
+			return cmdDevicePair(ctx, g, rest)
+		case "out":
+			return cmdDeviceOut(ctx, g, rest)
 		}
 	case "signer":
 		s, rest := sub()
@@ -227,6 +271,34 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 			return cmdSignerAdd(ctx, g, rest)
 		case "drop":
 			return cmdSignerDrop(ctx, g, rest)
+		}
+	case "role":
+		s, rest := sub()
+		if s == "define" {
+			return cmdRoleDefine(ctx, g, rest)
+		}
+	case "index":
+		s, rest := sub()
+		switch s {
+		case "step":
+			return cmdIndexStep(ctx, g, rest, false)
+		case "show":
+			return cmdIndexStep(ctx, g, rest, true)
+		case "record":
+			return cmdIndexRecord(ctx, g, rest)
+		case "pair":
+			return cmdIndexPair(ctx, g, rest)
+		case "admit":
+			return cmdIndexAdmit(ctx, g, rest)
+		}
+	case "bind":
+		return cmdBind(ctx, g, args)
+	case "unbind":
+		return cmdUnbind(ctx, g, args)
+	case "policy":
+		s, rest := sub()
+		if s == "list" {
+			return cmdPolicyList(ctx, g, rest)
 		}
 	case "close":
 		return cmdClose(ctx, g, args)
