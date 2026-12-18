@@ -18,6 +18,8 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
+	"github.com/lightwebinc/bcommon/pushdrop"
+
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/reader"
 )
@@ -96,6 +98,59 @@ func (w *World) Publish(c, tree *transaction.Transaction) [32]byte {
 	id := borgrec.Txid(cc)
 	w.carriers[id] = cc
 	return id
+}
+
+// ErrBEEF is a carrier submission that is not exactly what the hosts
+// admit (docs/host.md): its funding tree, and for a group record past
+// gseq 0 also its predecessor carrier and that one's tree.
+var ErrBEEF = errors.New("readertest: beef")
+
+// Submit is a carrier submission as a v2 host takes it: c with sources,
+// exactly the transactions admission needs, the carriers unproven
+// (ErrBEEF otherwise), then
+// published. A predecessor must be a carrier the world holds, or one
+// among the sources.
+func (w *World) Submit(c *transaction.Transaction, sources ...*transaction.Transaction) error {
+	if len(c.Inputs) != 1 || c.Inputs[0].SourceTXID == nil {
+		return fmt.Errorf("%w: a carrier has one input", ErrBEEF)
+	}
+	if c.MerklePath != nil {
+		return fmt.Errorf("%w: a carrier proven", ErrBEEF)
+	}
+	by := map[chainhash.Hash]*transaction.Transaction{}
+	for _, s := range sources {
+		id := *s.TxID()
+		if by[id] != nil {
+			return fmt.Errorf("%w: %s twice", ErrBEEF, id)
+		}
+		by[id] = s
+	}
+	treeID := *c.Inputs[0].SourceTXID
+	want := map[chainhash.Hash]bool{treeID: true}
+	if len(c.Outputs) == 1 && c.Outputs[0].LockingScript != nil && borgrec.Classify(*c.Outputs[0].LockingScript) == borgrec.KindGroup {
+		rec, _ := pushdrop.FirstPush(*c.Outputs[0].LockingScript)
+		if g, err := borgrec.DecodeGroup(rec); err == nil && g != nil && g.Seq > 0 {
+			pid := chainhash.Hash(g.Prev)
+			pred := by[pid]
+			if pred == nil || len(pred.Inputs) != 1 || pred.Inputs[0].SourceTXID == nil {
+				return fmt.Errorf("%w: a group record past gseq 0 is submitted with its predecessor's carrier", ErrBEEF)
+			}
+			if pred.MerklePath != nil {
+				return fmt.Errorf("%w: a predecessor carrier proven", ErrBEEF)
+			}
+			want[pid], want[*pred.Inputs[0].SourceTXID] = true, true
+		}
+	}
+	if len(by) != len(want) {
+		return fmt.Errorf("%w: %d transactions, the carrier needs %d", ErrBEEF, len(by), len(want))
+	}
+	for id := range by {
+		if !want[id] {
+			return fmt.Errorf("%w: %s is not needed", ErrBEEF, id)
+		}
+	}
+	w.Publish(c, by[treeID])
+	return nil
 }
 
 // HideCarrier makes every host withhold a carrier.

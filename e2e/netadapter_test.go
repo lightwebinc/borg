@@ -34,6 +34,40 @@ func (p proofs) Proof(_ context.Context, txid string) (*transaction.MerklePath, 
 	return p.b.Path(h, *id), h, nil
 }
 
+// minedCarriers answers a proof for every carrier too, as if each were
+// mined: netadapter must still send a carrier (a group record's
+// predecessor included) unproven, or the host refuses it as beef.
+type minedCarriers struct {
+	proofs
+	carriers map[chainhash.Hash]bool
+}
+
+func (p minedCarriers) Proof(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error) {
+	id, err := chainhash.NewHashFromHex(txid)
+	if err != nil {
+		return nil, 0, err
+	}
+	if p.carriers[*id] {
+		yes := true
+		return transaction.NewMerklePath(1, [][]*transaction.PathElement{{{Offset: 0, Hash: id, Txid: &yes}}}), 1, nil
+	}
+	return p.proofs.Proof(ctx, txid)
+}
+
+// carrierHeaders are the scenario's headers, which also hold the block
+// minedCarriers puts each carrier in alone (its root is its txid).
+type carrierHeaders struct {
+	*vectors2.Blocks
+	carriers map[chainhash.Hash]bool
+}
+
+func (c carrierHeaders) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	if height == 1 && c.carriers[*root] {
+		return true, nil
+	}
+	return c.Blocks.IsValidRootForHeight(ctx, root, height)
+}
+
 // subject is the transaction of a BEEF no other spends, and the rest.
 func subject(t *testing.T, raw []byte) (*transaction.Transaction, []*transaction.Transaction) {
 	t.Helper()
@@ -61,8 +95,11 @@ func subject(t *testing.T, raw []byte) (*transaction.Transaction, []*transaction
 
 // TestNetadapterSubmitThroughEngine: netadapter's Submit against borg's
 // own v2 host module: a submission admits, its resubmission (a duplicate
-// the module answers with nothing admitted) still counts, and a carrier
-// the module refuses is ErrRefused.
+// the module answers with nothing admitted) still counts, a group record
+// past gseq 0 goes with its predecessor and that one's tree (the module
+// refuses it as beef without them), every carrier goes unproven though
+// the proof source answers one for it (as for a mined predecessor), and a
+// carrier the module refuses is ErrRefused.
 func TestNetadapterSubmitThroughEngine(t *testing.T) {
 	h := vectors2.BuildHost()
 	roots := map[uint32]chainhash.Hash{}
@@ -84,11 +121,19 @@ func TestNetadapterSubmitThroughEngine(t *testing.T) {
 		},
 		Headers: hdr,
 	})
+	carriers := map[chainhash.Hash]bool{}
+	for _, s := range h.Steps {
+		for _, tx := range s.Txs {
+			if tx.LockTime == borgrec.CarrierLockTime {
+				carriers[*tx.TxID()] = true
+			}
+		}
+	}
 	n := &netadapter.Net{
 		Hosts:   []*hostclient.Client{{Base: host.URL()}},
 		Min:     1,
-		Headers: h.B,
-		Proofs:  []nodeapi.ProofSource{proofs{h.B}},
+		Headers: carrierHeaders{h.B, carriers},
+		Proofs:  []nodeapi.ProofSource{minedCarriers{proofs{h.B}, carriers}},
 	}
 	ctx := context.Background()
 	kinds := map[string]bool{}
@@ -101,7 +146,7 @@ func TestNetadapterSubmitThroughEngine(t *testing.T) {
 		}
 		tx, srcs := s.Txs[len(s.Txs)-1], s.Txs[:len(s.Txs)-1]
 		if !direct(tx, srcs) {
-			continue // a BEEF past the parents (a group record's predecessor tree)
+			kinds["ancestry"] = true // a group record past gseq 0: its predecessor and that one's tree
 		}
 		kind := "token"
 		if tx.LockTime == borgrec.CarrierLockTime {
@@ -114,7 +159,7 @@ func TestNetadapterSubmitThroughEngine(t *testing.T) {
 		}
 		kinds[kind] = true
 	}
-	if !kinds["token"] || !kinds["carrier"] {
+	if !kinds["token"] || !kinds["carrier"] || !kinds["ancestry"] {
 		t.Fatalf("resubmitted only %v", kinds)
 	}
 	for _, r := range h.Refusals {
