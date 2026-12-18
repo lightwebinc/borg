@@ -245,3 +245,40 @@ func (o *Org) Halt(by v2.Party) *transaction.Transaction {
 
 // Tip is the tip's txid.
 func (o *Org) Tip() [32]byte { return borgrec.Txid(o.Tx[len(o.Tx)-1]) }
+
+// EpochKey is the epoch key GroupRecord keys epoch of group id with.
+func (o *Org) EpochKey(id [borgrec.GroupIDLen]byte, epoch uint64) [32]byte {
+	return v2.Label("rt/%s/epoch/%x/%d", o.salt, id, epoch)
+}
+
+// Wrap publishes a wrap record by issuer, its head filled in, and returns
+// its carrier's commitment. No set holds a wrap: a group record names it.
+func (o *Org) Wrap(issuer v2.Party, w borgrec.WrapRecord) [32]byte {
+	w.Head = o.head(issuer)
+	tree, ok := o.trees[issuer.Name]
+	if !ok {
+		tree = v2.FundingTree(issuer, 48, o.salt+"/"+issuer.Name)
+		o.trees[issuer.Name] = tree
+	}
+	vout := o.vouts[issuer.Name]
+	o.vouts[issuer.Name]++
+	tx := v2.CarrierTx(issuer, must(w.Encode()), tree, vout, v2.CarrierOpts{})
+	o.W.Publish(tx, tree)
+	c, err := borgrec.CheckCarrierTx(tx, tree)
+	if err != nil {
+		panic(fmt.Sprintf("readertest: %v", err))
+	}
+	return c.Commitment
+}
+
+// RootStepWith is RootStep with the record changed by mutate before it
+// is signed: a root token whose declared sets its lists do not reach, say,
+// which leaves them unresolved.
+func (o *Org) RootStepWith(add, remove []borgrec.Entry, mutate func(*borgrec.Org)) *transaction.Transaction {
+	p, pTx := o.Rec[len(o.Rec)-1], o.Tx[len(o.Tx)-1]
+	anchor := o.anchorTx()
+	rec := v2.RootNext(pTx, p, pTx, borgrec.ByRoot)
+	o.lists(rec, add, remove)
+	mutate(rec)
+	return o.mine(v2.RootStep(o.Root, o.Root.Child(borgrec.KeyOrg), pTx, p, anchor, rec), rec)
+}

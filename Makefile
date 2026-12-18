@@ -8,7 +8,7 @@
 #
 #	make verify NODE=/path/to/node24
 
-.PHONY: verify test go-test ts-test ts-check ts-build module node-check vet fmt-check deps-check licences licences-update vectors vectors-check e2e e2e-client borg devchain docker-build docker-build-host docker-smoke docker-smoke-host quickstart-check
+.PHONY: verify test go-test ts-test ts-check ts-build module node-check vet fmt-check deps-check licences licences-update vectors vectors-check engine-test e2e e2e-client borg devchain docker-build docker-build-host docker-smoke docker-smoke-host quickstart-check
 
 NODE ?= node
 TSC := $(NODE) node_modules/typescript/bin/tsc
@@ -23,10 +23,18 @@ verify: fmt-check vet deps-check licences ts-check vectors-check test
 # Go and TypeScript. The Go tests read the TypeScript-written vectors under
 # testdata/ts, and the TypeScript tests read the Go-generated ones under
 # testdata/vectors: each side decodes, opens and admits the other's bytes.
-test: go-test ts-test
+test: go-test ts-test engine-test
 
 go-test:
 	GOWORK=off go test -race -count=2 ./...
+
+# The version 2 host module mounted in the overlay-engine host, in
+# process, and asked over HTTP through hostclient: submissions, the path,
+# token and carrier lookups, and a reader walking an organization from the
+# engine's answers alone. e2e/ is its own module, so the engine and its
+# dependencies are never borg's.
+engine-test:
+	cd e2e && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...
 
 # The e2e build tag is vetted too, so the client end to end compiles.
 vet:

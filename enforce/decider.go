@@ -3,6 +3,7 @@ package enforce
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -95,11 +96,37 @@ type Decider struct {
 	// AllowFor and DenyFor are how long an allow and a deny are reused.
 	// A verdict reached on an error is never reused.
 	AllowFor, DenyFor time.Duration
+	// StaleFor is how long an allow stands through reads that fail, from
+	// the read that allowed it, and only while no later tip of the
+	// organization is verified: Allows then answers true with an error
+	// wrapping ErrStale. Only a read that could not be completed
+	// (unverified, rollback, unresolved) stands on it; a verdict, a strict
+	// deny included, never does. Zero keeps none: a failed read denies.
+	StaleFor time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 
 	mu    sync.Mutex
 	cache map[cacheKey]cached
+	// allows is each subject's last allow, with the tip it was read at;
+	// tips the latest tip verified per organization.
+	allows map[cacheKey]lastAllow
+	tips   map[orgKey]reader.Held
+}
+
+// ErrStale marks an allow kept through a failed read: the organization
+// could not be read, and the subject was allowed when it last was, within
+// StaleFor, at the latest tip this Decider has verified.
+var ErrStale = errors.New("enforce: the organization could not be read; its last allow stands")
+
+type orgKey struct {
+	hall   string
+	origin [borgrec.OriginLen]byte
+}
+
+type lastAllow struct {
+	tip [32]byte
+	at  time.Time
 }
 
 type cacheKey struct {
@@ -138,8 +165,9 @@ func (d *Decider) Allows(ctx context.Context, hall string, origin [borgrec.Origi
 	d.mu.Unlock()
 	dec, err := decide(ctx, d.Reader, hall, origin, subject, permission, d.Strict)
 	if err != nil {
-		return false, err
+		return d.stale(k, dec, now, err)
 	}
+	d.remember(k, dec, now)
 	hold := d.DenyFor
 	if hold == 0 {
 		hold = DefaultDenyFor
@@ -158,9 +186,69 @@ func (d *Decider) Allows(ctx context.Context, hall string, origin [borgrec.Origi
 	return dec.allow, nil
 }
 
-// Forget drops every reused verdict.
+// remember keeps the walk a completed read verified, and an allow with
+// it. A read that finishes after a newer one never puts back the older
+// walk, nor an allow read at it (the guard of Reader.hold): a revoked
+// subject cannot stand on it.
+func (d *Decider) remember(k cacheKey, dec decision, now time.Time) {
+	if dec.org == nil || dec.org.Walk == nil {
+		return
+	}
+	w := dec.org.Walk
+	h := reader.Held{Spine: w.Spine, Steps: w.Steps, Tip: w.Tip}
+	ok := orgKey{k.hall, k.origin}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if old, held := d.tips[ok]; held && reader.Extends(h, old) && !reader.Extends(old, h) {
+		return
+	}
+	// The tips and the allows are evicted together: a forgotten tip must
+	// mean no allow stands stale.
+	if d.tips == nil || d.allows == nil || len(d.tips) >= MaxCached || len(d.allows) >= MaxCached {
+		d.tips, d.allows = map[orgKey]reader.Held{}, map[cacheKey]lastAllow{}
+	}
+	d.tips[ok] = h
+	if dec.allow {
+		d.allows[k] = lastAllow{tip: w.Tip, at: now}
+	} else {
+		delete(d.allows, k)
+	}
+}
+
+// stale answers a read that failed: false with err, or, when the subject
+// was allowed within StaleFor at the latest tip this Decider verified and
+// the read did not verify a later one, true with err wrapping ErrStale.
+func (d *Decider) stale(k cacheKey, dec decision, now time.Time, err error) (bool, error) {
+	if d.StaleFor <= 0 {
+		return false, err
+	}
+	switch dec.reason {
+	case ReasonUnverified, ReasonRollback, ReasonUnresolved:
+	default:
+		return false, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a, ok := d.allows[k]
+	if !ok || now.Sub(a.at) > d.StaleFor || now.Before(a.at) {
+		return false, err
+	}
+	if held, ok := d.tips[orgKey{k.hall, k.origin}]; !ok || held.Tip != a.tip {
+		return false, err
+	}
+	// A failed read that still verified a walk to another tip (an
+	// unresolved set after a later token, say) ends the allow: a later
+	// token may revoke it.
+	if o := dec.org; o != nil && o.Walk != nil && o.Status != borgrec.StatusUnverified && o.Walk.Tip != a.tip {
+		delete(d.allows, k)
+		return false, err
+	}
+	return true, fmt.Errorf("%w: %v", ErrStale, err)
+}
+
+// Forget drops every reused verdict and every allow kept for StaleFor.
 func (d *Decider) Forget() {
 	d.mu.Lock()
-	d.cache = nil
+	d.cache, d.allows, d.tips = nil, nil, nil
 	d.mu.Unlock()
 }

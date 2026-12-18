@@ -2,7 +2,8 @@
 
 borg is a command and a host module. Two of its Go packages are also public,
 so that another application can read borg's chains by borg's own code instead
-of a copy of it, and a third decides on a requester's behalf. A fourth,
+of a copy of it, and a third decides on a requester's behalf. Two more give a
+reader its hosts and its spend source over the network. Another,
 `module`, is the host module in Go, for a Go overlay host to mount
 ([host.md](host.md), "The Go module");
 [overlay-engine](https://github.com/lightwebinc/overlay-engine) mounts it
@@ -14,6 +15,8 @@ as `borg`. Everything else stays under
 | `github.com/lightwebinc/borg/borgrec` | The byte-level contract, version 2 ([spec.md](spec.md)): records, scripts, the step rules, the fold, the walk, the registry values and the bounds. No network. |
 | `github.com/lightwebinc/borg/reader` | Reads an organization of version 2 to its canonical tip ([spec.md](spec.md) sections 7 and 8) and its state, trusting no host: every transaction is held to the caller's headers, every move of the walk is a spend the caller's spend source answers. |
 | `github.com/lightwebinc/borg/enforce` | Effective permissions ([spec.md](spec.md) section 13.4) behind one call: `Enforcer` for one organization, with a receipt naming the root token the verdict rested on; `Decider` for any organization, with no receipt. Both fail closed. |
+| `github.com/lightwebinc/borg/hostclient` | The `ls_borg` questions of version 2 over HTTP, and submission (BRC-22): a `Client` per host, bound to a hall it fills `reader.Host`; host lists built from several independent bases, never one by default; `origins` as the union over hosts. It parses and bounds answers and verifies nothing: that is the reader's. |
+| `github.com/lightwebinc/borg/nodespend` | A `reader.Spends` over a node's chain views (bcommon `nodeapi`): the spender with its proof, or "unspent" as of the block the node named before it was asked; several sources as one. |
 | `github.com/lightwebinc/borg/module` | The host module in Go, on bcommon's engine-neutral module contract: `tm_borg_` managers, `ls_borg` (also an ordered replayer), the terms route. A host calls `New` with its environment and runs `Mounted.Start`. |
 
 ## Supported surface
@@ -93,8 +96,27 @@ it. `module` and the `borg` command still build on version 1
   `Faults` (answers that did not verify, each naming what it was).
 - On an `Org`: `Member`, `Policy`, `GroupIDs`, `Group`, `GroupsOf`,
   `Effective`, `Carrier`.
+- A group's keys ([spec.md](spec.md) sections 11.6 and 12):
+  - `Open(ctx, wallet, me, group, epoch)` is the member's side: a current
+    wrap of the epoch to `me`, decrypted through the member's wallet with
+    the issuer as counterparty, the key checked against the epoch's
+    commitment, and the receiving key the epoch's records carry checked to
+    derive from it. `OpenCurrent` opens the current epoch: what a
+    principal calls to seal its index pages (`Opened.Key` is the epoch key
+    for `borgrec.Page.Seal`). The `Opened` carries the key, the receiving
+    key, the epoch id and commitment, the issuer and the wrap's carrier.
+  - `Wraps(ctx, group, epoch)`: the current wraps of an epoch, each named
+    by a current record of the epoch under its own issuer and giving the
+    epoch's id. `Missing(ctx, group)`: the members no current wrap of the
+    current epoch names.
+  - `Receiving(ctx, group)` is the sender's side: the current epoch's
+    public receiving key, refused (`ErrEpochAge`) when the epoch began more
+    than `rotateEvery` blocks before the header tip, or when its beginning
+    is not on the path the read walked.
 - Errors: `ErrNoOrg` (the origin is unspent), `ErrUnverified`,
-  `ErrRollback`, `ErrUnresolved`, `ErrBehind`, `ErrNoReader`.
+  `ErrRollback`, `ErrUnresolved`, `ErrBehind`, `ErrNoReader`; and of a
+  group's keys `ErrNoEpoch`, `ErrNoWrap`, `ErrReceive` (the group is
+  `group-line` for this member, who raises it), `ErrEpochAge`.
 
 What a read does, and what it refuses:
 
@@ -150,12 +172,21 @@ What a read does, and what it refuses:
   `borgrec.SignReceipt` signs through a wallet; `borgrec.VerifyReceipt`
   checks a record and signature from the bytes alone, and returns the
   receipt only when the signature verifies.
-- `Decider`: `Reader`, `Strict`, `AllowFor`, `DenyFor`, `Now`.
+- `Decider`: `Reader`, `Strict`, `AllowFor`, `DenyFor`, `StaleFor`, `Now`.
   `Decider.Allows(ctx, hall, origin, subject, permission)` for any
   organization. An allow is reused for `AllowFor` (zero is
   `DefaultAllowFor`), a deny for `DenyFor` (zero is `DefaultDenyFor`); a
-  verdict reached on an error is never reused. `Forget` drops them; past
-  `MaxCached` the cache is cleared.
+  verdict reached on an error is never reused. `StaleFor` keeps an allow
+  through reads that could not be completed (unverified, rollback,
+  unresolved), for that long from the read that allowed it and only while
+  no later tip of the organization has been verified: `Allows` then
+  answers true with an error wrapping `ErrStale`. A completed deny, or a
+  read that verifies a later tip, ends it; a read that completes at an
+  older walk than one already verified (a lagging host) is not kept, as
+  `Reader` keeps the walk it holds. Zero keeps none. `Forget` drops them
+  all; past `MaxCached` the caches are cleared, the verified walks with
+  the allows, and an organization with no verified walk kept stands on no
+  allow.
 - Reasons: `allowed`, `not-held`, `ask` (a wildcard or a malformed
   permission), `no-org`, `unverified`, `rollback`, `unresolved` (the
   policy set), `halted` and `pending` (strict only), `no-reader`.
@@ -170,6 +201,54 @@ them, for an implementation in another language.
 A service keeps an interface of its own in front of `Enforcer` or
 `Decider`, so that this package, and with it borg, is a dependency of one
 file.
+
+**`hostclient`**
+
+- `Client`: `Base` (one host's base URL), `HTTP` (a `hostset.Client`: its
+  policy picks among the replicas behind the base, read once into the
+  Client's own request client), `MaxAnswer` (bounds every answer, whatever
+  `HTTP` allows). An answer carries at most `MaxOutputs` outputs, each
+  context at most `MaxContext` bytes; `Chain` reads at most `MaxPages`
+  pages and `MaxChain` bytes. No replica answering is an error.
+  `ForHall(hall)` is a `Hall`, a `reader.Host`: `Transactions` asks the
+  `token` class once per txid (voided tokens included), `Chain` reads the
+  `path` class page by page (a hint), `Carrier` the `carrier` class, its
+  funding tree as its input's source.
+- `Client` also asks `Token`, `Org`, `Group`, `Origins` and any question
+  (`Ask`), and submits a BEEF to topics (`Submit`, the host's answer per
+  topic).
+- Plurality: `Clients(bases, Options)` and `Hosts(hall, bases, Options)`
+  refuse fewer than `Options.Min` independent bases (`MinHosts`, 2, by
+  default; one only when the caller sets it). Bases count by their
+  `Normalize` spelling (scheme and host lowercased, the host's trailing
+  dot and the default port dropped), so one host spelled twice counts
+  once. Distinct names can still be one operator: choosing names run by
+  independent operators is the caller's part. `OriginsOf` asks every
+  client once (by the same spelling) and answers the union of the hosts
+  that answered well; a host that fails or answers malformed (more than
+  `MaxOrigins` origins included) is unanswered and dropped, and at least
+  `Min` must answer. A host that withholds is covered by another that
+  answers; a host that names a false origin costs a read that finds
+  nothing.
+- Errors: `ErrHost` (the host refused, its words kept), `ErrAnswer`,
+  `ErrFewHosts`.
+
+**`nodespend`**
+
+- `Source`: `Spends` (bcommon `nodeapi.SpendSource`) and `Tip`, the same
+  backend's best block, both required; `Tx` and `Proofs` give the
+  spender's bytes and proof when set. The tip is read before the outpoint
+  is asked, so "unspent" is as of a block the answer saw. A spender the
+  proof source shows unmined is "unspent", `Pending`. `AssetTip` is a node
+  asset API's best header, checked to hash to its hash.
+- `Spenders`: several sources as one, every one asked, one honest source
+  enough. A "spent" counts only with a spender the reader can check
+  (`Verifiable`: a transaction with a Merkle path, the txid named, that
+  spends the outpoint), and the first such wins; a "spent" without one is
+  no answer (`ErrUnverified`), so a lying source cannot hide an honest
+  "unspent". Otherwise the "unspent" as of the highest block wins. Give
+  each source `Tx` and `Proofs`: a source without them answers no
+  checkable spend.
 
 **`module`**
 
