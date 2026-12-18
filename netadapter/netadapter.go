@@ -33,6 +33,7 @@ import (
 
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/hostclient"
+	"github.com/lightwebinc/borg/index"
 	"github.com/lightwebinc/borg/internal/engine2"
 	"github.com/lightwebinc/borg/nodespend"
 )
@@ -215,34 +216,40 @@ func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*
 		prove(c)
 		by[*c.TxID()] = c
 	}
-	hydrate := func(x *transaction.Transaction) {
-		for _, in := range x.Inputs {
-			if in.SourceTXID != nil {
-				in.SourceTransaction = by[*in.SourceTXID]
-			}
+	for _, in := range t.Inputs {
+		if in.SourceTXID != nil {
+			in.SourceTransaction = by[*in.SourceTXID]
 		}
 	}
-	hydrate(t)
+	// A source that is no parent of tx (a group record past gseq 0 carries
+	// its predecessor carrier and that one's tree) goes in the order given,
+	// parents first, then tx: the SDK's merge would order them by map.
+	parent := map[chainhash.Hash]bool{}
+	for _, in := range t.Inputs {
+		if in.SourceTXID != nil {
+			parent[*in.SourceTXID] = true
+		}
+	}
+	var order []*transaction.Transaction
+	direct := true
+	for _, s := range sources {
+		c := by[*s.TxID()]
+		if !parent[*c.TxID()] {
+			direct = false
+		}
+		order = append(order, c)
+	}
+	if !direct {
+		return index.SubmissionBEEF(append(order, t)...)
+	}
 	// a proven transaction's sources are merged by hand: the SDK stops at
-	// a proof, and the hosts still want each parent. A source that is no
-	// parent of tx goes in too: a group record past gseq 0 carries its
-	// predecessor carrier and that one's tree.
+	// a proof, and the hosts still want each parent
 	b := transaction.NewBeefV1()
 	for _, in := range t.Inputs {
 		if in.SourceTransaction == nil {
 			continue
 		}
 		if _, err := b.MergeTransaction(in.SourceTransaction); err != nil {
-			return nil, err
-		}
-	}
-	for _, s := range sources {
-		c := by[*s.TxID()]
-		if b.FindTransaction(c.TxID().String()) != nil {
-			continue
-		}
-		hydrate(c)
-		if _, err := b.MergeTransaction(c); err != nil {
 			return nil, err
 		}
 	}
