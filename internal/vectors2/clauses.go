@@ -2,6 +2,7 @@ package vectors2
 
 import (
 	"fmt"
+	"strings"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -244,6 +245,26 @@ func (g *gen) clauseVectors() {
 		Expect: map[string]any{"funding": g.want("chain funding", borgrec.CheckChainFunding(tok, *tree.Outputs[0].LockingScript), "ok"),
 			"fundingOfAnotherKey": g.want("chain funding of another key", borgrec.CheckChainFunding(tok, *otherTree.Outputs[0].LockingScript), "lock"),
 			"carrierFunding":      g.want("carrier funding as chain funding", borgrec.CheckChainFunding(tok, mustScriptBytes(borgrec.FundingScript(Root.Pub()))), "lock")}})
+	// The hall identifier grammar (section 15), accepted and refused.
+	for _, c := range []struct{ name, hall, reason string }{
+		{"hall-shortest", "a_abcdefghij", "ok"},
+		{"hall-longest", strings.Repeat("a", 31) + "_abcdefghij", "ok"},
+		{"hall-inner-underscores", "my_big_org_abcdefghij", "ok"},
+		{"hall-name-32-bytes", strings.Repeat("a", 32) + "_abcdefghij", "hall"},
+		{"hall-empty-name", "_abcdefghij", "hall"},
+		{"hall-name-leading-underscore", "_a_abcdefghij", "hall"},
+		{"hall-name-trailing-underscore", "a__abcdefghij", "hall"},
+		{"hall-name-double-underscore", "a__b_abcdefghij", "hall"},
+		{"hall-name-digit", "a1_abcdefghij", "hall"},
+		{"hall-name-upper", "A_abcdefghij", "hall"},
+		{"hall-suffix-9", "a_abcdefghi", "hall"},
+		{"hall-suffix-11", "a_abcdefghijk", "hall"},
+		{"hall-suffix-upper", "a_abcdefghiJ", "hall"},
+		{"hall-suffix-digit", "a_abcdefghi1", "hall"},
+		{"hall-no-underscore", "aabcdefghijk", "hall"},
+	} {
+		g.add("origin-v2", Case{Name: c.name, Input: map[string]any{"hall": c.hall}, Expect: map[string]any{"verdict": g.want("hall "+c.name, borgrec.CheckHall(c.hall), c.reason)}})
+	}
 	custodyRec := first(Root, tree, 0, nil, 0)
 	custodyRec.Recovery = must(borgrec.CustodyKey(Root.Pub()))
 	_, err = custodyRec.Encode()

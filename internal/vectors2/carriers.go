@@ -14,6 +14,9 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	sighash "github.com/bsv-blockchain/go-sdk/transaction/sighash"
 
+	"github.com/lightwebinc/bcommon/cbor"
+	"github.com/lightwebinc/bcommon/record"
+
 	"github.com/lightwebinc/borg/borgrec"
 )
 
@@ -335,6 +338,50 @@ func (g *gen) carrierVectors() {
 	g1xc := emit("group-v2", "record-gseq-1-again", "another record at gseq 1: admitted, because each is a successor of gseq 0", CarrierTx(Root, enc(&g1x), gTree, 4, CarrierOpts{}), gTree, "ok")
 	wx := wrapRec(Root, 1, e1, k1, Bob.Pub())
 	wxc := emit("group-v2", "wrap-not-named", "a wrap of epoch 1 to the removed member, which no group record names", CarrierTx(Root, enc(wx), gTree, 5, CarrierOpts{}), gTree, "ok")
+
+	// Wrap records a host refuses from bytes (section 12.2): each is w0 with
+	// one thing changed, written without the encoder's checks.
+	wrapBytes := func(w *borgrec.WrapRecord) []byte {
+		es := make([]cbor.Value, len(w.Entries))
+		for i, e := range w.Entries {
+			es[i] = e
+		}
+		return must(record.Encode(cbor.Map{
+			{Key: 0, Val: borgrec.MagicWrap}, {Key: 1, Val: w.Hall}, {Key: 2, Val: w.Origin[:]}, {Key: 3, Val: w.Issuer},
+			{Key: 4, Val: w.Group[:]}, {Key: 5, Val: w.Epoch}, {Key: 6, Val: w.EpochID[:]}, {Key: 7, Val: es},
+		}, nil, borgrec.MaxCarrierRecord))
+	}
+	mutEntry := func(i int, f func(e []byte) []byte) func(w *borgrec.WrapRecord) {
+		return func(w *borgrec.WrapRecord) { w.Entries[i] = f(append([]byte(nil), w.Entries[i]...)) }
+	}
+	anyone := borgrec.AnyoneKey()
+	for _, c := range []struct {
+		name, note, reason string
+		mut                func(w *borgrec.WrapRecord)
+	}{
+		{"wrap-refused-no-entries", "an empty entries list", "list", func(w *borgrec.WrapRecord) { w.Entries = nil }},
+		{"wrap-refused-17-entries", "more than 16 entries", "list", func(w *borgrec.WrapRecord) {
+			for len(w.Entries) < 17 {
+				w.Entries = append(w.Entries, w.Entries[0])
+			}
+		}},
+		{"wrap-refused-unsorted", "recipients descending", "entry", func(w *borgrec.WrapRecord) { w.Entries[0], w.Entries[1] = w.Entries[1], w.Entries[0] }},
+		{"wrap-refused-duplicate-recipient", "one recipient twice", "entry", func(w *borgrec.WrapRecord) { w.Entries[1] = w.Entries[0] }},
+		{"wrap-refused-181-bytes", "a wrap one byte short", "entry", mutEntry(0, func(e []byte) []byte { return e[:181] })},
+		{"wrap-refused-183-bytes", "a wrap one byte long", "entry", mutEntry(0, func(e []byte) []byte { return append(e, 0) })},
+		{"wrap-refused-version", "a version other than 42 42 10 33", "entry", mutEntry(0, func(e []byte) []byte { e[3] = 0x34; return e })},
+		{"wrap-refused-sender", "a sender other than the issuer", "entry", mutEntry(0, func(e []byte) []byte { copy(e[4:37], Alice.Pub()); return e })},
+		{"wrap-refused-anyone-recipient", "the anyone key as recipient", "entry", mutEntry(0, func(e []byte) []byte { copy(e[37:70], anyone); return e })},
+		{"wrap-refused-key-id", "a key id that is not SHA-256(epoch id || epoch)", "entry", mutEntry(0, func(e []byte) []byte { e[70] ^= 1; return e })},
+		{"wrap-refused-epoch", "the record's epoch is not the one its wraps' key ids name", "entry", func(w *borgrec.WrapRecord) { w.Epoch = 1 }},
+	} {
+		w := *w0
+		w.Entries = append([][]byte(nil), w0.Entries...)
+		c.mut(&w)
+		b := wrapBytes(&w)
+		_, err := borgrec.DecodeWrap(b)
+		g.add("group-v2", Case{Name: c.name, Note: c.note, Hex: map[string]string{"record": hx(b)}, Expect: map[string]any{"verdict": g.want("group-v2 "+c.name, err, c.reason)}})
+	}
 
 	g.add("group-v2", Case{Name: "epoch-id", Note: "SHA-256(hall || origin || group || epoch as 4 bytes big endian || commitment)",
 		Input:  map[string]any{"hall": Hall, "origin": hx(origin[:]), "group": hx(team[:]), "epoch": 1, "commitment": hx(c1[:]), "epochKey": hx(k1[:])},

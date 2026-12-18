@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -246,6 +247,11 @@ func TestGroupVectors(t *testing.T) {
 				if err != nil || hex.EncodeToString(k.PubKey().Compressed()) != c.Expect["receive"] {
 					t.Fatal("receiving key")
 				}
+			case strings.HasPrefix(c.Name, "wrap-refused-"):
+				_, err := borgrec.DecodeWrap(raw(t, c.Hex["record"]))
+				if v := verdict(err); err == nil || v != c.Expect["verdict"] {
+					t.Fatalf("verdict %s (%v), want %v", v, err, c.Expect["verdict"])
+				}
 			case c.Expect["decode"] != nil:
 				_, err := borgrec.DecodeGroup(raw(t, c.Hex["record"]))
 				if v := verdict(err); v != c.Expect["decode"] {
@@ -266,7 +272,7 @@ func TestGroupVectors(t *testing.T) {
 			}
 		})
 	}
-	for _, n := range []string{"line", "fork", "line-with-the-rotation-removed", "wraps-named-and-not", "epoch-id", "receiving-key", "transition-epoch-falls"} {
+	for _, n := range []string{"line", "fork", "line-with-the-rotation-removed", "wraps-named-and-not", "epoch-id", "receiving-key", "transition-epoch-falls", "wrap-refused-key-id"} {
 		if !seen[n] {
 			t.Errorf("no %s case", n)
 		}
