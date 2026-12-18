@@ -104,11 +104,22 @@ type op struct {
 	pending bool
 	// closing is a close: its record carries its lists already.
 	closing bool
+	// commits are the group records this op made; lastGroup the last.
+	// field signs the next token's fields in place of the root (a
+	// handover: the next root); after runs once it is sent.
+	field      *engine2.Keys
+	after      func() error
+	commits    [][32]byte
+	lastGroup  *borgrec.Group
+	lastCommit [32]byte
 }
 
 // begin reads the home's organization in the hall, and refuses while a
 // token of it is unmined.
-func begin(ctx context.Context, e *env) (*op, error) {
+func begin(ctx context.Context, e *env) (*op, error) { return beginWith(ctx, e, false) }
+
+// beginWith is begin; halted lets a resume through.
+func beginWith(ctx context.Context, e *env, halted bool) (*op, error) {
 	hall, err := e.hall()
 	if err != nil {
 		return nil, err
@@ -123,6 +134,9 @@ func begin(ctx context.Context, e *env) (*op, error) {
 	}
 	if !bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()) {
 		return nil, refused("the organization's root is %x, not this wallet's %x", org.Walk.TipOrg.Org, e.root.Pub())
+	}
+	if org.Status == borgrec.StatusHalted && !halted {
+		return nil, refused("ALERT: the organization is halted: its tip's token output was spent by something that is not a step. Run borg org resume")
 	}
 	if org.Pending {
 		return nil, incomplete("a token of the organization is not yet mined: wait for its block, run borg confirm, then again")
@@ -188,7 +202,11 @@ func (o *op) send(ctx context.Context, rec *borgrec.Org, tip, anchor *transactio
 			return err
 		}
 	}
-	tx, err := o.e.e.RootStep(ctx, o.e.root, o.e.root, tip, o.org.Walk.TipOrg, anchor, rec)
+	field := o.e.root
+	if o.field != nil {
+		field = o.field
+	}
+	tx, err := o.e.e.RootStep(ctx, o.e.root, field, tip, o.org.Walk.TipOrg, anchor, rec)
 	if err != nil {
 		return err
 	}
@@ -199,6 +217,11 @@ func (o *op) send(ctx context.Context, rec *borgrec.Org, tip, anchor *transactio
 		_, _ = fmt.Fprintln(o.e.stdout, n)
 	}
 	_, _ = fmt.Fprintf(o.e.stdout, "token    %s (seq %d)\n", tx.TxID(), rec.Seq)
+	if o.after != nil {
+		if err := o.after(); err != nil {
+			return err
+		}
+	}
 	if o.pending {
 		return incomplete("sent; a carrier waits for its funding tree to mine: run borg confirm after the next block")
 	}
@@ -318,6 +341,12 @@ type group struct {
 	members      [][]byte // after the change
 	add, remove  [][]byte
 	rotateOnJoin bool
+	// from, when set, is the record the new one follows in place of the
+	// line's tip (a group replace), and fromCommit its commitment.
+	from       *borgrec.Group
+	fromCommit [32]byte
+	// result is the record made.
+	result *borgrec.Group
 }
 
 // epoch publishes the wraps of a fresh epoch key to every member, then the
@@ -332,9 +361,15 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 	var epoch, seq uint64
 	var prev [32]byte
 	rotateEvery := uint64(0)
+	var t *borgrec.Group
 	if gc.st != nil {
-		t := gc.st.Tip
-		epoch, seq, prev = t.Epoch+1, t.Seq+1, gc.st.Line[len(gc.st.Line)-1].Commitment
+		t, prev = gc.st.Tip, gc.st.Line[len(gc.st.Line)-1].Commitment
+	}
+	if gc.from != nil {
+		t, prev = gc.from, gc.fromCommit
+	}
+	if t != nil {
+		epoch, seq = t.Epoch+1, t.Seq+1
 		gc.name, gc.rotateOnJoin, rotateEvery = t.Name, t.RotateOnJoin, t.RotateEvery
 	}
 	if epoch > 1<<32-1 {
@@ -375,8 +410,8 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 		Name: gc.name, Epoch: epoch, EpochSeq: seq, Commitment: commit, Add: sortKeys(gc.add), Remove: sortKeys(gc.remove),
 		Count: uint64(len(members)), Members: borgrec.MembersRoot(members), RotateOnJoin: gc.rotateOnJoin, RotateEvery: rotateEvery,
 		Wraps: wraps, Created: uint64(o.e.now().Unix()), Receive: recv.PubKey().Compressed()} //nolint:gosec // a time after 1970
-	if gc.st != nil {
-		if err := borgrec.CheckGroupTransition(gc.st.Tip, gc.st.Line[len(gc.st.Line)-1].Commitment, g); err != nil {
+	if t != nil {
+		if err := borgrec.CheckGroupTransition(t, prev, g); err != nil {
 			return err
 		}
 	}
@@ -384,6 +419,8 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 	if err != nil {
 		return err
 	}
+	// a record past gseq 0 goes with its predecessor carrier: the engine
+	// finds it in the journal or on the hosts (env.carrier)
 	cr, err := o.publish(ctx, rec)
 	if err != nil {
 		return err
@@ -393,6 +430,9 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 		return errors.New("the group carrier commits to no groups entry")
 	}
 	o.lists.Put(borgrec.SetGroups, ent)
+	o.commits = append(o.commits, cr.Commitment)
+	gc.result = g
+	o.lastGroup, o.lastCommit = g, cr.Commitment
 	o.notes = append(o.notes, fmt.Sprintf("group    %x %s epoch %d, %d members", gc.id, gc.name, epoch, len(members)))
 	return nil
 }
@@ -554,10 +594,35 @@ func cmdOrgShow(ctx context.Context, g *global, args []string) error {
 		}
 		g.out("group    %x %s epoch %d, %d members", id, st.Tip.Name, st.Tip.Epoch, len(st.Members))
 	}
+	for _, a := range alerts(ctx, e, org) {
+		g.out("ALERT    %s", a)
+	}
 	for _, f := range org.Faults {
 		g.say("borg: fault: %v", f)
 	}
 	return nil
+}
+
+// alerts are what an operator must act on: a halt, a root token that is
+// not this wallet's, and groups whose current epoch an older root began
+// (after a handover or a recovery, until every group is rotated).
+func alerts(ctx context.Context, e *env, org *reader.Org) []string {
+	var out []string
+	t := org.Walk.TipOrg
+	if org.Status == borgrec.StatusHalted {
+		out = append(out, "halted: the tip's token output was spent by something that is not a step; run borg org resume")
+	}
+	if !bytes.Equal(t.Org, e.root.Pub()) {
+		out = append(out, fmt.Sprintf("foreign root token: the root is %x, this wallet is %x; if it was stolen, run borg org recover", t.Org, e.root.Pub()))
+	}
+	ids, _ := org.GroupIDs()
+	for _, id := range ids {
+		st, err := org.Group(ctx, id)
+		if err == nil && !bytes.Equal(st.Tip.Issuer, t.Org) {
+			out = append(out, fmt.Sprintf("rotation due: group %x epoch %d was begun by %x, not the root; run borg group rotate -all", id, st.Tip.Epoch, st.Tip.Issuer))
+		}
+	}
+	return out
 }
 
 func cmdOrgAdd(ctx context.Context, g *global, args []string) error {
@@ -720,20 +785,39 @@ func cmdGroupCreate(ctx context.Context, g *global, args []string) error {
 
 func cmdGroupRotate(ctx context.Context, g *global, args []string) error {
 	fs := newFlags(g, "group rotate")
+	all := fs.Bool("all", false, "every group: after a handover or a recovery")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 {
-		return usage("group rotate <group>")
+	if (len(pos) != 1) == !*all {
+		return usage("group rotate <group> | group rotate -all")
 	}
 	return change(ctx, g, func(ctx context.Context, o *op) (*borgrec.Org, *transaction.Transaction, *transaction.Transaction, error) {
-		id, st, err := o.findGroup(ctx, pos[0])
-		if err != nil {
-			return nil, nil, nil, err
+		var ids [][borgrec.GroupIDLen]byte
+		if *all {
+			if ids, err = o.org.GroupIDs(); err != nil {
+				return nil, nil, nil, incomplete("groups: %v", err)
+			}
+		} else {
+			id, _, err := o.findGroup(ctx, pos[0])
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			ids = append(ids, id)
 		}
-		if err := o.epoch(ctx, group{id: id, st: st, members: st.Members}); err != nil {
-			return nil, nil, nil, err
+		for _, id := range ids {
+			st, err := o.org.Group(ctx, id)
+			if err != nil {
+				return nil, nil, nil, incomplete("group %x: %v", id, err)
+			}
+			if err := o.epoch(ctx, group{id: id, st: st, members: st.Members}); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		if len(ids) == 0 {
+			g.out("nothing to do: no group")
+			return nil, nil, nil, nil
 		}
 		return o.next(ctx)
 	})

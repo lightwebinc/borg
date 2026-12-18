@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -176,13 +177,25 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	x := newWorld(t, 2)
-	w, err := wallet.NewCompletedProtoWallet(priv(1))
-	if err != nil {
-		t.Fatal(err)
+	old, oldW := openBackends, openWallet
+	t.Cleanup(func() { openBackends, openWallet = old, oldW })
+	// Wallet "w:N" is the wallet of priv(N).
+	openWallet = func(url string, _ time.Duration) (wallet.Interface, error) {
+		var n byte
+		if _, err := fmt.Sscanf(url, "w:%d", &n); err != nil {
+			return nil, fmt.Errorf("no test wallet %q", url)
+		}
+		return wallet.NewCompletedProtoWallet(priv(n))
 	}
-	old := openBackends
-	t.Cleanup(func() { openBackends = old })
-	openBackends = func(_ context.Context, _ settings, _ *state2.Journal) (*backends, error) {
+	openBackends = func(_ context.Context, s settings, _ *state2.Journal) (*backends, error) {
+		u := s.Wallet
+		if u == "" {
+			u = "w:1"
+		}
+		w, err := openWallet(u, 0)
+		if err != nil {
+			return nil, err
+		}
 		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: &coins{k: priv(9)}}, nil
 	}
 	return &rig{t: t, x: x, home: filepath.Join(t.TempDir(), "home")}

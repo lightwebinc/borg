@@ -35,7 +35,17 @@ The home is `-home`, else `$BORG_HOME`, else `~/.borg`.
 | `org remove <key>... [-group G]` | leave G in a new epoch; without `-group`, every group and the roll |
 | `group create <name> [-member KEY]... [-rotate-on-join=false]` | a group with a fresh epoch key wrapped to each member |
 | `group list` | each group: id, name, epoch, members |
-| `group rotate <G>` | a new epoch with the same members |
+| `group rotate <G>` / `group rotate -all` | a new epoch with the same members; `-all` after a handover or a recovery |
+| `group replace <G> [-member KEY]...` | fork the group: its tip record leaves the set, a record of the same gseq takes its place, the epoch above the one removed |
+| `device pair (<key> \| -device-wallet URL) [-group G]...` | grant a device, name it a signer with the device permissions, add it to groups; refused without a recovery key |
+| `device out <key>` | put a device out: signer, every group, the roll |
+| `org resume [-base TXID] [-drop-signer KEY]...` | the root takes back a halted chain (or drops steps after base): a root token on the anchor alone |
+| `org recover -recovery-wallet URL [-from TXID] [-to-wallet URL] [-new-recovery KEY]` | a recovery token: recover-to-self (a new recovery key), or a new root; readers act on it 6 blocks deep |
+| `org handover -to-wallet URL` | the root moves to another wallet's key; the home takes that wallet |
+| `role define <role> -permission P...` | a role (policy kind 0) |
+| `bind <role> (-to KEY\|GROUP \| -to-org HALL:ORIGIN[:GROUP]) [-expiry DUR] [-permission P]...` | bind a role: kind 1 to a key or group, kind 2 to another organization (another hall too) |
+| `unbind <commitment>` | take a policy record off the set |
+| `policy list` | the policy set as the reader verifies it |
 | `signer add <key> -permission P...` | name a signer, quorum 1 |
 | `signer drop <key>` | a signer no more; quorum 0 with none left |
 | `close -confirm CLOSE` | close the chain: no signers, every set empty |
@@ -47,6 +57,11 @@ Every change is one root token signed by the root. Every group change
 begins a new epoch with a fresh key, so the root never needs an older key
 back. A command refuses while a token of the organization is unmined: wait
 for the block, run `borg confirm`, then run it again.
+
+`org show` raises alerts: a halt (the tip's token output spent by
+something that is not a step), a root token that is not this wallet's,
+and groups whose current epoch an older root began (rotation due after a
+handover or a recovery).
 
 Refusals: a signer when the organization has no recovery key; a grant
 without its reveal in a transparent organization (R145); `close` without
