@@ -26,6 +26,7 @@ const (
 	KindTree    = "tree"    // a chain or carrier funding tree (mined)
 	KindToken   = "token"   // a token (mined)
 	KindCarrier = "carrier" // a carrier (never mined; submitted to hosts)
+	KindReserve = "reserve" // a tree output set aside for a carrier to come
 )
 
 // Statuses, in order.
@@ -48,6 +49,11 @@ type Entry struct {
 	Vout   *uint32 `json:"vout,omitempty"` // a carrier: the tree output it spends
 	Tree   string  `json:"tree,omitempty"` // a carrier: its tree's txid
 	Height uint32  `json:"height,omitempty"`
+	// Sources are the transactions a token's inputs spend (hex), sent to
+	// the hosts with it; on its first line only.
+	Sources []string `json:"sources,omitempty"`
+	// Note says why an entry is void.
+	Note string `json:"note,omitempty"`
 }
 
 // Journal is the home's spine file.
@@ -118,6 +124,9 @@ func (j *Journal) fold(e Entry) {
 	if old.Hex == "" {
 		old.Hex = e.Hex
 	}
+	if e.Note != "" {
+		old.Note = e.Note
+	}
 }
 
 // Close closes the file.
@@ -180,12 +189,46 @@ func (j *Journal) Add(e Entry, tx *transaction.Transaction) error {
 
 // Mark records a new status (and a height, for Mined).
 func (j *Journal) Mark(txid, status string, height uint32) error {
+	return j.MarkNote(txid, status, height, "")
+}
+
+// MarkNote is Mark with a note (why an entry is void).
+func (j *Journal) MarkNote(txid, status string, height uint32, note string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if _, ok := j.txs[txid]; !ok {
 		return fmt.Errorf("state2: %s is not journaled", txid)
 	}
-	return j.append(Entry{Txid: txid, Status: status, Height: height})
+	return j.append(Entry{Txid: txid, Status: status, Height: height, Note: note})
+}
+
+// ReserveID is the journal key of a reserved tree output.
+func ReserveID(tree string, vout uint32) string { return fmt.Sprintf("reserve/%s/%d", tree, vout) }
+
+// Reserve sets output vout of tree aside for issuer's next carrier, unless
+// a carrier or another reservation already holds it.
+func (j *Journal) Reserve(issuer, tree string, vout uint32) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	id := ReserveID(tree, vout)
+	if _, ok := j.txs[id]; ok {
+		return fmt.Errorf("state2: %s:%d is already reserved", tree, vout)
+	}
+	for _, e := range j.txs {
+		if e.Kind == KindCarrier && e.Tree == tree && e.Vout != nil && *e.Vout == vout {
+			return fmt.Errorf("state2: %s:%d is already spent by a carrier", tree, vout)
+		}
+	}
+	v := vout
+	return j.append(Entry{Kind: KindReserve, Issuer: issuer, Tree: tree, Vout: &v, Txid: id, Status: Built})
+}
+
+// Reserved reports a reservation of tree:vout no carrier has taken yet.
+func (j *Journal) Reserved(tree string, vout uint32) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.txs[ReserveID(tree, vout)]
+	return ok && e.Status == Built
 }
 
 // Get is the journaled entry and its transaction.
@@ -219,7 +262,7 @@ func (j *Journal) List(keep func(Entry) bool) []Entry {
 // Unsent is every transaction built and not known sent, in journal order:
 // what to send again after a crash.
 func (j *Journal) Unsent() []Entry {
-	return j.List(func(e Entry) bool { return e.Status == Built })
+	return j.List(func(e Entry) bool { return e.Status == Built && e.Kind != KindReserve })
 }
 
 // Spine is a chain's tokens in journal order, void ones left out.
@@ -229,10 +272,13 @@ func (j *Journal) Spine(hall, origin string) []Entry {
 	})
 }
 
-// UsedVouts is the outputs of tree that carriers already spend.
+// UsedVouts is the outputs of tree that carriers spend or reservations
+// hold.
 func (j *Journal) UsedVouts(tree string) []uint32 {
 	var out []uint32
-	for _, e := range j.List(func(e Entry) bool { return e.Kind == KindCarrier && e.Tree == tree && e.Vout != nil }) {
+	for _, e := range j.List(func(e Entry) bool {
+		return (e.Kind == KindCarrier || e.Kind == KindReserve) && e.Tree == tree && e.Vout != nil && e.Status != Void
+	}) {
 		out = append(out, *e.Vout)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a] < out[b] })

@@ -2,6 +2,8 @@ package engine2
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -51,26 +53,49 @@ func (l *Lists) Put(k borgrec.SetKind, e borgrec.Entry) { l.Add[k] = append(l.Ad
 // Drop removes e from set k.
 func (l *Lists) Drop(k borgrec.SetKind, e borgrec.Entry) { l.Remove[k] = append(l.Remove[k], e) }
 
+// ErrLists is a list the contract would refuse: an entry of the wrong
+// form for its set, one removed that the state does not hold, one added
+// that it does, or one both added and removed.
+var ErrLists = errors.New("engine2: lists the contract refuses")
+
 // Apply writes the lists into o against the state before (the state of
-// o's base), and returns the state after o.
-func (l Lists) Apply(o *borgrec.Org, before [4]borgrec.State) [4]borgrec.State {
+// o's base), and returns the state after o. It refuses lists a reader
+// would halt on (ErrLists, or the set's bound) and leaves o unchanged
+// then. Whether the signers may make the change is the builder's check.
+func (l Lists) Apply(o *borgrec.Org, before [4]borgrec.State) ([4]borgrec.State, error) {
 	var after [4]borgrec.State
+	var fields [4]borgrec.SetField
 	for k := range o.Sets {
+		kind := borgrec.SetKind(k)
 		st := before[k].Clone()
 		if st == nil {
 			st = borgrec.State{}
 		}
+		removed := map[[32]byte]bool{}
 		for _, e := range l.Remove[k] {
+			if _, ok := st[e.Commitment]; !ok {
+				return after, fmt.Errorf("%w: %s removes an entry it does not hold", ErrLists, kind)
+			}
+			removed[e.Commitment] = true
 			delete(st, e.Commitment)
 		}
 		for _, e := range l.Add[k] {
+			if err := borgrec.CheckQualifier(kind, e.Qualifier); err != nil {
+				return after, fmt.Errorf("%w: %s: %v", ErrLists, kind, err)
+			}
+			if _, ok := st[e.Commitment]; ok || removed[e.Commitment] {
+				return after, fmt.Errorf("%w: %s adds an entry it holds or removes", ErrLists, kind)
+			}
 			st[e.Commitment] = append([]byte(nil), e.Qualifier...)
 		}
-		add, rem := sorted(l.Add[k]), sorted(l.Remove[k])
-		o.Sets[k] = borgrec.SetField{Count: uint64(len(st)), Root: st.Root(), Add: add, Remove: rem}
-		after[k] = st
+		f := borgrec.SetField{Count: uint64(len(st)), Root: st.Root(), Add: sorted(l.Add[k]), Remove: sorted(l.Remove[k])}
+		if err := f.Validate(kind); err != nil {
+			return after, fmt.Errorf("%w: %v", ErrLists, err)
+		}
+		fields[k], after[k] = f, st
 	}
-	return after
+	o.Sets = fields
+	return after, nil
 }
 
 func sorted(a []borgrec.Entry) []borgrec.Entry {
@@ -138,7 +163,7 @@ func NextRoot(parentTx *transaction.Transaction, parent *borgrec.Org, base [32]b
 
 // CloseRecord is the root token that closes a chain: no signers, quorum 0
 // and every set empty after it.
-func CloseRecord(parentTx *transaction.Transaction, parent *borgrec.Org, state [4]borgrec.State) *borgrec.Org {
+func CloseRecord(parentTx *transaction.Transaction, parent *borgrec.Org, state [4]borgrec.State) (*borgrec.Org, error) {
 	o := NextRoot(parentTx, parent, borgrec.Txid(parentTx), borgrec.ByRoot)
 	o.Signers, o.Quorum = nil, 0
 	var l Lists
@@ -147,6 +172,8 @@ func CloseRecord(parentTx *transaction.Transaction, parent *borgrec.Org, state [
 			l.Drop(borgrec.SetKind(k), e)
 		}
 	}
-	l.Apply(o, state)
-	return o
+	if _, err := l.Apply(o, state); err != nil {
+		return nil, err
+	}
+	return o, nil
 }

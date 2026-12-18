@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -15,6 +17,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/script/interpreter"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bcommon/mint"
 
 	"github.com/lightwebinc/borg/borgrec"
@@ -171,14 +174,11 @@ func grant(ctx context.Context, t *testing.T, e *Engine, c *chain, issuer *Keys,
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx2 := ctx
-	ctr, tr, err := e.Publish(ctx2, c.hall, c.origin, issuer, rec)
+	ctr, err := e.PublishOn(ctx, c.hall, c.origin, issuer, rec, tree, vout)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if borgrec.Txid(tr) != borgrec.Txid(tree) {
-		t.Fatal("the carrier did not spend the output the grant named")
-	}
+	tr := tree
 	run(t, "grant carrier", ctr)
 	cr, err := borgrec.CheckCarrierTx(ctr, tr)
 	if err != nil {
@@ -215,7 +215,7 @@ func TestLifecycle(t *testing.T) {
 		Quorum: 1, Opaque: true, Created: 1798761600, Origin: c.origin}.Org()
 	var l Lists
 	l.Put(borgrec.SetRoll, g1)
-	st := l.Apply(o, c.state)
+	st := apply(t, l, o, c.state)
 	first, err := e.First(ctx, root, ctree, 0, o)
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestLifecycle(t *testing.T) {
 	o = NextStep(pTx, p, Position(p.Signers, dev1.Pub()))
 	l = Lists{}
 	l.Put(borgrec.SetRoll, g2)
-	st = l.Apply(o, c.state)
+	st = apply(t, l, o, c.state)
 	step, err := e.Step(ctx, pTx, p, o, dev1)
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestLifecycle(t *testing.T) {
 	pTx, p = c.tip()
 	o = NextRoot(pTx, p, borgrec.Txid(pTx), borgrec.ByRoot)
 	o.Signers, o.Quorum = Signers(perms, dev1.Pub(), dev2.Pub()), 2
-	st = Lists{}.Apply(o, c.state)
+	st = apply(t, Lists{}, o, c.state)
 	rs, err := e.RootStep(ctx, root, root, pTx, p, first, o)
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestLifecycle(t *testing.T) {
 	o = NextStep(pTx, p, Position(p.Signers, dev1.Pub()), Position(p.Signers, dev2.Pub()))
 	l = Lists{}
 	l.Drop(borgrec.SetRoll, g2)
-	l.Apply(o, c.state)
+	apply(t, l, o, c.state)
 	ks := []*Keys{dev1, dev2}
 	if Position(p.Signers, dev2.Pub()) < Position(p.Signers, dev1.Pub()) {
 		ks = []*Keys{dev2, dev1}
@@ -293,7 +293,7 @@ func TestLifecycle(t *testing.T) {
 	// a resume by the root on the root step, keeping the state after it:
 	// the two-signer step is voided.
 	o = NextRoot(rs, c.rec[2], borgrec.Txid(rs), borgrec.ByRoot)
-	st = Lists{}.Apply(o, c.state)
+	st = apply(t, Lists{}, o, c.state)
 	res, err := e.Resume(ctx, root, root, rs, o)
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestLifecycle(t *testing.T) {
 			l.Drop(borgrec.SetKind(k), en)
 		}
 	}
-	l.Apply(o, c.state)
+	apply(t, l, o, c.state)
 	rec, err := e.Recovery(ctx, recov, res, o)
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +344,10 @@ func TestLifecycle(t *testing.T) {
 	}
 
 	// close, on the resume.
-	cl := CloseRecord(res, c.rec[len(c.rec)-1], c.state)
+	cl, err := CloseRecord(res, c.rec[len(c.rec)-1], c.state)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx3 := ctx
 	clTx, err := e.RootStep(ctx3, root, root, res, c.rec[len(c.rec)-1], res, cl)
 	if err != nil {
@@ -385,14 +388,18 @@ func TestStepRefusesWrongKeys(t *testing.T) {
 	}
 	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
 	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Signers: Signers(perms, dev1.Pub()), Quorum: 1, Created: 1798761600, Origin: origin}.Org()
-	Lists{}.Apply(o, [4]borgrec.State{{}, {}, {}, {}})
+	apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
 	first, err := e.First(ctx, root, ctree, 0, o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := NextStep(first, o, 1)
-	n.Name = "Y"
-	Lists{}.Apply(n, [4]borgrec.State{{}, {}, {}, {}})
+	var l Lists
+	l.Put(borgrec.SetRoll, borgrec.Entry{Commitment: sha256.Sum256([]byte("g")), Qualifier: dev1.Pub()})
+	apply(t, l, n, [4]borgrec.State{{}, {}, {}, {}})
+	if _, err := e.Step(ctx, first, o, n, dev1); err != nil {
+		t.Fatalf("the signer's own step: %v", err)
+	}
 	if _, err := e.Step(ctx, first, o, n, other); err == nil {
 		t.Fatal("a stranger's key signed a step")
 	}
@@ -444,8 +451,20 @@ func TestResendAfterCrash(t *testing.T) {
 	}
 }
 
-// TestTreeReuse: carriers take a tree's outputs in turn, and a new tree
-// is minted only when all are used.
+func policy(t *testing.T, issuer *Keys, n int) []byte {
+	t.Helper()
+	var origin [borgrec.OriginLen]byte
+	p := borgrec.Policy{Kind: borgrec.KindDefinition, Role: fmt.Sprintf("r%d", n), Permissions: []string{"a/b/c"}, Created: 1798761600}
+	p.Head = borgrec.Head{Hall: hall, Origin: origin, Issuer: issuer.Pub()}
+	rec, err := p.Encode()
+	if err != nil {
+		t.Fatalf("policy record: %v", err)
+	}
+	return rec
+}
+
+// TestTreeReuse: carriers take a tree's funding outputs in turn, never its
+// change, and a new tree is minted only when all are used.
 func TestTreeReuse(t *testing.T) {
 	ctx := context.Background()
 	d := newDev()
@@ -453,28 +472,322 @@ func TestTreeReuse(t *testing.T) {
 	e.TreeSize = 2
 	iss := keys(t, 7)
 	var origin [borgrec.OriginLen]byte
+	lock, _ := borgrec.FundingScript(iss.Pub())
 	seen := map[string]bool{}
 	trees := map[[32]byte]bool{}
-	for i := 0; i < 3; i++ {
-		p := borgrec.Policy{Kind: borgrec.KindDefinition, Role: fmt.Sprintf("r%d", i), Permissions: []string{"app/x"}, Created: 1798761600}
-		p.Head = borgrec.Head{Hall: hall, Origin: origin, Issuer: iss.Pub()}
-		rec, err := p.Encode()
-		if err != nil {
-			t.Skipf("policy record: %v", err)
-		}
-		c, tr, err := e.Publish(ctx, hall, origin, iss, rec)
+	for i := 0; i < 5; i++ {
+		c, tr, err := e.Publish(ctx, hall, origin, iss, policy(t, iss, i))
 		if err != nil {
 			t.Fatal(err)
 		}
-		at := fmt.Sprintf("%s:%d", tr.TxID(), c.Inputs[0].SourceTxOutIndex)
+		v := c.Inputs[0].SourceTxOutIndex
+		if !bytes.Equal(*tr.Outputs[v].LockingScript, lock) {
+			t.Fatalf("carrier %d spends output %d, not a funding output (the change?)", i, v)
+		}
+		at := fmt.Sprintf("%s:%d", tr.TxID(), v)
 		if seen[at] {
 			t.Fatalf("output %s used twice", at)
 		}
 		seen[at] = true
 		trees[borgrec.Txid(tr)] = true
+		if _, err := borgrec.CheckCarrierTx(c, tr); err != nil {
+			t.Fatalf("carrier %d: %v", i, err)
+		}
 	}
-	if len(trees) != 2 {
-		t.Fatalf("%d trees for 3 carriers on trees of 2", len(trees))
+	if len(trees) != 3 {
+		t.Fatalf("%d trees for 5 carriers on trees of 2", len(trees))
+	}
+}
+
+// TestChangeNeverHandedOut: a tree's change output is neither offered nor
+// spendable as a carrier, and a chain tree's change is no origin.
+func TestChangeNeverHandedOut(t *testing.T) {
+	ctx := context.Background()
+	e := newEngine(t, newDev())
+	e.TreeSize = 1
+	iss := keys(t, 7)
+	tree, err := e.FundingTree(ctx, iss, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree.Outputs) != 2 {
+		t.Fatalf("tree has %d outputs, want the funding output and change", len(tree.Outputs))
+	}
+	if _, err := Carrier(ctx, iss, policy(t, iss, 0), tree, 1); !errors.Is(err, ErrNotFunding) {
+		t.Fatalf("a carrier on the change: %v", err)
+	}
+	if _, err := Carrier(ctx, keys(t, 8), policy(t, keys(t, 8), 0), tree, 0); !errors.Is(err, ErrNotFunding) {
+		t.Fatalf("a carrier on another key's tree: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		tr, v, err := e.NextOutput(ctx, iss)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v != 0 {
+			t.Fatalf("NextOutput offered output %d of %s, a change output", v, tr.TxID())
+		}
+	}
+	root := keys(t, 1)
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Created: 1798761600, Origin: borgrec.Outpoint(borgrec.Txid(ctree), 1)}.Org()
+	if _, err := e.First(ctx, root, ctree, 1, o); !errors.Is(err, ErrNotFunding) {
+		t.Fatalf("a first token on the chain tree's change: %v", err)
+	}
+}
+
+// TestReserve: reservations made at once never collide, PublishOn takes
+// exactly the reserved output, and an output is reserved once.
+func TestReserve(t *testing.T) {
+	ctx := context.Background()
+	e := newEngine(t, newDev())
+	e.TreeSize = 3
+	iss := keys(t, 7)
+	type got struct {
+		tree *transaction.Transaction
+		vout uint32
+		err  error
+	}
+	out := make(chan got, 8)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tr, v, err := e.NextOutput(ctx, iss)
+			out <- got{tr, v, err}
+		}()
+	}
+	wg.Wait()
+	close(out)
+	seen := map[string]bool{}
+	var one got
+	for g := range out {
+		if g.err != nil {
+			t.Fatal(g.err)
+		}
+		at := fmt.Sprintf("%s:%d", g.tree.TxID(), g.vout)
+		if seen[at] {
+			t.Fatalf("%s reserved twice", at)
+		}
+		seen[at] = true
+		one = g
+	}
+	c, err := e.PublishOn(ctx, hall, [borgrec.OriginLen]byte{}, iss, policy(t, iss, 1), one.tree, one.vout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Inputs[0].SourceTxOutIndex != one.vout || *c.Inputs[0].SourceTXID != *one.tree.TxID() {
+		t.Fatal("PublishOn spent another output than the one reserved")
+	}
+	if _, err := e.PublishOn(ctx, hall, [borgrec.OriginLen]byte{}, iss, policy(t, iss, 2), one.tree, one.vout); !errors.Is(err, ErrNotReserved) {
+		t.Fatalf("a second carrier on one reservation: %v", err)
+	}
+	if err := e.J.Reserve(hex.EncodeToString(iss.Pub()), one.tree.TxID().String(), one.vout); err == nil {
+		t.Fatal("an output a carrier spends was reserved again")
+	}
+}
+
+// refusing is a network that refuses some transactions for good.
+type refusing struct {
+	*dev
+	refuse map[string]bool
+	subs   map[string]int
+}
+
+func (r *refusing) Broadcast(ctx context.Context, tx *transaction.Transaction) error {
+	if r.refuse[tx.TxID().String()] {
+		return fmt.Errorf("double spend: %w", ErrRefused)
+	}
+	return r.dev.Broadcast(ctx, tx)
+}
+
+func (r *refusing) Submit(ctx context.Context, h string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
+	r.subs[tx.TxID().String()] = len(sources)
+	return r.dev.Submit(ctx, h, tx, sources...)
+}
+
+// TestResendVoidsRefusedAndKeepsSources: an entry refused for good is made
+// void with a notice and the rest still go; a token goes again with the
+// sources journaled beside it.
+func TestResendVoidsRefusedAndKeepsSources(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	dir := t.TempDir()
+	j, err := state2.Open(filepath.Join(dir, "spine.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	var notes []Notice
+	e := &Engine{Builder: Builder{Fees: fees, Funder: &coins{k: key(0x50)}}, J: j, Net: d, Notify: func(n Notice) { notes = append(notes, n) }}
+	root := keys(t, 1)
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Created: 1798761600, Origin: origin}.Org()
+	apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
+	first, err := e.First(ctx, root, ctree, 0, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := e.Builder.ChainTree(ctx, keys(t, 9), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.fail = errors.New("down")
+	if err := e.send(ctx, state2.Entry{Kind: state2.KindTree, Issuer: "x"}, bad); err == nil {
+		t.Fatal("sent while down")
+	}
+	if err := e.SendToken(ctx, hall, origin, first, ctree); err == nil {
+		t.Fatal("sent while down")
+	}
+	d.fail = nil
+	r := &refusing{dev: d, refuse: map[string]bool{bad.TxID().String(): true}, subs: map[string]int{}}
+	e.Net = r
+	if err := e.Resend(ctx); !errors.Is(err, ErrRefused) {
+		t.Fatalf("resend: %v, want the refusal reported", err)
+	}
+	if len(notes) != 1 || notes[0].Txid != bad.TxID().String() {
+		t.Fatalf("notices %v", notes)
+	}
+	if en, _, _ := j.Get(bad.TxID().String()); en.Status != state2.Void || en.Note == "" {
+		t.Fatalf("refused entry %+v", en)
+	}
+	if en, _, _ := j.Get(first.TxID().String()); en.Status != state2.Sent {
+		t.Fatalf("the token after the refused entry: %+v", en)
+	}
+	if r.subs[first.TxID().String()] != 1 {
+		t.Fatalf("the token went to the hosts with %d sources, want its chain tree", r.subs[first.TxID().String()])
+	}
+	if len(j.Unsent()) != 0 {
+		t.Fatal("unsent left")
+	}
+}
+
+// counting is a wallet that counts its signatures.
+type counting struct {
+	Signer
+	n int
+}
+
+func (c *counting) CreateSignature(ctx context.Context, args wallet.CreateSignatureArgs, o string) (*wallet.CreateSignatureResult, error) {
+	c.n++
+	return c.Signer.CreateSignature(ctx, args, o)
+}
+
+// TestSignsOnce: each borg input is signed once per key, however many
+// passes the fee takes, plus one field signature per token.
+func TestSignsOnce(t *testing.T) {
+	ctx := context.Background()
+	e := newEngine(t, newDev())
+	e.Fees = mint.Fees{SatPerByte: 1, Floor: 1}
+	rk := keys(t, 1)
+	cw := &counting{Signer: rk.W}
+	root := &Keys{W: cw, Originator: "t", Identity: rk.Identity}
+	d1, d2 := keys(t, 2), keys(t, 3)
+	c1, c2 := &counting{Signer: d1.W}, &counting{Signer: d2.W}
+	k1 := &Keys{W: c1, Originator: "t", Identity: d1.Identity}
+	k2 := &Keys{W: c2, Originator: "t", Identity: d2.Identity}
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw.n = 0
+	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Signers: Signers(perms, k1.Pub(), k2.Pub()), Quorum: 2, Created: 1798761600, Origin: origin}.Org()
+	st := apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
+	first, err := e.First(ctx, root, ctree, 0, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cw.n != 2 {
+		t.Fatalf("first: %d root signatures, want 2 (input and field)", cw.n)
+	}
+	n := NextStep(first, o, 1, 2)
+	g := borgrec.Entry{Commitment: sha256.Sum256([]byte("g")), Qualifier: k1.Pub()}
+	var l Lists
+	l.Put(borgrec.SetRoll, g)
+	apply(t, l, n, st)
+	ks := []*Keys{k1, k2}
+	if Position(o.Signers, k1.Pub()) != 1 {
+		ks = []*Keys{k2, k1}
+	}
+	step, err := e.Step(ctx, first, o, n, ks...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, "step", step)
+	first1, second := c1.n, c2.n
+	if ks[0] == k2 {
+		first1, second = c2.n, c1.n
+	}
+	if first1 != 2 || second != 1 {
+		t.Fatalf("step: %d and %d signatures, want 2 (input, field) and 1", first1, second)
+	}
+}
+
+// TestRefusedBeforeSigning: a step the contract would halt on (too few
+// signers for the quorum, a change no signer may make, lists that do not
+// fold) is refused with no signature made.
+func TestRefusedBeforeSigning(t *testing.T) {
+	ctx := context.Background()
+	e := newEngine(t, newDev())
+	root := keys(t, 1)
+	d1, d2 := keys(t, 2), keys(t, 3)
+	c1 := &counting{Signer: d1.W}
+	k1 := &Keys{W: c1, Originator: "t", Identity: d1.Identity}
+	ctree, err := e.ChainTree(ctx, root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
+	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Signers: Signers([]string{"borg/drop/signer"}, k1.Pub(), d2.Pub()), Quorum: 2, Created: 1798761600, Origin: origin}.Org()
+	st := apply(t, Lists{}, o, [4]borgrec.State{{}, {}, {}, {}})
+	first, err := e.First(ctx, root, ctree, 0, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := borgrec.Entry{Commitment: sha256.Sum256([]byte("g")), Qualifier: k1.Pub()}
+	p1 := Position(o.Signers, k1.Pub())
+
+	// quorum 2, one signer
+	n := NextStep(first, o, p1)
+	var l Lists
+	l.Put(borgrec.SetRoll, g)
+	apply(t, l, n, st)
+	if _, err := e.Step(ctx, first, o, n, k1); err == nil {
+		t.Fatal("a step under quorum")
+	}
+	// both sign, but neither may admit a grant
+	p2 := Position(o.Signers, d2.Pub())
+	n = NextStep(first, o, p1, p2)
+	apply(t, l, n, st)
+	ks := []*Keys{k1, d2}
+	if p2 < p1 {
+		ks = []*Keys{d2, k1}
+	}
+	if _, err := e.Step(ctx, first, o, n, ks...); err == nil {
+		t.Fatal("a change no signer may make")
+	}
+	if c1.n != 0 {
+		t.Fatalf("%d signatures made before refusing", c1.n)
+	}
+	// lists that do not fold
+	var bad Lists
+	bad.Drop(borgrec.SetRoll, g)
+	if _, err := bad.Apply(NextStep(first, o, p1), st); !errors.Is(err, ErrLists) {
+		t.Fatalf("removing an entry not held: %v", err)
+	}
+	var wrong Lists
+	wrong.Put(borgrec.SetGroups, g)
+	if _, err := wrong.Apply(NextStep(first, o, p1), st); !errors.Is(err, ErrLists) {
+		t.Fatalf("an entry of the wrong form: %v", err)
 	}
 }
 
@@ -491,14 +804,14 @@ func TestNoSignerRootStep(t *testing.T) {
 	origin := borgrec.Outpoint(borgrec.Txid(ctree), 0)
 	o := FirstRecord{Hall: hall, Name: "X", Root: root.Pub(), Created: 1798761600, Origin: origin}.Org()
 	empty := [4]borgrec.State{{}, {}, {}, {}}
-	Lists{}.Apply(o, empty)
+	apply(t, Lists{}, o, empty)
 	first, err := e.First(ctx, root, ctree, 0, o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run(t, "first", first)
 	n := NextRoot(first, o, borgrec.Txid(first), borgrec.ByRoot)
-	Lists{}.Apply(n, empty)
+	apply(t, Lists{}, n, empty)
 	rs, err := e.RootStep(ctx, root, root, first, o, first, n)
 	if err != nil {
 		t.Fatal(err)
@@ -518,4 +831,13 @@ func TestNextRootBase(t *testing.T) {
 	if o.Base != base || o.Prev != borgrec.Txid(parent) || o.Seq != 1 {
 		t.Fatalf("base %x prev %x seq %d", o.Base, o.Prev, o.Seq)
 	}
+}
+
+func apply(t *testing.T, l Lists, o *borgrec.Org, st [4]borgrec.State) [4]borgrec.State {
+	t.Helper()
+	after, err := l.Apply(o, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return after
 }
