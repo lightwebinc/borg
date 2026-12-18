@@ -53,8 +53,10 @@ transactions' minimal paths. Anything more or less is `beef`.
 | group record at `gseq` above 0 | its funding tree, its predecessor record and the predecessor's funding tree |
 
 Every transaction but an unmined carrier is proven against the host's
-headers. Byte rules run before proofs, so a malformed object is refused
-for its bytes even when its proof is also missing.
+headers. A transaction that must carry a proof and carries none is a
+shape fault (`beef`), as is a carrier that carries one. Byte rules run
+before proofs, so a malformed object is refused for its bytes even when
+a proof it carries also fails.
 
 **What is admitted.** A token admits output 0, and a root token also its
 anchor (output 1) and recovery anchor (output 2). A carrier admits its
@@ -66,8 +68,8 @@ of the spec ([spec.md](spec.md), section 2 and each rule) and these of the host:
 
 | Reason | Meaning | Final |
 | --- | --- | --- |
-| `beef` | the BEEF breaks its shape or bound | yes |
-| `unmined` | a transaction that must be proven is not, or the header source did not answer | no |
+| `beef` | the BEEF breaks its shape or bound, or a transaction that must carry a proof carries none | yes |
+| `unmined` | a proof is carried but does not verify against the host's headers (they may not reach its block yet), or the header source did not answer | no |
 | `not-borg` | the subject is not a borg token or carrier | yes |
 | `wrong-hall` | the subject names a hall this topic is not | yes |
 | `cap` | the funding outpoint already holds 8 uncommitted carriers with lower commitments | no |
