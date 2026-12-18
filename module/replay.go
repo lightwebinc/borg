@@ -21,7 +21,7 @@ import (
 // Ordered replay (bcommon module.Replayer): how this host fills a hall's
 // topic from a sibling host, never by an unordered synchronization of
 // unspent outputs. Everything answered is admitted here through the
-// host's ordinary path, so every admission rule holds. A walk is three
+// host's ordinary path, so every admission rule holds. A walk is four
 // phases, each finished before the next reads the index:
 //
 //  1. tokens: for each organization the host knows in the hall (it holds
@@ -31,14 +31,17 @@ import (
 //     root step's anchor transaction (the latest root token before it),
 //     and a first token's chain tree from the host's chain source
 //     (BORG_ASSET_URL or BORG_CHAIN; without one, a gap);
-//  2. carriers: for each such organization, every entry of the state after
+//  2. voided: the tokens the held ones name as prev or base that the host
+//     lacks, asked by txid (token), each after its parent: a resume or a
+//     recovery may fold on a voided token;
+//  3. carriers: for each such organization, every entry of the state after
 //     the tip whose carrier the host lacks, asked by commitment (carrier),
 //     group records in gseq order, each past gseq 0 with its predecessor;
-//  3. wraps: the wraps the group records of each organization name that
+//  4. wraps: the wraps the group records of each organization name that
 //     the host lacks (carrier).
 //
 // What no class leads to is not replayed: an organization the host knows
-// nothing of, a token off the peer's canonical path (voided), a carrier
+// nothing of, a voided token no held token names as prev or base, a carrier
 // no current entry commits, and an uncommitted carrier.
 
 // KindsReplayed are the kinds a walk answers objects as.
@@ -57,7 +60,7 @@ func (s *Service) Replay(ctx context.Context, r *bmodule.ReplayRequest) (*bmodul
 	}
 	w := replay.New(r)
 	w.MaxBEEF = s.o.MaxBEEF
-	return w.Run(ctx, s.replayTokens(hall), s.replayCarriers(hall, false), s.replayCarriers(hall, true))
+	return w.Run(ctx, s.replayTokens(hall), s.replayVoided(hall), s.replayCarriers(hall, false), s.replayCarriers(hall, true))
 }
 
 // known are the organizations the host knows in hall, by origin hex.
@@ -228,7 +231,91 @@ func (s *Service) reads(ctx context.Context, tx *transaction.Transaction, o *bor
 	return read, after, ""
 }
 
-// replayCarriers is phase 2 (the state's entries) or, with wraps, phase 3
+// replayVoided is phase 2: the tokens the held ones name as prev or base
+// that the host lacks, voided tokens no path answers, asked by txid
+// (token), each answered after its parent. Without them a fold on a voided
+// base leaves every set unresolved.
+func (s *Service) replayVoided(hall string) replay.Phase {
+	return replay.Phase{
+		Name:  "voided",
+		Items: func(context.Context, *replay.Walk) ([]string, error) { return s.known(hall), nil },
+		Do: func(ctx context.Context, w *replay.Walk, origin string, _ *string) (bool, error) {
+			k, ok := orgOf(hall, origin)
+			if !ok {
+				return true, nil
+			}
+			fetched := map[[32]byte]*transaction.Transaction{}
+			txOf := func(id [32]byte) *transaction.Transaction {
+				if t := fetched[id]; t != nil {
+					return t
+				}
+				t, _ := s.Index.Tx(id)
+				return t
+			}
+			var visit func(id [32]byte, depth int) error
+			visit = func(id [32]byte, depth int) error {
+				if depth > borgrec.MaxSafe || fetched[id] != nil || s.Index.HasToken(id) || w.Sent(chainhash.Hash(id)) {
+					return nil
+				}
+				tx, err := s.askToken(ctx, w, hall, id)
+				if err != nil {
+					return err
+				}
+				tok, rerr := borgrec.ReadToken(tx)
+				if tx == nil || rerr != nil || tok.Org.Hall != hall || tok.Org.Origin != k.Origin {
+					w.Gap(fmt.Sprintf("token %x: the peer has none of this organization", id[:6]))
+					return nil
+				}
+				fetched[id] = tx
+				o := tok.Org
+				if o.Seq > 0 && txOf(o.Prev) == nil {
+					if err := visit(o.Prev, depth+1); err != nil {
+						return err
+					}
+				}
+				read, after, gap := s.reads(ctx, tx, o, txOf, s.lastRootBefore(txOf, o.Prev))
+				if gap != "" {
+					w.Gap(gap)
+					return nil
+				}
+				beef, err := index.SubmissionBEEF(append(read, tx)...)
+				if err != nil {
+					w.Gap(err.Error())
+					return nil
+				}
+				obj := bmodule.ReplayObject{Txid: chainhash.Hash(id), BEEF: beef, Kind: replay.KindToken}
+				for _, a := range after {
+					if w.SentNow(a) {
+						obj.After = append(obj.After, a)
+					}
+				}
+				return w.Emit(obj)
+			}
+			for _, id := range s.Index.MissingRefs(k) {
+				if err := visit(id, 0); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		},
+	}
+}
+
+// askToken asks the peer for a token by txid.
+func (s *Service) askToken(ctx context.Context, w *replay.Walk, hall string, id [32]byte) (*transaction.Transaction, error) {
+	outs, err := w.Ask(ctx, borgrec.LookupService, map[string]string{"class": index.ClassToken, "hall": hall, "token": hex.EncodeToString(id[:])})
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range outs {
+		if [32]byte(o.Txid) == id && o.Vout == borgrec.VoutToken && o.Tx != nil {
+			return o.Tx, nil
+		}
+	}
+	return nil, nil
+}
+
+// replayCarriers is phase 3 (the state's entries) or, with wraps, phase 4
 // (the wraps the group records name).
 func (s *Service) replayCarriers(hall string, wraps bool) replay.Phase {
 	name := "carriers"

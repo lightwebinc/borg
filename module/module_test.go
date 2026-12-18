@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -59,7 +60,7 @@ func TestTheScenarioThroughTheEngine(t *testing.T) {
 		t.Fatalf("context %s", hyd[0].Context)
 	}
 	f := e.lookup(t, map[string]any{"class": "set", "hall": vectors2.Hall, "origin": origin, "set": "roll"})
-	if f.Type != lookup.AnswerTypeFreeform || f.Result.(*index.SetAnswer).Count != 3 {
+	if f.Type != lookup.AnswerTypeFreeform || f.Result.(*index.SetAnswer).Count != 2 {
 		t.Fatalf("set: %+v", f)
 	}
 	if e.host.count("borg_admitted_total", map[string]string{"kind": "recovery"}) != 1 || e.host.count("borg_admitted_total", map[string]string{"kind": "group"}) != 2 {
@@ -218,11 +219,11 @@ func TestReplay(t *testing.T) {
 	var want, got map[string]any
 	_ = json.Unmarshal([]byte(report(full, h.A)), &want)
 	_ = json.Unmarshal([]byte(report(empty, h.A)), &got)
-	if len(want["voided"].([]any)) != 1 || len(got["voided"].([]any)) != 0 {
-		t.Fatalf("voided: %v / %v", want["voided"], got["voided"])
+	// The voided token recovery-6 folds on is replayed by txid, so the
+	// rebuilt host folds the same sets (none absent, none unresolved).
+	if len(want["voided"].([]any)) != 1 {
+		t.Fatalf("voided: %v", want["voided"])
 	}
-	delete(want, "voided")
-	delete(got, "voided")
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("replayed:\n%v\nwant\n%v", got, want)
 	}
@@ -240,5 +241,28 @@ func TestPricesAreRefused(t *testing.T) {
 	delete(env, "BORG_PRICES")
 	if _, err := ParseConfig(func(k string) string { return env[k] }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Spec section 9.3: the eviction of a committed carrier is refused and the
+// index keeps it; an uncommitted one is dropped.
+func TestEvictionOfACommittedCarrierRefused(t *testing.T) {
+	h := vectors2.BuildHost()
+	e := newEngine(t, h.B, nil, clock)
+	feed(t, e, h, h.B)
+	ctx := context.Background()
+	g0 := borgrec.Txid(h.Txs["group-0"])
+	if err := e.m.LS.OutputEvicted(ctx, &transaction.Outpoint{Txid: chainhash.Hash(g0)}); !errors.Is(err, ErrCommitted) {
+		t.Fatalf("committed: %v", err)
+	}
+	if !e.m.LS.Index.HasCarrier(g0) {
+		t.Fatal("a committed carrier dropped")
+	}
+	u := borgrec.Txid(h.Txs["grant-uncommitted"])
+	if err := e.m.LS.OutputEvicted(ctx, &transaction.Outpoint{Txid: chainhash.Hash(u)}); err != nil {
+		t.Fatal(err)
+	}
+	if e.m.LS.Index.HasCarrier(u) {
+		t.Fatal("an evicted uncommitted carrier kept")
 	}
 }

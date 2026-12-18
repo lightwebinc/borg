@@ -18,7 +18,7 @@ import (
 
 // The journal's group commit (BORG_JOURNAL_SYNC_MS): lines in the file at
 // once and in order, fsynced together off the caller's path, a process
-// crash losing nothing, Close flushing, a failed fsync tried again.
+// crash losing nothing, Close flushing, a failed fsync failing closed.
 
 func sLine(i int) Line {
 	return Line{Kind: index.LineDrop, Commitment: fmt.Sprintf("%064x", i+1), At: int64(1_700_000_000 + i)}
@@ -256,46 +256,63 @@ func TestJournalCloseFlushes(t *testing.T) {
 	}
 }
 
-func TestJournalFailedSyncTriedAgain(t *testing.T) {
+func TestJournalFailsClosedAfterAFailedSync(t *testing.T) {
 	d := t.TempDir()
 	j, _ := NewFileJournal(d)
 	j.SyncEvery = time.Hour
 	boom := errors.New("disk full")
-	var fail atomic.Bool
-	fail.Store(true)
-	j.fsync = func(f *os.File) error {
-		if fail.Load() {
-			return boom
-		}
-		return f.Sync()
+	j.fsync = func(*os.File) error { return boom }
+	if err := j.Append(sLine(0)); err != nil {
+		t.Fatal(err)
 	}
-	var errs, oks atomic.Int64
-	j.OnSync = func(_ int, _ time.Duration, err error) {
-		if err != nil {
-			errs.Add(1)
-		} else {
-			oks.Add(1)
-		}
-	}
-	_ = j.Append(sLine(0))
-	_ = j.Append(sLine(1))
 	j.timedSync()
-	if errs.Load() != 1 || j.pending != 2 || !j.armed {
-		t.Fatalf("errors %d pending %d armed %v: the lines are not left for the next window", errs.Load(), j.pending, j.armed)
+	j.fsync = func(f *os.File) error { return f.Sync() }
+	if err := j.Append(sLine(1)); !errors.Is(err, boom) {
+		t.Fatalf("an Append after a failed fsync: %v", err)
 	}
-	if err := j.Append(sLine(2)); err == nil || !errors.Is(err, boom) {
+	if err := j.Sync(); !errors.Is(err, boom) {
+		t.Fatalf("a Sync after a failed fsync: %v", err)
+	}
+	if got := loadAll(t, d); len(got) != 1 {
+		t.Fatalf("%d lines: nothing is written once broken", len(got))
+	}
+}
+
+func TestJournalEveryLineFailsClosed(t *testing.T) {
+	j, _ := NewFileJournal(t.TempDir())
+	boom := errors.New("eio")
+	j.fsync = func(*os.File) error { return boom }
+	if err := j.Append(sLine(0)); !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	j.fsync = func(f *os.File) error { return f.Sync() }
+	if err := j.Append(sLine(1)); !errors.Is(err, boom) {
 		t.Fatalf("%v", err)
 	}
-	if err := j.Append(sLine(3)); err != nil {
-		t.Fatalf("reported twice: %v", err)
+}
+
+// A write cut short is cut back off the file, so the next line starts on
+// its own.
+func TestJournalPartialWriteCutOff(t *testing.T) {
+	d := t.TempDir()
+	j, _ := NewFileJournal(d)
+	if err := j.Append(sLine(0)); err != nil {
+		t.Fatal(err)
 	}
-	fail.Store(false)
-	j.timedSync()
-	if oks.Load() != 1 || j.pending != 0 {
-		t.Fatalf("oks %d pending %d", oks.Load(), j.pending)
+	j.write = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, errors.New("no space")
+	}
+	if err := j.Append(sLine(1)); err == nil {
+		t.Fatal("a short write reported no error")
+	}
+	j.write = nil
+	if err := j.Append(sLine(2)); err != nil {
+		t.Fatal(err)
 	}
 	_ = j.Close()
-	if got := loadAll(t, d); len(got) != 4 {
+	got := loadAll(t, d)
+	if len(got) != 2 || !same(t, got[0], sLine(0)) || !same(t, got[1], sLine(2)) {
 		t.Fatalf("%d lines", len(got))
 	}
 }

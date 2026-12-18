@@ -202,6 +202,7 @@ func BuildHost() *Host {
 	t4 := keep("token-4", StepTx(r3, o3, o4, dev))
 	b.Mine(105, t4)
 	step("token-4", "a step revoking grant-1", HostTip, onlyA, r3, t4)
+	afterT4 := st
 
 	st = afterR3
 	o5 := RootNext(r3, o3, r3, borgrec.ByRoot)
@@ -211,13 +212,13 @@ func BuildHost() *Host {
 	b.Mine(106, r5)
 	step("resume-5", "a resume from root-3: token-4 is voided; its roll declares a root no fold gives (unresolved)", HostTip, onlyA, r3, r5)
 
-	st = afterR3
-	o6 := RootNext(r5, o5, r3, borgrec.ByRecovery)
+	st = afterT4
+	o6 := RootNext(r5, o5, t4, borgrec.ByRecovery)
 	o6.Org = NewRoot.Pub()
 	sets(o6, [4][]borgrec.Entry{}, [4][]borgrec.Entry{})
 	x6 := keep("recovery-6", RecoveryTx(Recovery, r5, o6))
 	b.Mine(107, x6)
-	step("recovery-6", "a recovery to a new root with base root-3, mending the roll; 2 blocks deep, so the walk is unverified", 108, onlyA, r5, x6)
+	step("recovery-6", "a recovery to a new root with base token-4, which resume-5 voided: its fold reads a voided token; 2 blocks deep, so the walk is unverified", 108, onlyA, r5, x6)
 	h.Steps = append(h.Steps, HostStep{Name: "recovery-6-deep", Note: "nothing submitted: the recovery token is 6 blocks deep; the groups still hold the old root's custody key and not the new root's", Tip: 112, Snap: onlyA})
 
 	oB := First(Root, treeA, 1, nil, 0)
@@ -340,6 +341,15 @@ func (h *Host) questions(origin [borgrec.OriginLen]byte) {
 	q("group", "", base("group", map[string]any{"group": hex.EncodeToString(h.Team[:])}), "ok")
 	q("origins-root", "", map[string]any{"class": "origins", "hall": Hall, "key": hex.EncodeToString(Root.Pub())}, "ok")
 	q("origins-new-root", "", map[string]any{"class": "origins", "hall": Hall, "key": hex.EncodeToString(NewRoot.Pub())}, "ok")
+	tq := func(tx string) map[string]any { return map[string]any{"class": "token", "hall": Hall, "token": tx} }
+	q("token-voided", "a token by txid, voided included: the base recovery-6 folds on", tq(id("token-4")), "ok")
+	q("token-on-the-path", "", tq(id("recovery-6")), "ok")
+	q("token-of-the-second-organization", "", tq(id("token-b")), "ok")
+	q("token-unknown", "a txid the host holds no token of: no outputs", tq(id("grant-1")), "ok")
+	q("token-of-another-hall", "no outputs", map[string]any{"class": "token", "hall": "partner_hall_qmzkvtwrxp", "token": id("token-4")}, "ok")
+	q("token-missing", "", map[string]any{"class": "token", "hall": Hall}, "question")
+	q("token-with-an-origin", "the token class takes no origin", map[string]any{"class": "token", "hall": Hall, "origin": o, "token": id("token-4")}, "question")
+	q("set-after-a-voided-token", "the set class's token: the state after any held token of the organization", base("set", map[string]any{"set": "roll", "token": id("token-4")}), "ok")
 	q("unknown-class", "", map[string]any{"class": "history", "hall": Hall, "origin": o}, "question")
 	q("field-the-class-does-not-take", "", base("org", map[string]any{"set": "roll"}), "question")
 	q("upper-case-hex", "", map[string]any{"class": "org", "hall": Hall, "origin": hex.EncodeToString(origin[:])[:70] + "AB"}, "question")

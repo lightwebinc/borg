@@ -208,12 +208,21 @@ func (s *Service) delete(ctx context.Context, hall string, id [32]byte, why stri
 	}
 }
 
-// OutputEvicted implements module.LookupService: an evicted carrier is
-// dropped and never answered again. A token is never evicted by borg; one
+// ErrCommitted refuses the eviction of a carrier a held token commits.
+var ErrCommitted = errors.New("ls_borg: the carrier is committed and kept (spec section 9.3)")
+
+// OutputEvicted implements module.LookupService: an evicted uncommitted
+// carrier is dropped and never answered again; the eviction of a committed
+// one is refused (ErrCommitted). A token is never evicted by borg; one
 // the host evicts is logged and kept, since a resume or a recovery may
 // name it as its base.
 func (s *Service) OutputEvicted(_ context.Context, o *transaction.Outpoint) error {
 	id := [32]byte(o.Txid)
+	if s.Index.Committed(id) {
+		// Spec section 9.3: a committed carrier is kept while committed.
+		// The eviction is refused, and the index and journal keep it.
+		return fmt.Errorf("%w: %s", ErrCommitted, o.Txid.String())
+	}
 	if s.Index.HasCarrier(id) {
 		if err := s.write(index.DropLine(id, s.o.Now())); err != nil {
 			return err

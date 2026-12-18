@@ -148,19 +148,20 @@ func (ix *Index) restoreCarrier(tx *transaction.Transaction, c *borgrec.Carrier,
 	if ix.carriers[c.Commitment] != nil {
 		return
 	}
-	ix.carriers[c.Commitment] = &carrier{c: c, tx: tx, admitted: at, current: at}
-	ix.funding[c.Funding] = append(ix.funding[c.Funding], c.Commitment)
-	ix.views = map[Org]*View{}
+	ix.put(tx, c, at)
 }
 
-// Restarted moves the retention clock of every committed carrier to now:
-// when a carrier was last current is not journaled, and a later clock only
-// keeps it longer.
+// Restarted counts every committed carrier as named now: whether and when
+// a prune last saw a carrier named is not journaled, and a later clock
+// only keeps it longer.
 func (ix *Index) Restarted() {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	now := ix.now()
-	for _, c := range ix.carriers {
+	for id, c := range ix.carriers {
+		if ix.committed(id, c.c) {
+			c.named = true
+		}
 		if c.current.Before(now) {
 			c.current = now
 		}

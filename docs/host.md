@@ -94,10 +94,18 @@ at the canonical tip (`borgrec.Walk`):
 | What | Kept |
 | --- | --- |
 | tokens | forever, voided ones included |
-| a committed carrier (named by an entry of the state at the tip, whatever its status, `mismatch` included) | while it is named, and at least `BORG_RETENTION_DAYS` after the last prune that saw it named |
-| an uncommitted carrier | 24 hours |
+| a named carrier: an entry of the state after its organization's tip names it, whatever the entry's status (`mismatch` included), or a group record so named names it as a wrap | while it is named, and at least `BORG_RETENTION_DAYS` after the last prune that saw it named |
+| a carrier no prune saw named | 24 hours after it arrived |
 
-A wrap counts as committed when a committed group record names it.
+When a set after the tip is unresolved, or the host lacks a token the fold
+needs, every carrier a token of the organization adds (and the wraps of
+those that are group records) counts as named: an unresolved view never
+lets a committed carrier age out. A restore counts every committed
+carrier as named at the restore.
+
+The host refuses to evict a committed carrier (spec section 9.3): an
+eviction the engine asks for is answered with an error and the carrier is
+kept.
 
 At most 8 uncommitted carriers are held per funding outpoint, the lowest
 commitments. A new one with a lower commitment than the highest held
@@ -111,7 +119,7 @@ commits it.
 Fields are strict: an unknown field, a field the class does not take, or
 hexadecimal that is not lowercase is refused. Every class names the
 organization by `hall` and `origin` (the first token's txid), but
-`origins`. Every class is free.
+`origins` and `token`. Every class is free.
 
 | Class | Fields | Answer |
 | --- | --- | --- |
@@ -119,8 +127,9 @@ organization by `hall` and `origin` (the first token's txid), but
 | `path` | `hall`, `origin`, `token` (default the first token), `limit` (at most 256) | outputs: tokens of the canonical path from `token` on; the last carries context `more` when the path goes on |
 | `carrier` | `hall`, `origin`, `commitment` | outputs: the carrier |
 | `group` | `hall`, `origin`, `group` | outputs: the group's records, one line |
-| `set` | `hall`, `origin`, `set`, `after`, `limit` (at most 1024) | freeform: the set's status, its count and root (the folded state's when resolved, the declared ones when not), and its entries after `after` with their statuses |
-| `origins` | `hall`, `key` | freeform: the organizations whose roll names the key |
+| `set` | `hall`, `origin`, `set`, `token` (default the tip), `after`, `limit` (at most 1024) | freeform: the set after `token` (any held token of the organization, voided ones included): its status, its count and root (the folded state's when resolved, the token's declared ones when not, and when the host lacks a token the fold needs), and its entries after `after` with their statuses |
+| `origins` | `hall`, `key` | freeform: the organizations in the hall whose canonical spine has had `key` as a root key, ascending |
+| `token` | `hall`, `token` | outputs: the token with that txid if the host holds it in the hall, voided ones included, with context `origin`, `seq`, `height`, `kind` and `status` (`path` or `voided`). A reader folding on a voided base asks for it here |
 
 Version 1's priced `history` classes are gone; the terms route still runs
 when `BORG_LISTEN` is set, and a price for any class is refused.
@@ -140,24 +149,32 @@ host's storage holds, and rebuilds the index; answers after a restore are
 the answers before it. Retention clocks restart at the restore, so a
 restore can only lengthen what is kept.
 
+**Failures.** A write cut short is cut back off the file, so the next line
+starts on its own. A failed fsync closes the journal: every later
+admission fails until the host restarts, because a later fsync that
+succeeds proves nothing about the lines before it.
+
 `payments.jsonl` and `unsettleable.jsonl` are the generic payee files of
 the host module.
 
 ## Ordered replay
 
 The lookup service is also a replayer (bcommon `module.Replayer`). For
-each organization the host knows, it asks a sibling's `ls_borg`, in three
+each organization the host knows, it asks a sibling's `ls_borg`, in four
 phases:
 
 1. tokens: `path` pages from the first token the host lacks, each
    submitted with the transactions its rule needs, parents first; a first
    token's chain tree is read with its proof from the chain source;
-2. carriers: each entry the host's state lacks, by `carrier`, a group
+2. voided: each token a held token names as its prev or base that the
+   host lacks, by `token`, each after its parent: a resume or a recovery
+   may fold on a voided token, and without it every set is unresolved;
+3. carriers: each entry the host's state lacks, by `carrier`, a group
    record with its predecessor;
-3. wraps named by committed group records.
+4. wraps named by committed group records.
 
 Everything goes through the host's ordinary admission. Not replayed:
-voided tokens, carriers no entry names, an organization the host knows
+a voided token no held token names, carriers no entry names, an organization the host knows
 nothing of, and an entry whose carrier the sibling does not hold either
 (it stays `missing`, and is asked again on the next walk).
 
@@ -171,6 +188,8 @@ These are fixed by the vectors and do not change within version 2:
 - the question forms and fields, `set` and `origins` answering freeform,
   `path` starting at the first token by default, and the page limits 256
   (`path`) and 1024 (`set`);
+- the `token` class: any held token of the hall by txid, voided ones
+  included, with its context;
 - the cap of 8 uncommitted carriers per funding outpoint, a lower
   commitment evicting the highest, a higher one refused `cap`;
 - retention counting a `mismatch` entry as committed;

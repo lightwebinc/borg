@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"testing"
 	"time"
@@ -176,9 +177,14 @@ func TestRetention(t *testing.T) {
 		t.Fatalf("dropped before the floor: %d", len(got))
 	}
 	r.clk.t = start.Add(index.UncommittedFloor)
+	// The uncommitted grant, and grant-1, which the state after the tip
+	// does not name (recovery-6 folds on token-4, which revoked it): no
+	// prune ever saw it named, so it is kept as uncommitted.
 	got := r.ix.Prune(ctx)
-	if len(got) != 1 || got[0] != id("grant-uncommitted") {
-		t.Fatalf("the uncommitted grant leaves at 24 hours: %x", got)
+	want := [][32]byte{id("grant-uncommitted"), id("grant-1")}
+	sort.Slice(want, func(i, j int) bool { return bytes.Compare(want[i][:], want[j][:]) < 0 })
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("leaving at 24 hours: %x", got)
 	}
 
 	// Committed and in the state (current, or mismatch): kept, prune after
@@ -189,9 +195,14 @@ func TestRetention(t *testing.T) {
 			t.Fatalf("day %d: a committed carrier dropped: %x", d, got)
 		}
 	}
-	// grant-1 leaves the roll: kept 31 days from the last prune that saw it.
-	g1 := r.h.Carriers["grant-1"]
-	_, e, _ := g1.Entry()
+	// grant-2 (a mismatch entry) leaves the roll: kept 31 days from the
+	// last prune that saw it.
+	var e borgrec.Entry
+	for _, ev := range r.ix.View(ctx, r.h.A).State[borgrec.SetRoll] {
+		if ev.Commitment == id("grant-2") {
+			e = borgrec.Entry{Commitment: ev.Commitment, Qualifier: ev.Qualifier}
+		}
+	}
 	if _, _, err := r.submit(t, stepOnTip(t, r, 161, borgrec.SetRoll, nil, []borgrec.Entry{e})); err != nil {
 		t.Fatal(err)
 	}
@@ -202,8 +213,8 @@ func TestRetention(t *testing.T) {
 	}
 	r.clk.t = seen.Add(index.CurrentFloor)
 	got = r.ix.Prune(ctx)
-	if len(got) != 1 || got[0] != id("grant-1") {
-		t.Fatalf("grant-1 leaves at 31 days: %x", got)
+	if len(got) != 1 || got[0] != id("grant-2") {
+		t.Fatalf("grant-2 leaves at 31 days: %x", got)
 	}
 	// Tokens are never dropped, voided ones included.
 	if !r.ix.HasToken(id("token-4")) {
@@ -328,3 +339,53 @@ func TestCommittedCarriersAreOutsideTheCap(t *testing.T) {
 		}
 	}
 }
+
+// A host that lacks the voided token recovery-6 folds on shows every set
+// unresolved, never absent, and keeps every carrier the organization's
+// tokens add: an unresolved view never lets a committed carrier age out.
+func TestUnresolvedKeepsCommitted(t *testing.T) {
+	r := newRig(t)
+	for _, s := range r.h.Steps {
+		r.hd.TipAt = s.Tip
+		if s.BEEF == nil || s.Name == "token-4" {
+			continue
+		}
+		if _, _, err := r.submit(t, s.BEEF); err != nil {
+			t.Fatalf("%s: %v", s.Name, err)
+		}
+	}
+	r.hd.TipAt = vectors2.HostTip
+	ctx := context.Background()
+	v := r.ix.View(ctx, r.h.A)
+	if !v.Unresolved() || v.Sets == nil {
+		t.Fatal("the fold lacks its base: unresolved, not absent")
+	}
+	sets, ok := v.Report()["sets"].(map[string]any)
+	if !ok || sets["roll"].(map[string]any)["status"] != index.SetUnresolved {
+		t.Fatalf("report: %v", v.Report()["sets"])
+	}
+	p, err := index.ParseQuestion([]byte(`{"class":"set","hall":"` + vectors2.Hall + `","origin":"` + hexOf(r.h.A.Origin[:]) + `","set":"roll"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := r.ix.Answer(ctx, p)
+	if err != nil || a.Result == nil || a.Result.(*index.SetAnswer).Resolved {
+		t.Fatalf("set answer: %+v %v", a, err)
+	}
+	start := r.clk.t
+	for d := 1; d <= 40; d += 13 {
+		r.clk.t = start.Add(time.Duration(d) * 24 * time.Hour)
+		for _, id := range r.ix.Prune(ctx) {
+			if id != borgrec.Txid(r.h.Txs["grant-uncommitted"]) {
+				t.Fatalf("day %d: dropped %x", d, id)
+			}
+		}
+	}
+	for _, name := range []string{"grant-1", "grant-2", "group-0", "group-1", "wrap-0", "wrap-1"} {
+		if !r.ix.HasCarrier(borgrec.Txid(r.h.Txs[name])) {
+			t.Fatalf("%s aged out under an unresolved view", name)
+		}
+	}
+}
+
+func hexOf(b []byte) string { return fmt.Sprintf("%x", b) }

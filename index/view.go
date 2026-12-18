@@ -104,9 +104,34 @@ func (v *View) Entries() []EntryView {
 
 // View computes the view of one organization.
 func (ix *Index) View(ctx context.Context, k Org) *View {
+	ht, ok := ix.headerTip(ctx)
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	return ix.view(ctx, k)
+	return ix.view(k, ix.tipOf(ht, ok))
+}
+
+// Unresolved reports whether any set after the tip is unresolved, or the
+// sets could not be folded at all (the host lacks a token the fold needs).
+func (v *View) Unresolved() bool {
+	if len(v.Path) == 0 {
+		return false
+	}
+	if v.Sets == nil {
+		return true
+	}
+	for _, r := range v.Sets.Resolved {
+		if !r {
+			return true
+		}
+	}
+	return false
+}
+
+// keep caches a view of an organization the index holds a first token of.
+func (ix *Index) keep(k Org, v *View) {
+	if v.Have {
+		ix.views[k] = v
+	}
 }
 
 // Orgs are the organizations the index holds a token of, in a hall.
@@ -123,8 +148,7 @@ func (ix *Index) Orgs(hall string) []Org {
 	return out
 }
 
-func (ix *Index) view(ctx context.Context, k Org) *View {
-	tip := ix.tipHeight(ctx)
+func (ix *Index) view(k Org, tip uint32) *View {
 	if v := ix.views[k]; v != nil && v.TipHeight == tip {
 		return v
 	}
@@ -171,13 +195,16 @@ func (ix *Index) view(ctx context.Context, k Org) *View {
 		}
 	}
 	if len(v.Path) == 0 {
-		ix.views[k] = v
+		ix.keep(k, v)
 		return v
 	}
 	f := borgrec.NewFolder(hv)
 	sets, ok := f.After(v.Walk.Tip)
 	if !ok {
-		ix.views[k] = v
+		// The fold needs a token the host lacks (a voided base): every set
+		// is unresolved, never absent.
+		v.Sets = &borgrec.Sets{}
+		ix.keep(k, v)
 		return v
 	}
 	v.Sets = sets
@@ -218,7 +245,7 @@ func (ix *Index) view(ctx context.Context, k Org) *View {
 	if sets.Resolved[borgrec.SetGroups] {
 		v.Groups = ix.groups(k, v, f)
 	}
-	ix.views[k] = v
+	ix.keep(k, v)
 	return v
 }
 
@@ -315,14 +342,16 @@ func (ix *Index) groups(k Org, v *View, f *borgrec.Folder) []GroupView {
 // Origins are the origins in hall whose canonical spine has had key as a
 // root key, ascending.
 func (ix *Index) Origins(ctx context.Context, hall string, key []byte) [][borgrec.OriginLen]byte {
+	ht, ok := ix.headerTip(ctx)
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	tip := ix.tipOf(ht, ok)
 	var out [][borgrec.OriginLen]byte
 	for k := range ix.members {
 		if k.Hall != hall {
 			continue
 		}
-		for _, r := range ix.view(ctx, k).Roots {
+		for _, r := range ix.view(k, tip).Roots {
 			if bytes.Equal(r, key) {
 				out = append(out, k.Origin)
 				break
@@ -361,9 +390,10 @@ func (ix *Index) KnownOrgs(hall string) []Org {
 // that the index does not hold, ascending: the entries of every set, or
 // with wraps the wraps its held group records name.
 func (ix *Index) Lacking(ctx context.Context, k Org, wraps bool) [][32]byte {
+	ht, ok := ix.headerTip(ctx)
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	v := ix.view(ctx, k)
+	v := ix.view(k, ix.tipOf(ht, ok))
 	var out [][32]byte
 	for _, e := range v.Entries() {
 		if !wraps {
@@ -380,6 +410,30 @@ func (ix *Index) Lacking(ctx context.Context, k Org, wraps bool) [][32]byte {
 				if ix.carriers[w] == nil {
 					out = append(out, w)
 				}
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i][:], out[j][:]) < 0 })
+	return out
+}
+
+// MissingRefs are the tokens the organization's held tokens name as their
+// prev or base that the index lacks, ascending: voided tokens a fold needs
+// (a resume or a recovery may fold on one), which no path answers.
+func (ix *Index) MissingRefs(k Org) [][32]byte {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	seen := map[[32]byte]bool{}
+	var out [][32]byte
+	for _, id := range ix.members[k] {
+		o := ix.tokens[id].org
+		if o.Seq == 0 {
+			continue
+		}
+		for _, r := range [][32]byte{o.Prev, o.Base} {
+			if ix.tokens[r] == nil && !seen[r] {
+				seen[r] = true
+				out = append(out, r)
 			}
 		}
 	}

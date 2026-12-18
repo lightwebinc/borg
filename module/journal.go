@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -76,14 +77,19 @@ type FileJournal struct {
 	mu     sync.Mutex
 	f      *os.File
 	// pending counts the lines written since the last fsync began; armed is
-	// whether a timed fsync is scheduled; failed is the last timed fsync's
-	// error, returned by the next Append.
+	// whether a timed fsync is scheduled; broken is the first fsync or
+	// write error the file could not be put back from. Once set, every
+	// Append, Sync and Close fails: after a failed fsync the kernel may
+	// have dropped the dirty pages, so a later fsync that succeeds proves
+	// nothing about the lines before it.
 	pending int
 	armed   bool
 	timer   *time.Timer
-	failed  error
+	broken  error
 	// fsync is (*os.File).Sync; tests count or fail it.
 	fsync func(*os.File) error
+	// write is (*os.File).Write; tests cut it short.
+	write func(*os.File, []byte) (int, error)
 }
 
 func (j *FileJournal) sync(f *os.File) error {
@@ -150,7 +156,7 @@ func (j *FileJournal) Load() ([]Line, error) {
 // Append implements Journal: the line is in the file when it returns, and
 // on disk too when SyncEvery is zero; otherwise a timed fsync takes it
 // there within SyncEvery. An error of an earlier timed fsync is returned
-// once, by the next Append, after its line is written.
+// and every later one fails: the journal fails closed (broken).
 func (j *FileJournal) Append(l Line) error {
 	b, err := l.Encode()
 	if err != nil {
@@ -166,28 +172,44 @@ func (j *FileJournal) Append(l Line) error {
 		}
 		j.f = f
 	}
-	if _, err := j.f.Write(b); err != nil {
+	if j.broken != nil {
+		return fmt.Errorf("journal: closed after an earlier failure: %w", j.broken)
+	}
+	// A write cut short leaves a line with no newline, which the next line
+	// would run into: cut the file back to where this line began.
+	off, err := j.f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	write := (*os.File).Write
+	if j.write != nil {
+		write = j.write
+	}
+	if _, err := write(j.f, b); err != nil {
+		if terr := j.f.Truncate(off); terr != nil {
+			j.broken = fmt.Errorf("a partial line could not be cut off: %w", terr)
+		}
 		return err
 	}
 	if j.SyncEvery <= 0 {
-		return j.sync(j.f)
+		if err := j.sync(j.f); err != nil {
+			j.broken = err
+			return err
+		}
+		return nil
 	}
 	j.pending++
 	if !j.armed {
 		j.armed = true
 		j.timer = time.AfterFunc(j.SyncEvery, j.timedSync)
 	}
-	if err := j.failed; err != nil {
-		j.failed = nil
-		return fmt.Errorf("journal: a timed fsync failed: %w", err)
-	}
 	return nil
 }
 
 // timedSync is the group commit: one fsync for every line written since
 // the last one began, outside the journal's lock, so Append goes on
-// writing while it runs. A failed fsync leaves its lines pending for the
-// next.
+// writing while it runs. A failed fsync breaks the journal: no later
+// fsync is trusted to have kept the lines before it.
 func (j *FileJournal) timedSync() {
 	j.syncMu.Lock()
 	j.mu.Lock()
@@ -204,11 +226,8 @@ func (j *FileJournal) timedSync() {
 	took := time.Since(start)
 	if err != nil {
 		j.mu.Lock()
-		j.pending += n
-		j.failed = err
-		if !j.armed && j.f != nil {
-			j.armed = true
-			j.timer = time.AfterFunc(j.SyncEvery, j.timedSync)
+		if j.broken == nil {
+			j.broken = err
 		}
 		j.mu.Unlock()
 	}
@@ -230,14 +249,17 @@ func (j *FileJournal) Sync() error {
 // flushLocked fsyncs the open file when lines are pending. The caller holds
 // syncMu and mu.
 func (j *FileJournal) flushLocked() error {
+	if j.broken != nil {
+		return fmt.Errorf("journal: closed after an earlier failure: %w", j.broken)
+	}
 	if j.f == nil || j.pending == 0 {
 		return nil
 	}
 	if err := j.sync(j.f); err != nil {
+		j.broken = err
 		return err
 	}
 	j.pending = 0
-	j.failed = nil
 	return nil
 }
 

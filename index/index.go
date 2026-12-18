@@ -61,8 +61,11 @@ type carrier struct {
 	c        *borgrec.Carrier
 	tx       *transaction.Transaction
 	admitted time.Time
-	// current is when the carrier was last seen current, or committed
-	// when it never was: the retention clock of a committed carrier.
+	// named is whether a prune ever saw the carrier named by the state
+	// after its organization's tip; current is when one last did. A
+	// carrier never named is kept Uncommitted after it arrived, one named
+	// Retain after it was last named.
+	named   bool
 	current time.Time
 }
 
@@ -85,8 +88,12 @@ type Index struct {
 	carriers map[[32]byte]*carrier
 	funding  map[[borgrec.OriginLen]byte][][32]byte
 	added    map[[32]byte]bool
-	// views are the computed views by organization, dropped when one of
-	// its tokens arrives and at every prune.
+	// wrapOf are the held group records that name each wrap.
+	wrapOf map[[32]byte]map[[32]byte]bool
+	// views are the computed views of the organizations the index holds a
+	// first token of, dropped when one of its tokens arrives and at every
+	// prune. A view of an organization it does not hold is not kept, so
+	// questions about unknown organizations cost no memory.
 	views map[Org]*View
 }
 
@@ -104,7 +111,8 @@ func New(o Options) *Index {
 	}
 	return &Index{o: o, now: now, tokens: map[[32]byte]*token{}, spends: map[[borgrec.OriginLen]byte][32]byte{},
 		firsts: map[Org][32]byte{}, members: map[Org][][32]byte{}, carriers: map[[32]byte]*carrier{},
-		funding: map[[borgrec.OriginLen]byte][][32]byte{}, added: map[[32]byte]bool{}, views: map[Org]*View{}}
+		funding: map[[borgrec.OriginLen]byte][][32]byte{}, added: map[[32]byte]bool{}, wrapOf: map[[32]byte]map[[32]byte]bool{},
+		views: map[Org]*View{}}
 }
 
 func orgOf(o *borgrec.Org) Org { return Org{Hall: o.Hall, Origin: o.Origin} }
@@ -150,14 +158,9 @@ func (ix *Index) committed(id [32]byte, c *borgrec.Carrier) bool {
 	if c == nil || c.Kind != borgrec.KindWrap {
 		return false
 	}
-	for gid, h := range ix.carriers {
-		if h.c.Kind != borgrec.KindGroup || !ix.added[gid] {
-			continue
-		}
-		for _, w := range h.c.Group.Wraps {
-			if w == id {
-				return true
-			}
+	for gid := range ix.wrapOf[id] {
+		if ix.added[gid] {
+			return true
 		}
 	}
 	return false
@@ -237,10 +240,23 @@ func (ix *Index) AddCarrier(tx *transaction.Transaction, c *borgrec.Carrier, at 
 	if evicted != ([32]byte{}) {
 		ix.drop(evicted)
 	}
+	ix.put(tx, c, at)
+	return evicted, nil
+}
+
+// put indexes a carrier. The caller holds mu.
+func (ix *Index) put(tx *transaction.Transaction, c *borgrec.Carrier, at time.Time) {
 	ix.carriers[c.Commitment] = &carrier{c: c, tx: tx, admitted: at, current: at}
 	ix.funding[c.Funding] = append(ix.funding[c.Funding], c.Commitment)
+	if c.Kind == borgrec.KindGroup {
+		for _, w := range c.Group.Wraps {
+			if ix.wrapOf[w] == nil {
+				ix.wrapOf[w] = map[[32]byte]bool{}
+			}
+			ix.wrapOf[w][c.Commitment] = true
+		}
+	}
 	ix.views = map[Org]*View{}
-	return evicted, nil
 }
 
 // Drop forgets a carrier.
@@ -256,6 +272,14 @@ func (ix *Index) drop(id [32]byte) {
 		return
 	}
 	delete(ix.carriers, id)
+	if c.c.Kind == borgrec.KindGroup {
+		for _, w := range c.c.Group.Wraps {
+			delete(ix.wrapOf[w], id)
+			if len(ix.wrapOf[w]) == 0 {
+				delete(ix.wrapOf, w)
+			}
+		}
+	}
 	list := ix.funding[c.c.Funding]
 	for i, x := range list {
 		if x == id {
@@ -285,6 +309,15 @@ func (ix *Index) HasCarrier(id [32]byte) bool {
 	return ix.carriers[id] != nil
 }
 
+// Committed reports whether the index holds the carrier id and a token it
+// holds commits it (spec section 9.3: a host does not drop it).
+func (ix *Index) Committed(id [32]byte) bool {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	c := ix.carriers[id]
+	return c != nil && (c.named || ix.committed(id, c.c))
+}
+
 // Counts are what the index holds.
 type Counts struct {
 	Tokens, Orgs, Carriers, Uncommitted int
@@ -304,38 +337,57 @@ func (ix *Index) Counts() Counts {
 }
 
 // Prune applies retention at the index's clock and returns the carriers it
-// dropped, which the host deletes from its storage. A committed carrier is
-// kept while the state after its organization's tip holds it, and Retain
-// after a prune last saw it there (or after it was committed, when no
-// prune ever did); an uncommitted one Uncommitted after it arrived.
+// dropped, which the host deletes from its storage. A carrier is named
+// while an entry of the state after its organization's tip names it
+// (whatever the entry's status, mismatch included), or a group record so
+// named names it as a wrap. A named carrier is kept while it is named and
+// Retain after a prune last saw it named; a carrier never named is kept
+// Uncommitted after it arrived. When a set after the tip is unresolved
+// (the host lacks what its fold needs), every carrier a token of the
+// organization adds, and the wraps of those that are group records, count
+// as named: an unresolved view never lets a committed carrier age out.
 // Tokens are kept for the host's life, voided ones too: a resume or a
 // recovery may name one as its base.
 func (ix *Index) Prune(ctx context.Context) [][32]byte {
+	ht, hok := ix.headerTip(ctx)
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	now := ix.now()
+	tip := ix.tipOf(ht, hok)
 	ix.views = map[Org]*View{}
-	for k := range ix.members {
-		v := ix.view(ctx, k)
-		// Every carrier the state after the tip commits is kept, whether
-		// it counts or not (mismatch): a host never drops a carrier while
-		// it is committed.
-		for _, e := range v.Entries() {
-			if c := ix.carriers[e.Commitment]; c != nil {
-				c.current = now
+	name := func(id [32]byte) {
+		c := ix.carriers[id]
+		if c == nil {
+			return
+		}
+		c.named, c.current = true, now
+		if c.c.Kind == borgrec.KindGroup {
+			for _, w := range c.c.Group.Wraps {
+				if wc := ix.carriers[w]; wc != nil {
+					wc.named, wc.current = true, now
+				}
 			}
 		}
-		for _, g := range v.Groups {
-			for _, w := range g.Wraps {
-				if c := ix.carriers[w]; c != nil {
-					c.current = now
+	}
+	for k := range ix.members {
+		v := ix.view(k, tip)
+		for _, e := range v.Entries() {
+			name(e.Commitment)
+		}
+		if v.Unresolved() {
+			for _, id := range ix.members[k] {
+				o := ix.tokens[id].org
+				for s := range o.Sets {
+					for _, e := range o.Sets[s].Add {
+						name(e.Commitment)
+					}
 				}
 			}
 		}
 	}
 	var out [][32]byte
 	for id, c := range ix.carriers {
-		if ix.committed(id, c.c) {
+		if c.named {
 			if now.Sub(c.current) >= ix.o.Retain {
 				out = append(out, id)
 			}
@@ -350,22 +402,30 @@ func (ix *Index) Prune(ctx context.Context) [][32]byte {
 	return out
 }
 
-// tipHeight is the header tip, or the highest token held when the headers
-// do not answer: settling the recovery choice on a lower tip only waits
-// longer.
-func (ix *Index) tipHeight(ctx context.Context) uint32 {
-	if ix.o.Headers != nil {
-		if h, err := ix.o.Headers.CurrentHeight(ctx); err == nil {
-			return h
-		}
+// headerTip asks the header source for its tip, outside the index's lock:
+// a slow source must not hold up every other question.
+func (ix *Index) headerTip(ctx context.Context) (uint32, bool) {
+	if ix.o.Headers == nil {
+		return 0, false
 	}
-	var h uint32
+	h, err := ix.o.Headers.CurrentHeight(ctx)
+	return h, err == nil
+}
+
+// tipOf is the header tip, or the highest token held when the headers did
+// not answer: settling the recovery choice on a lower tip only waits
+// longer. The caller holds mu.
+func (ix *Index) tipOf(h uint32, ok bool) uint32 {
+	if ok {
+		return h
+	}
+	var top uint32
 	for _, t := range ix.tokens {
-		if t.height > h {
-			h = t.height
+		if t.height > top {
+			top = t.height
 		}
 	}
-	return h
+	return top
 }
 
 // held is the index as a borgrec.View: the tokens it admitted with their

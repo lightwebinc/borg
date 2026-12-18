@@ -22,7 +22,7 @@
                 "seq": 5,
                 "status": "live"
               },
-              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "txid": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd",
               "vout": 0
             }
           ],
@@ -141,7 +141,7 @@
                 "seq": 5,
                 "status": "live"
               },
-              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "txid": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd",
               "vout": 0
             }
           ],
@@ -157,7 +157,7 @@
           "class": "path",
           "hall": "example_hall_vkqzmtrwxp",
           "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
-          "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+          "token": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd"
         }
       },
       "expect": {
@@ -169,7 +169,7 @@
                 "seq": 5,
                 "status": "live"
               },
-              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "txid": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd",
               "vout": 0
             }
           ],
@@ -224,7 +224,7 @@
                 "seq": 5,
                 "status": "live"
               },
-              "txid": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd",
+              "txid": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd",
               "vout": 0
             }
           ],
@@ -303,13 +303,8 @@
       "expect": {
         "answer": {
           "result": {
-            "count": 3,
+            "count": 2,
             "entries": [
-              {
-                "commitment": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
-                "qualifier": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-                "status": "current"
-              },
               {
                 "commitment": "dbcb424cfeedc330b9b55b4559a8c028547a1a2897b82fad73ba62bb72642fad",
                 "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
@@ -322,9 +317,9 @@
               }
             ],
             "resolved": true,
-            "root": "596237f854afaff570b107f3f33c436b1af93f66aed8294e5941a9a8e4bdbd1c",
+            "root": "e2ec753cff49d287c60625ac05cfcc96f65229e8f936bf6bd291a78b9d3082aa",
             "set": "roll",
-            "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+            "token": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd"
           },
           "type": "freeform"
         },
@@ -345,19 +340,19 @@
       "expect": {
         "answer": {
           "result": {
-            "count": 3,
+            "count": 2,
             "entries": [
               {
-                "commitment": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
-                "qualifier": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-                "status": "current"
+                "commitment": "dbcb424cfeedc330b9b55b4559a8c028547a1a2897b82fad73ba62bb72642fad",
+                "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                "status": "missing"
               }
             ],
-            "next": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
+            "next": "dbcb424cfeedc330b9b55b4559a8c028547a1a2897b82fad73ba62bb72642fad",
             "resolved": true,
-            "root": "596237f854afaff570b107f3f33c436b1af93f66aed8294e5941a9a8e4bdbd1c",
+            "root": "e2ec753cff49d287c60625ac05cfcc96f65229e8f936bf6bd291a78b9d3082aa",
             "set": "roll",
-            "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+            "token": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd"
           },
           "type": "freeform"
         },
@@ -458,7 +453,7 @@
             "resolved": true,
             "root": "96a3a6d1a95a4c5448e28d9b94e5e54a115eb406f5059d3cbb466d1b99df6939",
             "set": "groups",
-            "token": "3e72fcf2eb5571176c56971c1639ba1304ce3879d08509fede853be16dd202bd"
+            "token": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd"
           },
           "type": "freeform"
         },
@@ -481,7 +476,7 @@
             {
               "context": {
                 "kind": "grant",
-                "status": "current"
+                "status": "committed"
               },
               "txid": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5",
               "vout": 0
@@ -637,6 +632,195 @@
             "origins": [
               "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000"
             ]
+          },
+          "type": "freeform"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "token-voided",
+      "note": "a token by txid, voided included: the base recovery-6 folds on",
+      "input": {
+        "query": {
+          "class": "token",
+          "hall": "example_hall_vkqzmtrwxp",
+          "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 105,
+                "kind": "step",
+                "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+                "seq": 4,
+                "status": "voided"
+              },
+              "txid": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "token-on-the-path",
+      "input": {
+        "query": {
+          "class": "token",
+          "hall": "example_hall_vkqzmtrwxp",
+          "token": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 107,
+                "kind": "recovery",
+                "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+                "seq": 5,
+                "status": "path"
+              },
+              "txid": "64fe37ab6945a8d98ad2fd95d4a5e5c12596ef8ef66e9df83024f224cf2556fd",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "token-of-the-second-organization",
+      "input": {
+        "query": {
+          "class": "token",
+          "hall": "example_hall_vkqzmtrwxp",
+          "token": "b3b6326f8aebfbf99cc92372aa3a190f97e16196d215032bfc2580702f85f6f6"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [
+            {
+              "context": {
+                "height": 108,
+                "kind": "first",
+                "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337601000000",
+                "seq": 0,
+                "status": "path"
+              },
+              "txid": "b3b6326f8aebfbf99cc92372aa3a190f97e16196d215032bfc2580702f85f6f6",
+              "vout": 0
+            }
+          ],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "token-unknown",
+      "note": "a txid the host holds no token of: no outputs",
+      "input": {
+        "query": {
+          "class": "token",
+          "hall": "example_hall_vkqzmtrwxp",
+          "token": "d77557158bb6b0454e9284b0878daebd211b9ae791cc113a9aab0ed9ef4158a5"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "token-of-another-hall",
+      "note": "no outputs",
+      "input": {
+        "query": {
+          "class": "token",
+          "hall": "partner_hall_qmzkvtwrxp",
+          "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
+        }
+      },
+      "expect": {
+        "answer": {
+          "outputs": [],
+          "type": "output-list"
+        },
+        "verdict": "ok"
+      }
+    },
+    {
+      "name": "token-missing",
+      "input": {
+        "query": {
+          "class": "token",
+          "hall": "example_hall_vkqzmtrwxp"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "token-with-an-origin",
+      "note": "the token class takes no origin",
+      "input": {
+        "query": {
+          "class": "token",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
+        }
+      },
+      "expect": {
+        "verdict": "question"
+      }
+    },
+    {
+      "name": "set-after-a-voided-token",
+      "note": "the set class's token: the state after any held token of the organization",
+      "input": {
+        "query": {
+          "class": "set",
+          "hall": "example_hall_vkqzmtrwxp",
+          "origin": "87cb14e78ce8d7d178007158c019faceca141c84615668204971d3d952b8337600000000",
+          "set": "roll",
+          "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
+        }
+      },
+      "expect": {
+        "answer": {
+          "result": {
+            "count": 2,
+            "entries": [
+              {
+                "commitment": "dbcb424cfeedc330b9b55b4559a8c028547a1a2897b82fad73ba62bb72642fad",
+                "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                "status": "missing"
+              },
+              {
+                "commitment": "f0cde54ecdde6d56abf84ebb4bd5260e758d3a1061999206a421dc3b093b2ebc",
+                "qualifier": "02740251987fcc607d27e967c0ff0b72229de31d21e73408af14c606649958f479",
+                "status": "mismatch"
+              }
+            ],
+            "resolved": true,
+            "root": "e2ec753cff49d287c60625ac05cfcc96f65229e8f936bf6bd291a78b9d3082aa",
+            "set": "roll",
+            "token": "b0d5ad28408c76ed2e84b4802751999c8d7a7905dd374858ad89724bb74e7d4e"
           },
           "type": "freeform"
         },

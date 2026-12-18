@@ -20,10 +20,11 @@ const (
 	ClassCarrier = "carrier"
 	ClassGroup   = "group"
 	ClassOrigins = "origins"
+	ClassToken   = "token"
 )
 
 // Classes are the lookup classes, in docs/host.md's order.
-var Classes = []string{ClassOrg, ClassPath, ClassSet, ClassCarrier, ClassGroup, ClassOrigins}
+var Classes = []string{ClassOrg, ClassPath, ClassSet, ClassCarrier, ClassGroup, ClassOrigins, ClassToken}
 
 // The page bounds.
 const (
@@ -110,6 +111,8 @@ func ParseQuestion(raw []byte) (*Parsed, error) {
 		takes = map[string]bool{"origin": true, "group": true}
 	case ClassOrigins:
 		takes = map[string]bool{"key": true}
+	case ClassToken:
+		takes = map[string]bool{"token": true}
 	default:
 		return nil, fmt.Errorf("%w: class %q", ErrQuestion, q.Class)
 	}
@@ -158,6 +161,9 @@ func ParseQuestion(raw []byte) (*Parsed, error) {
 		if !found {
 			return nil, fmt.Errorf("%w: set", ErrQuestion)
 		}
+	}
+	if q.Class == ClassToken && q.Token == "" {
+		return nil, fmt.Errorf("%w: token", ErrQuestion)
 	}
 	if q.Token != "" {
 		b, ok := lowerHex(q.Token, 32)
@@ -213,10 +219,13 @@ func (ix *Index) Answer(ctx context.Context, p *Parsed) (*Answer, error) {
 		return &Answer{Result: map[string]any{"origins": out}}, nil
 	case ClassCarrier:
 		return ix.answerCarrier(ctx, p), nil
+	case ClassToken:
+		return ix.answerToken(ctx, p), nil
 	}
+	ht, hok := ix.headerTip(ctx)
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	v := ix.view(ctx, p.Org)
+	v := ix.view(p.Org, ix.tipOf(ht, hok))
 	switch p.Class {
 	case ClassOrg:
 		a := &Answer{Outputs: []Output{}}
@@ -301,9 +310,29 @@ func (ix *Index) Answer(ctx context.Context, p *Parsed) (*Answer, error) {
 	return nil, fmt.Errorf("%w: class %q", ErrQuestion, p.Class)
 }
 
+// answerToken answers any token the index holds by txid, in the hall
+// asked, voided ones included: a reader folding a chain needs the base a
+// resume voided, which no path answers.
+func (ix *Index) answerToken(ctx context.Context, p *Parsed) *Answer {
+	ht, hok := ix.headerTip(ctx)
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	a := &Answer{Outputs: []Output{}}
+	t := ix.tokens[p.Token]
+	if t == nil || t.org.Hall != p.Org.Hall {
+		return a
+	}
+	k := orgOf(t.org)
+	v := ix.view(k, ix.tipOf(ht, hok))
+	a.Outputs = append(a.Outputs, Output{Txid: p.Token, Context: map[string]any{"origin": hx(k.Origin[:]), "seq": t.org.Seq,
+		"height": t.height, "kind": string(t.kind), "status": v.Tokens[p.Token]}})
+	return a
+}
+
 // answerCarrier answers a carrier by commitment, committed or not, when it
 // is of the organization asked.
 func (ix *Index) answerCarrier(ctx context.Context, p *Parsed) *Answer {
+	ht, hok := ix.headerTip(ctx)
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	a := &Answer{Outputs: []Output{}}
@@ -314,7 +343,7 @@ func (ix *Index) answerCarrier(ctx context.Context, p *Parsed) *Answer {
 	status := "uncommitted"
 	if ix.committed(p.Commitment, c.c) {
 		status = "committed"
-		for _, e := range ix.view(ctx, p.Org).Entries() {
+		for _, e := range ix.view(p.Org, ix.tipOf(ht, hok)).Entries() {
 			if e.Commitment == p.Commitment {
 				status = e.Status
 			}
@@ -358,11 +387,10 @@ func (ix *Index) answerSet(p *Parsed, v *View) *Answer {
 	if t == nil || orgOf(t.org) != p.Org {
 		return &Answer{Result: nil}
 	}
+	// A fold that needs a token the host lacks leaves the set unresolved,
+	// never absent.
 	sets, ok := borgrec.NewFolder(held{ix: ix, tip: v.TipHeight}).After(at)
-	if !ok {
-		return &Answer{Result: nil}
-	}
-	out := &SetAnswer{Token: hx(at[:]), Set: SetNames[p.SetKind], Resolved: sets.Resolved[p.SetKind], Entries: []SetEntry{}}
+	out := &SetAnswer{Token: hx(at[:]), Set: SetNames[p.SetKind], Resolved: ok && sets.Resolved[p.SetKind], Entries: []SetEntry{}}
 	if !out.Resolved {
 		// The token's declaration, which no fold the host holds gives.
 		f := t.org.Sets[p.SetKind]
