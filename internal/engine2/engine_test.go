@@ -79,8 +79,10 @@ func (d *dev) Submit(_ context.Context, _ string, tx *transaction.Transaction, s
 	if d.fail != nil {
 		return d.fail
 	}
-	if tx.LockTime == borgrec.CarrierLockTime && len(sources) == 1 {
-		d.w.Publish(tx, sources[0])
+	if tx.LockTime == borgrec.CarrierLockTime {
+		if err := d.w.Submit(tx, sources...); err != nil {
+			return fmt.Errorf("%w: %w", ErrRefused, err)
+		}
 	}
 	return nil
 }

@@ -33,6 +33,7 @@ import (
 
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/hostclient"
+	"github.com/lightwebinc/borg/index"
 	"github.com/lightwebinc/borg/internal/engine2"
 	"github.com/lightwebinc/borg/nodespend"
 )
@@ -193,6 +194,12 @@ func (n *Net) min() int {
 func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*transaction.Transaction) ([]byte, error) {
 	proofs := map[chainhash.Hash]*transaction.MerklePath{}
 	prove := func(t *transaction.Transaction) {
+		if t.LockTime == borgrec.CarrierLockTime {
+			// a carrier goes unproven, a predecessor even once mined:
+			// the hosts refuse a proven one as beef (docs/host.md)
+			t.MerklePath = nil
+			return
+		}
 		id := *t.TxID()
 		mp, seen := proofs[id]
 		if !seen {
@@ -219,6 +226,32 @@ func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*
 		if in.SourceTXID != nil {
 			in.SourceTransaction = by[*in.SourceTXID]
 		}
+	}
+	// A source that is no parent of tx (a group record past gseq 0 carries
+	// its predecessor carrier and that one's tree) goes in the order given,
+	// parents first, then tx: the SDK's merge would order them by map.
+	parent := map[chainhash.Hash]bool{}
+	for _, in := range t.Inputs {
+		if in.SourceTXID != nil {
+			parent[*in.SourceTXID] = true
+		}
+	}
+	var order []*transaction.Transaction
+	direct := true
+	inOrder := map[chainhash.Hash]bool{}
+	for _, s := range sources {
+		id := *s.TxID()
+		if inOrder[id] {
+			continue // a source given twice goes once
+		}
+		inOrder[id] = true
+		if !parent[id] {
+			direct = false
+		}
+		order = append(order, by[id])
+	}
+	if !direct {
+		return index.SubmissionBEEF(append(order, t)...)
 	}
 	// a proven transaction's sources are merged by hand: the SDK stops at
 	// a proof, and the hosts still want each parent
