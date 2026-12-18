@@ -72,7 +72,7 @@ func TestMembers(t *testing.T) {
 	for _, c := range []struct {
 		p    v2.Party
 		want bool
-	}{{v2.Alice, true}, {v2.Bob, true}, {v2.Carol, false}, {dave, false}, {v2.Thief, true}, {v2.Root, false}} {
+	}{{v2.Alice, true}, {v2.Bob, true}, {v2.Carol, false}, {dave, false}, {v2.Thief, false}, {readertest.Eve, true}, {v2.Root, false}} {
 		got, err := o.Member(ctx, c.p.Pub())
 		if err != nil || got != c.want {
 			t.Errorf("%s: member %v %v, want %v", c.p.Name, got, err, c.want)
@@ -88,10 +88,11 @@ func TestEffective(t *testing.T) {
 		want string
 	}{
 		{v2.Alice, "[bweb/page/write bweb/site/*]"},
-		{v2.Bob, "[bweb/page/write]"},   // through the group, attenuated
-		{v2.Thief, "[bweb/page/write]"}, // opaque grant, added to the group by a signer
-		{v2.Carol, "[bweb/page/read]"},  // kind 2: a member of B's group, not of A
-		{dave, "[]"},                    // a member of B, not of its group; not a member of A
+		{v2.Bob, "[bweb/page/write]"},         // through the group, attenuated
+		{v2.Thief, "[]"},                      // in the group, but his grant has no reveal in a transparent org
+		{readertest.Eve, "[bweb/page/write]"}, // added to the group by a signer
+		{v2.Carol, "[bweb/page/read]"},        // kind 2: a member of B's group, not of A
+		{dave, "[]"},                          // a member of B, not of its group; not a member of A
 		{v2.Root, "[]"},
 	} {
 		if got := effective(t, o, c.p); got != c.want {
@@ -113,7 +114,7 @@ func TestWithheldCarriersNarrow(t *testing.T) {
 		{"bind/alice", v2.Alice, "[]"},
 		{"bind/team", v2.Bob, "[]"},
 		{"group/0", v2.Bob, "[]"},
-		{"group/1", v2.Thief, "[]"},
+		{"group/1", readertest.Eve, "[]"},
 		{"grant/alice", v2.Alice, "[]"},
 		{"bind/partners", v2.Carol, "[]"},
 		{"b/group/0", v2.Carol, "[]"},
@@ -588,5 +589,30 @@ func TestKind2UndefinedNoRead(t *testing.T) {
 	}
 	if rec.asked[f.B.Origin] {
 		t.Fatal("read B for a role whose definition is missing")
+	}
+}
+
+// Spec 10: a grant without a reveal counts only in an opaque organization.
+// Carol's grant in B (opaque) has none and counts; the thief's in A
+// (transparent) has none and does not.
+func TestUnrevealedGrant(t *testing.T) {
+	f := newFixture(t)
+	r := f.reader()
+	a := f.read(t, r)
+	if a.Walk.TipOrg.Opaque {
+		t.Fatal("A is transparent")
+	}
+	if m, err := a.Member(ctx, v2.Thief.Pub()); err != nil || m {
+		t.Fatalf("thief in A: %v %v", m, err)
+	}
+	b, err := r.Read(ctx, f.B.Hall, f.B.Origin)
+	if err != nil || !b.Walk.TipOrg.Opaque {
+		t.Fatalf("B: %v", err)
+	}
+	if m, err := b.Member(ctx, v2.Carol.Pub()); err != nil || !m {
+		t.Fatalf("carol in B: %v %v", m, err)
+	}
+	if m, err := b.Member(ctx, dave.Pub()); err != nil || !m {
+		t.Fatalf("a revealed grant in an opaque org: %v %v", m, err)
 	}
 }

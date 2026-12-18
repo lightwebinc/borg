@@ -14,13 +14,16 @@ import (
 var (
 	Dev      = v2.Devices[0]
 	Dave     = v2.Devices[5]
+	Eve      = v2.Devices[6]
 	Team     = v2.GroupID("reader-team")
 	Partners = v2.GroupID("reader-partners")
 	later    = "2031-01-01T00:00:00Z"
 )
 
 // Fixture is organization A, with its policy, roll and one group; and
-// organization B in another hall, whose group A binds a role to. E names
+// organization B in another hall, opaque, whose group A binds a role to. A is
+// transparent; its grant to the thief carries no reveal and so counts for
+// nothing, though the group team names him beside eve. E names
 // every carrier's entry.
 type Fixture struct {
 	W    *World
@@ -34,7 +37,8 @@ func NewFixture() *Fixture {
 	f := &Fixture{W: w, E: map[string]borgrec.Entry{}}
 
 	b := NewOrg(w, "partner_hall_qmzkvtwrxp", v2.Other, "b")
-	f.E["b/grant/carol"] = b.Grant(v2.Other, v2.Carol, "member", later, false)
+	b.Opaque = true // B is opaque: carol's grant there carries no reveal
+	f.E["b/grant/carol"] = b.Grant(v2.Other, v2.Carol, "member", later, true)
 	f.E["b/grant/dave"] = b.Grant(v2.Other, Dave, "member", later, false)
 	pg := b.GroupRecord(Partners, 0, 0, 0, [32]byte{}, nil, [][]byte{v2.Carol.Pub()}, nil)
 	f.E["b/group/0"], _ = b.Group(v2.Other, pg)
@@ -47,7 +51,8 @@ func NewFixture() *Fixture {
 	e["grant/bob"] = a.Grant(Dev, v2.Bob, "member", later, false)
 	e["grant/carol-expired"] = a.Grant(v2.Root, v2.Carol, "member", "2026-12-01T00:00:00Z", false)
 	e["grant/dave-admin"] = a.Grant(v2.Root, Dave, "admin", later, false)
-	e["grant/thief-opaque"] = a.Grant(v2.Root, v2.Thief, "member", "2026-12-01T00:00:00Z", true)
+	e["grant/thief-unrevealed"] = a.Grant(v2.Root, v2.Thief, "member", later, true)
+	e["grant/eve"] = a.Grant(v2.Root, Eve, "member", later, false)
 	e["def/moderator"] = a.Policy(v2.Root, borgrec.Policy{Kind: borgrec.KindDefinition, Role: "moderator", Permissions: []string{"bweb/page/write", "bweb/site/*"}})
 	e["bind/alice"] = a.Policy(v2.Root, borgrec.Policy{Kind: borgrec.KindBinding, Role: "moderator", To: v2.Alice.Pub()})
 	e["bind/team"] = a.Policy(Dev, borgrec.Policy{Kind: borgrec.KindBinding, Role: "moderator", Permissions: []string{"bweb/page/write"}, To: Team[:]})
@@ -57,10 +62,10 @@ func NewFixture() *Fixture {
 	g0 := a.GroupRecord(Team, 0, 0, 0, [32]byte{}, nil, [][]byte{v2.Bob.Pub()}, nil)
 	var c0 [32]byte
 	e["group/0"], c0 = a.Group(v2.Root, g0)
-	g1 := a.GroupRecord(Team, 1, 0, 0, c0, [][]byte{v2.Bob.Pub()}, [][]byte{v2.Thief.Pub()}, nil)
+	g1 := a.GroupRecord(Team, 1, 0, 0, c0, [][]byte{v2.Bob.Pub()}, [][]byte{Eve.Pub(), v2.Thief.Pub()}, nil)
 	e["group/1"], _ = a.Group(Dev, g1)
 	a.Mint(v2.Signers(v2.AllPerms, Dev),
-		e["grant/alice"], e["grant/bob"], e["grant/carol-expired"], e["grant/dave-admin"], e["grant/thief-opaque"],
+		e["grant/alice"], e["grant/bob"], e["grant/carol-expired"], e["grant/dave-admin"], e["grant/thief-unrevealed"], e["grant/eve"],
 		e["def/moderator"], e["bind/alice"], e["def/partner"], e["bind/partners"], e["group/0"])
 	a.Step(Dev, []borgrec.Entry{e["bind/team"], e["group/1"]}, nil)
 	f.A = a

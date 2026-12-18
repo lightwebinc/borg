@@ -27,6 +27,9 @@ type Org struct {
 	// Height is the height the next token is mined at.
 	Height uint32
 
+	// Opaque is minted into the seq 0 record.
+	Opaque bool
+
 	tree  *transaction.Transaction
 	trees map[string]*transaction.Transaction
 	vouts map[string]uint32
@@ -199,7 +202,7 @@ func (o *Org) mine(tx *transaction.Transaction, rec *borgrec.Org) *transaction.T
 // Mint mines the seq 0 token with signers, committing add.
 func (o *Org) Mint(signers []borgrec.Signer, add ...borgrec.Entry) *transaction.Transaction {
 	rec := v2.First(o.Root, o.tree, 0, signers, min(uint64(len(signers)), 1))
-	rec.Hall = o.Hall
+	rec.Hall, rec.Opaque = o.Hall, o.Opaque
 	o.lists(rec, add, nil)
 	return o.mine(v2.FirstTx(o.Root, o.tree, 0, rec), rec)
 }

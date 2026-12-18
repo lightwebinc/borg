@@ -91,7 +91,7 @@ func Generate() (map[string][]byte, error) {
 	}
 
 	base := readertest.NewFixture()
-	world("base", "organization A: a definition of moderator and one of partner; moderator bound to alice, and to the group team attenuated; partner bound (kind 2) to the group partners of organization B in another hall. bob and the opaque-granted thief are in team; carol's grant in A has expired, and she is in B's group; dave holds an admin grant in A and is a member of B outside its group", base, []ask{
+	world("base", "organization A: a definition of moderator and one of partner; moderator bound to alice, and to the group team attenuated; partner bound (kind 2) to the group partners of organization B in another hall. bob, eve and the thief are in team, and the thief's grant carries no reveal in transparent A; B is opaque, and carol's grant there carries none; carol's grant in A has expired, and she is in B's group; dave holds an admin grant in A and is a member of B outside its group", base, []ask{
 		{v2.Alice, "bweb/page/write", false, true, enforce.ReasonAllowed, "bound to the role"},
 		{v2.Alice, "bweb/site/home", false, true, enforce.ReasonAllowed, "the definition's wildcard covers it"},
 		{v2.Alice, "bweb/zone/home", false, false, enforce.ReasonNotHeld, ""},
@@ -99,8 +99,9 @@ func Generate() (map[string][]byte, error) {
 		{v2.Alice, "borg/admit/grant", false, false, enforce.ReasonNotHeld, "policy never gives a borg permission"},
 		{v2.Bob, "bweb/page/write", false, true, enforce.ReasonAllowed, "through the group"},
 		{v2.Bob, "bweb/site/home", false, false, enforce.ReasonNotHeld, "the group's binding is attenuated"},
-		{v2.Thief, "bweb/page/write", false, true, enforce.ReasonAllowed, "an opaque grant is current until it leaves the roll"},
-		{v2.Carol, "bweb/page/read", false, true, enforce.ReasonAllowed, "kind 2: a member of B's group; her own grant in A has expired"},
+		{v2.Thief, "bweb/page/write", false, false, enforce.ReasonNotHeld, "A is transparent: his grant carries no reveal, so he is no member, though the group names him"},
+		{readertest.Eve, "bweb/page/write", false, true, enforce.ReasonAllowed, "through the group"},
+		{v2.Carol, "bweb/page/read", false, true, enforce.ReasonAllowed, "kind 2: a member of B's group. B is opaque, and her grant there carries no reveal: it counts until it leaves B's roll. Her own grant in A has expired"},
 		{v2.Carol, "bweb/page/write", false, false, enforce.ReasonNotHeld, "her grant in A has expired: nothing as a member of A"},
 		{readertest.Dave, "bweb/page/read", false, false, enforce.ReasonNotHeld, "a member of B, not of the group named"},
 		{readertest.Dave, "bweb/page/write", false, false, enforce.ReasonNotHeld, "an admin grant is no membership"},

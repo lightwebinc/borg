@@ -665,8 +665,17 @@ read.
 
 **An opaque grant's expiry binds only its subject.** Without `reveal`, a
 host and an outside reader cannot see the expiry, so they cannot apply it.
-For them an opaque grant is current until its entry leaves the roll: the
-organization ends it by revocation, and tooling revokes at expiry.
+In an organization whose `opaque` is `true` (the tip's record), a reader
+takes a grant without `reveal` as current until its entry leaves the roll:
+the organization ends it by revocation, and tooling revokes at expiry.
+
+**A transparent organization's grants carry their reveal.** In an
+organization whose `opaque` is `false`, a reader counts a grant only if it
+carries `reveal`: one without it is not current, whatever it says, so a
+signer cannot hide a scope or an expiry where the organization publishes
+both. Hosts admit such a grant as before (a carrier is admitted before the
+token that commits it, when the host may not know `opaque`); the rule is the
+reader's, and tooling never issues one.
 
 **A certifier's key alone never proves membership.** A key does not name an
 organization, and a root key that was handed over or recovered from can go
@@ -1086,7 +1095,7 @@ conforming implementation reaches from them.
 | `group-v2.json` | the receiving key and its refusals, an epoch that rises by two and one that falls, the line, a fork, a gap, an entry without its record, a removed rotation, wraps named and not named, the transitions, the epoch id |
 | `page-v2.json` | the sealing key, sealed pages, the packing, plaintexts a reader refuses |
 | `qualifier-v2.json` | a carrier against the entry that would commit it |
-| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question, with its receipt and signature byte for byte (section 17.1), and receipts checked alone (a changed field, another key, another protocol or key id, a high-S signature, another magic): bindings to a key, to a group and to another organization's group, a missing definition, an expired and an opaque grant, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |
+| `authz-v2.json` | whole chains with their carriers and spend answers, and the verdict on each question, with its receipt and signature byte for byte (section 17.1), and receipts checked alone (a changed field, another key, another protocol or key id, a high-S signature, another magic): bindings to a key, to a group and to another organization's group, a missing definition, an expired grant, a grant without a reveal in a transparent and in an opaque organization, a halted chain and an unmined spend with and without strict, a lagging spend source, a withheld tip, a root step; each with the root token and height the verdict rests on |
 
 ### 17.1 The verdict receipt
 

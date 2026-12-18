@@ -123,8 +123,9 @@ What a read does, and what it refuses:
   a role whose definition is missing carries nothing, a binding missing
   gives nothing, a group missing a record fails closed.
 - A member's grant is in the roll after the tip, grants `member`, and has
-  not expired (300 seconds of skew); an opaque grant is current until it
-  leaves the roll.
+  not expired (300 seconds of skew). A grant without a reveal is current
+  until it leaves the roll in an opaque organization, and never in a
+  transparent one.
 - A group read below the highest gseq or epoch the reader has seen of it
   is `ErrBehind` and keys nothing.
 - Kind 2: `Effective` reads the other organization for membership (and the

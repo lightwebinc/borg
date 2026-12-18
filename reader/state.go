@@ -75,9 +75,10 @@ func (o *Org) entries(k borgrec.SetKind) ([]borgrec.Entry, error) {
 
 // Member reports whether key is a current member (spec section 10): a
 // grant in the roll after the tip, whose carrier verifies under its
-// issuer, that grants member and has not expired. An opaque grant, whose
-// expiry an outside reader cannot see, is current until it leaves the
-// roll. An unresolved roll is an error: no one is a member.
+// issuer, that grants member and has not expired. A grant with no reveal,
+// whose expiry an outside reader cannot see, is current until it leaves the
+// roll in an opaque organization, and is never current in a transparent
+// one. An unresolved roll is an error: no one is a member.
 func (o *Org) Member(ctx context.Context, key []byte) (bool, error) {
 	es, err := o.entries(borgrec.SetRoll)
 	if err != nil {
@@ -89,20 +90,23 @@ func (o *Org) Member(ctx context.Context, key []byte) (bool, error) {
 		if c == nil || c.Grant == nil || !bytes.Equal(c.Grant.Subject, key) {
 			continue
 		}
-		if grantCurrent(c.Grant, now) {
+		if grantCurrent(c.Grant, now, o.Walk.TipOrg.Opaque) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func grantCurrent(g *borgrec.Grant, now time.Time) bool {
+// grantCurrent applies spec section 10 to one grant of the roll. Without a
+// reveal a grant is current only in an opaque organization, until it
+// leaves the roll; in a transparent one it counts for nothing.
+func grantCurrent(g *borgrec.Grant, now time.Time, opaque bool) bool {
 	vals, err := g.CheckReveal()
 	if err != nil {
 		return false
 	}
 	if vals == nil {
-		return true
+		return opaque
 	}
 	toks, err := borgrec.ParseScope(vals["scope"])
 	if err != nil || !borgrec.Grants(toks, borgrec.VerbMember) {

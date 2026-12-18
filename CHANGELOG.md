@@ -17,6 +17,8 @@ until 1.0, a minor release may change the configuration.
   can seal to a group by `[hall, origin]` and its identifier. Epochs rise
   one at a time: a step that removes a group record adds one of the next
   epoch, so removing a rotation never makes an older receiving key current.
+- In an organization whose `opaque` is false, a reader counts a grant only
+  if it carries its reveal (spec 10); hosts are unchanged.
 - `reader` and `enforce` read version 2 ([docs/packages.md](docs/packages.md)).
   A read walks the spine and the steps by spends its spend source answers,
   holds every transaction to the caller's headers, refuses an answer that
