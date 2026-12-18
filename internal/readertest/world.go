@@ -106,12 +106,16 @@ func (w *World) Publish(c, tree *transaction.Transaction) [32]byte {
 var ErrBEEF = errors.New("readertest: beef")
 
 // Submit is a carrier submission as a v2 host takes it: c with sources,
-// exactly the transactions admission needs (ErrBEEF otherwise), then
+// exactly the transactions admission needs, the carriers unproven
+// (ErrBEEF otherwise), then
 // published. A predecessor must be a carrier the world holds, or one
 // among the sources.
 func (w *World) Submit(c *transaction.Transaction, sources ...*transaction.Transaction) error {
 	if len(c.Inputs) != 1 || c.Inputs[0].SourceTXID == nil {
 		return fmt.Errorf("%w: a carrier has one input", ErrBEEF)
+	}
+	if c.MerklePath != nil {
+		return fmt.Errorf("%w: a carrier proven", ErrBEEF)
 	}
 	by := map[chainhash.Hash]*transaction.Transaction{}
 	for _, s := range sources {
@@ -130,6 +134,9 @@ func (w *World) Submit(c *transaction.Transaction, sources ...*transaction.Trans
 			pred := by[pid]
 			if pred == nil || len(pred.Inputs) != 1 || pred.Inputs[0].SourceTXID == nil {
 				return fmt.Errorf("%w: a group record past gseq 0 is submitted with its predecessor's carrier", ErrBEEF)
+			}
+			if pred.MerklePath != nil {
+				return fmt.Errorf("%w: a predecessor carrier proven", ErrBEEF)
 			}
 			want[pid], want[*pred.Inputs[0].SourceTXID] = true, true
 		}

@@ -824,7 +824,8 @@ func (s stale) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spe
 
 // TestAdmitFromAnotherHome: an Admit by a home whose journal did not
 // build the index group's gseq 0 record takes the predecessor carrier
-// from the hosts, so the group record past gseq 0 is admitted.
+// from the hosts, unproven though they answer it mined, so the group
+// record past gseq 0 is admitted.
 func TestAdmitFromAnotherHome(t *testing.T) {
 	ctx := context.Background()
 	x := newWorld(t, 2)
@@ -834,7 +835,20 @@ func TestAdmitFromAnotherHome(t *testing.T) {
 		t.Fatalf("mint: %v", err)
 	}
 	x.blocks(1)
-	if err := newChain(t, x).Admit(ctx, hall, o, root, d2); err != nil {
+	c2 := newChain(t, x)
+	// the hosts answer the predecessor as mined, with a path: it must
+	// still go unproven
+	ask := c2.e.Carrier
+	c2.e.Carrier = func(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, id [32]byte) (*transaction.Transaction, error) {
+		tx, err := ask(ctx, hall, origin, id)
+		if tx != nil {
+			h := chainhash.Hash(id)
+			yes := true
+			tx.MerklePath = transaction.NewMerklePath(1, [][]*transaction.PathElement{{{Offset: 0, Hash: &h, Txid: &yes}}})
+		}
+		return tx, err
+	}
+	if err := c2.Admit(ctx, hall, o, root, d2); err != nil {
 		t.Fatalf("admit from another home: %v", err)
 	}
 	x.blocks(1)

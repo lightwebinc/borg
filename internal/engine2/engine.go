@@ -693,6 +693,15 @@ func (e *Engine) ancestry(ctx context.Context, hall string, origin [borgrec.Orig
 		*pred.Inputs[0].SourceTXID != *predTree.TxID() {
 		return nil, fmt.Errorf("%w: %s", ErrNoPredecessor, id)
 	}
+	// a carrier goes unproven, the predecessor even when a host answers
+	// it mined: the hosts refuse a proven one as beef
+	if pred.MerklePath != nil {
+		c, err := transaction.NewTransactionFromBytes(pred.Bytes())
+		if err != nil {
+			return nil, err
+		}
+		pred = c
+	}
 	out := []*transaction.Transaction{tree}
 	if *predTree.TxID() != *tree.TxID() {
 		out = append(out, predTree)

@@ -194,6 +194,12 @@ func (n *Net) min() int {
 func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*transaction.Transaction) ([]byte, error) {
 	proofs := map[chainhash.Hash]*transaction.MerklePath{}
 	prove := func(t *transaction.Transaction) {
+		if t.LockTime == borgrec.CarrierLockTime {
+			// a carrier goes unproven, a predecessor even once mined:
+			// the hosts refuse a proven one as beef (docs/host.md)
+			t.MerklePath = nil
+			return
+		}
 		id := *t.TxID()
 		mp, seen := proofs[id]
 		if !seen {
@@ -232,12 +238,17 @@ func (n *Net) beef(ctx context.Context, tx *transaction.Transaction, sources []*
 	}
 	var order []*transaction.Transaction
 	direct := true
+	inOrder := map[chainhash.Hash]bool{}
 	for _, s := range sources {
-		c := by[*s.TxID()]
-		if !parent[*c.TxID()] {
+		id := *s.TxID()
+		if inOrder[id] {
+			continue // a source given twice goes once
+		}
+		inOrder[id] = true
+		if !parent[id] {
 			direct = false
 		}
-		order = append(order, c)
+		order = append(order, by[id])
 	}
 	if !direct {
 		return index.SubmissionBEEF(append(order, t)...)
