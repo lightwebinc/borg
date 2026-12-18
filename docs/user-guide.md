@@ -1,5 +1,10 @@
 # borg user guide
 
+> **Version 2.** The command line is now version 2 ([usage.md](usage.md)):
+> the root key lives in a BRC-100 wallet, an organization is `[hall,
+> origin]`, and `org add`, `group create` and `signer add` replace the
+> version 1 flows below. This guide is rewritten with the rest of B4.
+
 This guide is for the people who run an organization with borg and for
 its members: what borg does, how to set it up, and how to use it day to
 day. [QUICKSTART.md](../QUICKSTART.md) runs all of it on one machine in a
