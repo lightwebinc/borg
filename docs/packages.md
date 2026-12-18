@@ -17,6 +17,7 @@ as `borg`. Everything else stays under
 | `github.com/lightwebinc/borg/enforce` | Effective permissions ([spec.md](spec.md) section 13.4) behind one call: `Enforcer` for one organization, with a receipt naming the root token the verdict rested on; `Decider` for any organization, with no receipt. Both fail closed. |
 | `github.com/lightwebinc/borg/hostclient` | The `ls_borg` questions of version 2 over HTTP, and submission (BRC-22): a `Client` per host, bound to a hall it fills `reader.Host`; host lists built from several independent bases, never one by default; `origins` as the union over hosts. It parses and bounds answers and verifies nothing: that is the reader's. |
 | `github.com/lightwebinc/borg/nodespend` | A `reader.Spends` over a node's chain views (bcommon `nodeapi`): the spender with its proof, or "unspent" as of the block the node named before it was asked; several sources as one. |
+| `github.com/lightwebinc/borg/netadapter` | The engine's `Net` over real backends: broadcast to nodes (bcommon `publish.RPCSettler`), submission to a hall's hosts (`hostclient`), and the chain's views from several sources each, every proof checked against the caller's own headers |
 | `github.com/lightwebinc/borg/module` | The host module in Go, on bcommon's engine-neutral module contract: `tm_borg_` managers, `ls_borg` (also an ordered replayer), the terms route. A host calls `New` with its environment and runs `Mounted.Start`. |
 
 ## Supported surface
@@ -232,6 +233,29 @@ file.
   nothing.
 - Errors: `ErrHost` (the host refused, its words kept), `ErrAnswer`,
   `ErrFewHosts`.
+
+**`netadapter`**
+
+- `Net` implements the engine's `Net`; every view takes several
+  independent sources.
+- `Broadcast`: to every `Broadcasters` node; one acceptance is enough
+  (already known or in the chain counts). `ErrRefused` only when every node
+  refuses the bytes (`-22`, or `-26` naming no missing input or orphan);
+  anything else is passing.
+- `Submit`: the transaction and its sources as one BEEF, each mined source
+  with its checked proof, to every host at once, under the hall's topic.
+  Accepted once `Min` hosts (default `hostclient.MinHosts`) admit an
+  output; `ErrRefused` when at least `Min` answered and none admitted
+  anything.
+- `Status`: mined (with its height) on the first proof the `Headers` hold,
+  else known when any `Known` source holds it; an error only when no source
+  of either view answered.
+- `Transaction`: the first source whose bytes hash to the txid; nil when
+  none holds it.
+- `SpentBy`: through `nodespend.Spenders`: spent only with a mined spender
+  the reader can verify, whose proof the `Headers` hold.
+- Not yet: a `Status` answered by a node alone, and a second kind of
+  broadcaster (Arcade); both are bcommon follow-ups.
 
 **`nodespend`**
 
