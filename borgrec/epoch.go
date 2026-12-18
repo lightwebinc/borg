@@ -180,6 +180,28 @@ func CheckEpochRecord(g *Group, w *WrapRecord) error {
 	return nil
 }
 
+// UnwrapIssuerSide is the issuer's side of a wrap it made: BRC-2 derives
+// the same key from either end, so the issuer's wallet decrypts with the
+// wrap's recipient as counterparty, and the key stays in the wallet. A
+// root reads its index epoch this way through the wrap it made to its own
+// custody key. The checks are Unwrap's.
+func UnwrapIssuerSide(ctx context.Context, w wallet.Interface, wrap []byte, issuer []byte, epochID [32]byte, epoch uint32, commitment [32]byte) ([32]byte, error) {
+	var k [32]byte
+	e, err := CheckEntry(wrap, issuer, epochID, epoch)
+	if err != nil {
+		return k, err
+	}
+	member, err := ec.PublicKeyFromBytes(e.Recipient)
+	if err != nil {
+		return k, ErrIdentity
+	}
+	res, err := w.Decrypt(ctx, wallet.DecryptArgs{EncryptionArgs: releaseArgs(epochID, epoch, member), Ciphertext: e.Ciphertext}, "")
+	if err != nil {
+		return k, fmt.Errorf("%w: %v", ErrUnwrap, err)
+	}
+	return keyed.CheckOpened(res.Plaintext, commitment)
+}
+
 // Unwrap is the member's side: it decrypts its wrap through its own wallet
 // (counterparty the issuer), refuses a value that is not a scalar, and
 // checks it against the epoch's commitment before anything else uses it.
