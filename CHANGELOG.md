@@ -137,7 +137,11 @@ until 1.0, a minor release may change the configuration.
   `ErrNotYet`, 2 on `ErrNoAnswer`, and 1 on a rollback or evidence that
   fails a check (a proof that does not verify against the headers below
   their tip, a spender of another chain or of another outpoint, an
-  "unspent" on blocks that are not the reader's).
+  "unspent" on blocks that are not the reader's). A wait is bounded by
+  `reader.NotYetBlocks` (6): a proof further above the header tip is an
+  evidence fault (exit 1), and an "unspent" further behind it, like a
+  host that does not answer, is `ErrNoAnswer` (exit 2), so a hostile host
+  or spend source cannot keep `borg` waiting for ever.
 - An image built for arm64 carried amd64 binaries (the published
   image is amd64 only). The builder stage set defaults on `TARGETOS`
   and `TARGETARCH`, which replace the platform BuildKit passes. The

@@ -175,4 +175,12 @@ node still holds, a spend source a block behind) exits 3: run `borg
 confirm` (or `borg index confirm`) after the next block and again. One
 whose evidence fails a check (a rollback, a proof that does not verify
 against the home's headers, a spender of another chain) exits 1: waiting
-does not mend it. Headers or a spend source that do not answer exit 2.
+does not mend it. Headers, a spend source or hosts that do not answer
+exit 2, and so does a spend source more than 6 blocks behind the home's
+headers. A proof more than 6 blocks above the home's header tip fails a
+check (exit 1).
+
+Exit 3 that keeps repeating for more than about 6 blocks is an alarm, not
+a wait: a token that never reaches the hosts, or a host or spend source
+holding the home back. Look at `borg confirm` and the hosts before
+running again.

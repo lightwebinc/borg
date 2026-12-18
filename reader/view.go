@@ -39,6 +39,15 @@ type finalAnswer struct {
 // not have. A read that has one is not ErrNotYet: waiting does not mend it.
 var errEvidence = errors.New("evidence fails a check")
 
+// NotYetBlocks bounds a wait: a proof or an "unspent" answer at most this
+// many blocks away from the reader's header tip is one the next blocks
+// can mend (ErrNotYet). Past it, waiting is not the answer: a proof that
+// far above the tip is an evidence fault, and an "unspent" that far
+// behind is a spend source that does not answer (ErrNoAnswer). Without
+// the bound a hostile host or source could keep a reader waiting for
+// ever.
+const NotYetBlocks = 6
+
 // view is the borgrec.View a read builds: transactions verified against
 // the reader's headers, and spend answers from its spend source.
 type view struct {
@@ -71,8 +80,12 @@ func (v *view) admit(tx *transaction.Transaction) ([32]byte, bool) {
 		v.faults = append(v.faults, fmt.Errorf("reader: %s: %w: %v", h, errEvidence, err))
 		return id, false
 	}
-	if mp.BlockHeight > v.tip {
-		// mined above the reader's header tip: its headers catch up
+	switch {
+	case mp.BlockHeight > v.tip+NotYetBlocks:
+		v.faults = append(v.faults, fmt.Errorf("reader: %s: %w: the proof is %d blocks above the header tip", h, errEvidence, mp.BlockHeight-v.tip))
+		return id, false
+	case mp.BlockHeight > v.tip:
+		// mined just above the reader's header tip: its headers catch up
 		v.faults = append(v.faults, fmt.Errorf("reader: %s: the proof is above the header tip", h))
 		return id, false
 	}
@@ -98,7 +111,7 @@ func (v *view) Tx(txid [32]byte) (*transaction.Transaction, uint32, bool) {
 	for _, h := range v.r.Hosts {
 		txs, err := h.Transactions(v.ctx, [][32]byte{txid})
 		if err != nil {
-			v.faults = append(v.faults, err)
+			v.faults = append(v.faults, fmt.Errorf("%w: a host: %w", ErrNoAnswer, err))
 			continue
 		}
 		for _, tx := range txs {
@@ -116,9 +129,18 @@ func (v *view) Tx(txid [32]byte) (*transaction.Transaction, uint32, bool) {
 // freshUnspent is spec 7.3's "Fresh": the block an "unspent" is as of is
 // on the reader's chain and at most 3 blocks behind its tip.
 // A block the reader's chain has under another hash is a fault: the
-// source answered on a chain that is not the reader's.
+// source answered on a chain that is not the reader's. An answer more
+// than NotYetBlocks past Fresh's bound either way is no wait: behind, the
+// source does not answer (ErrNoAnswer); ahead, an evidence fault.
 func (v *view) freshUnspent(s Spend) bool {
-	if s.AsOfHeight > v.tip || !borgrec.Fresh(s.AsOfHeight, v.tip) {
+	switch {
+	case s.AsOfHeight > v.tip+NotYetBlocks:
+		v.faults = append(v.faults, fmt.Errorf("reader: %w: the spend source answered as of block %d, %d above the header tip", errEvidence, s.AsOfHeight, s.AsOfHeight-v.tip))
+		return false
+	case s.AsOfHeight+NotYetBlocks < v.tip:
+		v.faults = append(v.faults, fmt.Errorf("%w: the spend source answered as of block %d, %d behind the header tip", ErrNoAnswer, s.AsOfHeight, v.tip-s.AsOfHeight))
+		return false
+	case s.AsOfHeight > v.tip || !borgrec.Fresh(s.AsOfHeight, v.tip):
 		return false
 	}
 	h, err := v.r.Headers.HashAt(v.ctx, s.AsOfHeight)
