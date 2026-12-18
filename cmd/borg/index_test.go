@@ -120,6 +120,71 @@ func TestIndexGrid(t *testing.T) {
 	}
 }
 
+// TestIndexWaitsForHosts (D11 as the lab runs it): the wallet's fee coins
+// reach the node late, every token waits in the mempool for its block,
+// and the hosts take a token only once it is submitted mined. The index
+// verbs resend what the spine holds unsent first, so:
+//   - the mint's tree and token, "missing inputs", are sent again as
+//     built: no step mints again or pays another coin;
+//   - a step that reads the organization before its token's block exits 3
+//     (waiting), not 1;
+//   - the token that waited is sent to the hosts after its block, so a
+//     second device on the root's wallet joins the organization rather
+//     than mint its own, and the root admits a paired device.
+func TestIndexWaitsForHosts(t *testing.T) {
+	r := newRig(t)
+	r.x.hold, r.x.late = true, true
+	ctx := context.Background()
+	dir := t.TempDir()
+	mk := func(name, w string) *device {
+		d := &device{r: r, home: filepath.Join(dir, name, "borg"), appHome: filepath.Join(dir, name, "app"), wallet: w}
+		var ob, eb strings.Builder
+		if c := run(ctx, []string{"-home", d.home, "-wallet", w, "-hall", testHall, "init"}, nil, &ob, &eb, func(string) string { return "" }); c != 0 {
+			t.Fatalf("init %s: %s", name, eb.String())
+		}
+		return d
+	}
+	a, b, c := mk("a", "w:1"), mk("b", "w:1"), mk("c", "w:2")
+	fees := func() int {
+		r.x.mu.Lock()
+		defer r.x.mu.Unlock()
+		return r.x.fees
+	}
+
+	a.run(exitIncomplete, "not yet with the hosts", "index", "step")
+	paid := fees()
+	// again before the coins are there: the tree is sent again, "missing
+	// inputs" still
+	a.run(exitIncomplete, "Missing inputs", "index", "step")
+	r.x.see()
+	// the tree and the token go now, as built; the token waits for its block
+	a.run(exitIncomplete, "not yet with the hosts", "index", "step")
+	if n := fees(); n != paid {
+		t.Fatalf("the steps after the mint paid %d more fee coins", n-paid)
+	}
+	r.x.mine()
+	o := a.run(0, "position  0", "index", "show")
+	code := regexp.MustCompile(`code      (\S+ \S+)`).FindStringSubmatch(o)
+	if code == nil {
+		t.Fatalf("no code: %s", o)
+	}
+
+	// b joins a's organization: the root's admit token waits for its block
+	b.run(exitIncomplete, code[1], "index", "show")
+	r.x.mine()
+	b.run(0, "position  ", "index", "show")
+
+	out := c.run(0, "borg index admit", "index", "pair", code[1])
+	ck := regexp.MustCompile(`device ([0-9a-f]{66})`).FindStringSubmatch(out)
+	if ck == nil {
+		t.Fatalf("no device key: %s", out)
+	}
+	a.run(exitIncomplete, "admitted", "index", "admit", ck[1])
+	r.x.mine()
+	a.run(0, "confirmed", "index", "confirm")
+	c.run(0, "position  ", "index", "show")
+}
+
 func TestIndexNeedsAppHome(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")

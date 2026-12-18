@@ -90,6 +90,22 @@ until 1.0, a minor release may change the configuration.
   or a recovery to a new wallet changes the home's wallet only once its
   token is mined (`borg confirm` takes it then), so a token the network
   drops cannot leave the home on a key that holds nothing.
+- `borg index` (the D11 grid) on a live node: nothing drove the spine's
+  journal after the verb that wrote it. A token that waited for its block
+  never reached the hosts, so a second device on the root's wallet found
+  no organization and minted its own; a tree whose fee coin had not yet
+  reached the node ("missing inputs") was never sent again, and each step
+  minted again on a new coin. Every index verb now resends what the spine
+  holds unsent and confirms what was sent first, as `borg confirm` does
+  for a home, and `index confirm` does only that. While the spine holds a
+  token the hosts have not taken, an index verb exits 3 (a read right
+  after a mint was exit 1). `principalchain.Mint` goes on past a tree or
+  seq 0 token the node did not take yet (both journaled; `Resend` sends
+  them) and returns a mint the journal already holds instead of paying for
+  another; `Admit`, `Close` and `Commit` answer `ErrWaiting` and build
+  nothing while a token of the organization waits in the journal (the
+  hosts read the tip before it, so a token built on it would conflict);
+  `Chain.Waiting` lists such tokens.
 - An image built for arm64 carried amd64 binaries (the published
   image is amd64 only). The builder stage set defaults on `TARGETOS`
   and `TARGETARCH`, which replace the platform BuildKit passes. The

@@ -87,10 +87,19 @@ kept there too.
 | `index record -app-home DIR -app A -unit U -key KEY -label L` | queue a unit |
 | `index pair "<hall> <origin>" -app-home DIR` | a device with its own wallet joins another's index; prints its key |
 | `index admit <device key> -app-home DIR` | on a device of the root's wallet: admit a paired device |
+| `index confirm -app-home DIR` | send what the spine holds unsent, confirm what was sent |
 
 A second device on the root's wallet joins by itself on its first step. A
 device with another wallet pairs with the code `index show` prints, and the
 root admits it.
+
+Every index verb first sends what the spine holds unsent (a tree whose fee
+coin had not yet reached the node, a token that waited for its block) and
+confirms what was sent, as `confirm` does for a home. The hosts take a
+token only once it is mined; until then they read the organization as it
+was before it. So while the spine holds a token the hosts have not taken,
+an index verb exits 3: run it again after the next block. Nothing is built
+on the organization meanwhile, and a mint waiting there is not made again.
 
 ## Global flags
 

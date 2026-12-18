@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -93,6 +94,60 @@ func openIndex(ctx context.Context, g *global, appHome, name string) (*indexEnv,
 	return x, nil
 }
 
+// resend sends what the spine journal holds unsent and runs its
+// confirmation pass, as borg confirm does for a home: a tree the node had
+// not taken (its fee coin not there yet) goes again, as built, and a token
+// that waited for its block goes to the hosts. The index verbs are the
+// spine's only driver, so each one does this first; without it a waiting
+// token never reaches the hosts, and a device that asks them finds no
+// organization. It returns how many it confirmed mined and what did not
+// go (passing: the verb goes on).
+func (x *indexEnv) resend(ctx context.Context) (int, error) {
+	rerr := x.c.Resend(ctx)
+	n, cerr := x.c.Confirm(ctx)
+	return n, errors.Join(rerr, cerr)
+}
+
+// done is a verb's answer. While the spine holds a token the hosts have
+// not taken (unsent, or waiting for its block), they read the
+// organization as it was before it: whatever failed on that view (a read
+// right after a mint finds no organization yet), and a verb that left
+// one waiting, is incomplete (exit 3), to run again after the next block.
+// note is resend's answer, the reason a token still waits.
+func (x *indexEnv) done(g *global, err, note error) error {
+	w := x.c.Waiting()
+	if len(w) == 0 {
+		if note != nil {
+			g.say("borg: resend: %v", note)
+		}
+		return err
+	}
+	msg := fmt.Sprintf("%d token(s) of the index not yet with the hosts (unsent, or waiting for a block): run borg index step after the next block", len(w))
+	for _, e := range []error{err, note} {
+		if e != nil {
+			msg += ": " + e.Error()
+		}
+	}
+	return incomplete("%s", msg)
+}
+
+// cmdIndexConfirm resends what the spine holds unsent and confirms what
+// was sent, as borg confirm for a home.
+func cmdIndexConfirm(ctx context.Context, g *global, args []string) error {
+	fs, home, name := indexFlags(g, "index confirm")
+	if err := positional(fs, args, 0); err != nil {
+		return err
+	}
+	x, err := openIndex(ctx, g, *home, *name)
+	if err != nil {
+		return err
+	}
+	defer x.close()
+	n, note := x.resend(ctx)
+	_, _ = fmt.Fprintf(x.e.stdout, "confirmed %d\n", n)
+	return x.done(g, nil, note)
+}
+
 // cmdIndexStep runs one step: find, mint or join the organization, and
 // commit what the grid makes due. "show" is a step that prints the state.
 func cmdIndexStep(ctx context.Context, g *global, args []string, show bool) error {
@@ -105,13 +160,11 @@ func cmdIndexStep(ctx context.Context, g *global, args []string, show bool) erro
 		return err
 	}
 	defer x.close()
-	if err := x.p.Step(ctx); err != nil {
-		return err
+	_, note := x.resend(ctx)
+	if err := x.p.Step(ctx); err != nil || !show {
+		return x.done(g, err, note)
 	}
-	if !show {
-		return nil
-	}
-	return x.print(ctx)
+	return x.done(g, x.print(ctx), note)
 }
 
 func (x *indexEnv) print(ctx context.Context) error {
@@ -202,13 +255,14 @@ func cmdIndexPair(ctx context.Context, g *global, args []string) error {
 		return err
 	}
 	defer x.close()
+	_, note := x.resend(ctx)
 	if err := x.p.Step(ctx); err != nil {
-		return err
+		return x.done(g, err, note)
 	}
 	if d := x.p.Device(); d != nil {
 		_, _ = fmt.Fprintf(x.e.stdout, "device %x: on the root's device run borg index admit %x\n", d.Compressed(), d.Compressed())
 	}
-	return nil
+	return x.done(g, nil, note)
 }
 
 // cmdIndexAdmit, on a device of the root, names a paired device a signer
@@ -235,18 +289,19 @@ func cmdIndexAdmit(ctx context.Context, g *global, args []string) error {
 		return err
 	}
 	defer x.close()
+	_, note := x.resend(ctx)
 	if err := x.p.Step(ctx); err != nil {
-		return err
+		return x.done(g, err, note)
 	}
 	hall, o, ok := x.p.Organization()
 	if !ok {
 		return incomplete("no organization yet: run borg index step after the next block")
 	}
 	if err := x.c.Admit(ctx, hall, o, x.p.Root, d); err != nil {
-		return err
+		return x.done(g, err, note)
 	}
 	_, _ = fmt.Fprintf(x.e.stdout, "admitted %x\n", raw)
-	return nil
+	return x.done(g, nil, note)
 }
 
 func positional(fs *flag.FlagSet, args []string, n int) error {
