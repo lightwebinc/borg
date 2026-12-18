@@ -25,6 +25,8 @@ import (
 //   - Status says whether the network has a transaction, and whether and
 //     where it is mined.
 //   - SpentBy says which transaction spends an outpoint, if any.
+//   - Transaction gives a transaction the network holds, by txid (to
+//     compare a spender with ours).
 //
 // The contract on errors: an error wraps ErrRefused only when the refusal
 // depends on the submitted bytes alone (a bad script, a broken record, a
@@ -41,6 +43,7 @@ type Net interface {
 	Submit(ctx context.Context, hall string, tx *transaction.Transaction, sources ...*transaction.Transaction) error
 	Status(ctx context.Context, txid chainhash.Hash) (TxStatus, error)
 	SpentBy(ctx context.Context, txid chainhash.Hash, vout uint32) (by chainhash.Hash, spent bool, err error)
+	Transaction(ctx context.Context, txid chainhash.Hash) (*transaction.Transaction, error)
 }
 
 // TxStatus is what the network knows of a transaction.
@@ -65,7 +68,8 @@ type Notice struct {
 	Kind  string
 	Err   error
 	Hosts bool
-	What  string // "void", "unvoid", "rebroadcast", "hosts"
+	What  string // "void", "unvoid", "rebroadcast", "hosts", "adopt"
+	Twin  string // for "adopt": the txid adopted in Txid's place
 }
 
 // Engine builds, journals and sends.
@@ -116,16 +120,19 @@ func (e *Engine) send(ctx context.Context, ent state2.Entry, tx *transaction.Tra
 
 // settle delivers one entry and records the outcome. A mineable entry is
 // broadcast unless the journal says the network already took it; then it
-// goes to the hosts. A refused broadcast voids it only when the chain
-// shows one of its inputs spent by another transaction. A host refusal of
-// a broadcast transaction is noticed, and the entry is marked sent: it is
-// on the chain whatever the hosts say. A carrier is never broadcast; it
-// waits while its tree is unsent, and the hosts' refusal of its own bytes
-// voids it.
+// goes to the hosts. A refused broadcast is resolved against the chain
+// (resolve): a twin is adopted, a proven conflict voids it, anything else
+// stays to be sent. A host refusal of a broadcast transaction is noticed,
+// and the entry is marked sent: it is on the chain whatever the hosts say.
+// A carrier is never broadcast; it waits while its tree is unsent, is void
+// when its tree is, and the hosts' refusal of its own bytes voids it.
 func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
 	id := tx.TxID().String()
 	if ent.Kind == state2.KindCarrier && ent.Tree != "" {
 		t, _, ok := e.J.Get(ent.Tree)
+		if ok && t.Status == state2.Void {
+			return e.voidCarrier(ctx, ent, id)
+		}
 		if ok && t.Status != state2.Sent && t.Status != state2.Mined {
 			return fmt.Errorf("engine2: carrier %s: %w", id, ErrPending)
 		}
@@ -141,19 +148,10 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 				return errors.Join(err, fmt.Errorf("engine2: status of %s: %w", id, serr))
 			}
 			if !st.Known {
-				conflict, cerr := e.conflicted(ctx, tx)
-				if cerr != nil {
-					return errors.Join(err, cerr)
-				}
-				if conflict {
-					return e.void(ent, id, err)
-				}
-				// Refused, unknown, and nothing spends its inputs: not
-				// proven dead. It stays to be sent again.
-				return err
+				return e.resolve(ctx, ent, tx, err)
 			}
 		}
-		if err := e.J.MarkAt(id, state2.Broadcast, e.tip(ctx)); err != nil {
+		if err := e.markBroadcast(ctx, id, state2.Broadcast); err != nil {
 			return err
 		}
 	}
@@ -164,7 +162,7 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 				return err
 			}
 			if ent.Kind == state2.KindCarrier {
-				return e.void(ent, id, err)
+				return e.void(ctx, ent, id, err)
 			}
 			if merr := e.J.MarkNote(id, state2.Sent, 0, err.Error()); merr != nil {
 				return merr
@@ -176,9 +174,95 @@ func (e *Engine) settle(ctx context.Context, ent state2.Entry, tx *transaction.T
 	return e.J.Mark(id, state2.Sent, 0)
 }
 
-// conflicted reports an input of tx spent on the chain by another
-// transaction: the one proof that tx can never be mined.
-func (e *Engine) conflicted(ctx context.Context, tx *transaction.Transaction) (bool, error) {
+// markBroadcast records status with the tip as the start of the
+// rebroadcast clock; with no tip it records the status alone, and the
+// confirmation pass starts the clock once a tip is known.
+func (e *Engine) markBroadcast(ctx context.Context, id, status string) error {
+	if h, ok := e.tip(ctx); ok {
+		return e.J.MarkAt(id, status, h)
+	}
+	return e.J.Mark(id, status, 0)
+}
+
+// ErrNotDead is a refused transaction the chain gives no proof against:
+// nothing else spends its inputs. It stays to be sent again.
+var ErrNotDead = errors.New("engine2: refused, and no spend of its inputs proves it dead")
+
+// resolve settles a transaction the network does not hold, against the
+// chain. When one of its inputs is spent by another transaction whose
+// inputs and outputs are its own byte for byte (a twin: the same token
+// with its unlocking scripts encoded another way, spec 5.2), the twin is
+// adopted as the entry: it is the same token. Another spender proves it
+// dead, and it is void. No spender: it stays (cause, with ErrNotDead).
+func (e *Engine) resolve(ctx context.Context, ent state2.Entry, tx *transaction.Transaction, cause error) error {
+	id := tx.TxID().String()
+	by, conflict, err := e.conflicted(ctx, tx)
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	if !conflict {
+		return errors.Join(cause, ErrNotDead)
+	}
+	twin, err := e.Net.Transaction(ctx, by)
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("engine2: spender %s: %w", by, err))
+	}
+	if twin != nil && *twin.TxID() == by && sameEffects(tx, twin) {
+		return e.adopt(ctx, ent, id, twin)
+	}
+	return e.void(ctx, ent, id, fmt.Errorf("%w: spent by %s", cause, by))
+}
+
+// sameEffects reports two transactions that spend the same outpoints in
+// the same order and create the same outputs, byte for byte, with the
+// same lock time: only their unlocking scripts may differ.
+func sameEffects(a, b *transaction.Transaction) bool {
+	if len(a.Inputs) != len(b.Inputs) || len(a.Outputs) != len(b.Outputs) || a.LockTime != b.LockTime || a.Version != b.Version {
+		return false
+	}
+	for i, in := range a.Inputs {
+		o := b.Inputs[i]
+		if in.SourceTXID == nil || o.SourceTXID == nil || *in.SourceTXID != *o.SourceTXID ||
+			in.SourceTxOutIndex != o.SourceTxOutIndex || in.SequenceNumber != o.SequenceNumber {
+			return false
+		}
+	}
+	for i, out := range a.Outputs {
+		o := b.Outputs[i]
+		if out.Satoshis != o.Satoshis || out.LockingScript == nil || o.LockingScript == nil ||
+			!bytes.Equal(*out.LockingScript, *o.LockingScript) {
+			return false
+		}
+	}
+	return true
+}
+
+// adopt journals twin in place of the entry id: the same kind, chain and
+// sources, at the status the network gives it; id is made void, naming
+// the twin.
+func (e *Engine) adopt(ctx context.Context, ent state2.Entry, id string, twin *transaction.Transaction) error {
+	st, err := e.Net.Status(ctx, *twin.TxID())
+	if err != nil {
+		return fmt.Errorf("engine2: status of twin %s: %w", twin.TxID(), err)
+	}
+	n := state2.Entry{Kind: ent.Kind, Hall: ent.Hall, Origin: ent.Origin, Issuer: ent.Issuer, Tree: ent.Tree, Vout: ent.Vout, Sources: ent.Sources, Status: state2.Broadcast}
+	if st.Mined {
+		n.Status, n.Height = state2.Mined, st.Height
+	}
+	if err := e.J.Add(n, twin); err != nil {
+		return err
+	}
+	tid := twin.TxID().String()
+	if err := e.J.MarkVoid(id, "twin "+tid+" adopted", e.tipOr0(ctx)); err != nil {
+		return err
+	}
+	e.notify(Notice{Txid: id, Kind: ent.Kind, What: "adopt", Twin: tid})
+	return nil
+}
+
+// conflicted reports a spender of one of tx's inputs other than tx: the
+// one proof that tx can never be mined, or the twin to adopt.
+func (e *Engine) conflicted(ctx context.Context, tx *transaction.Transaction) (chainhash.Hash, bool, error) {
 	self := *tx.TxID()
 	for _, in := range tx.Inputs {
 		if in.SourceTXID == nil {
@@ -186,24 +270,30 @@ func (e *Engine) conflicted(ctx context.Context, tx *transaction.Transaction) (b
 		}
 		by, spent, err := e.Net.SpentBy(ctx, *in.SourceTXID, in.SourceTxOutIndex)
 		if err != nil {
-			return false, fmt.Errorf("engine2: spender of %s:%d: %w", in.SourceTXID, in.SourceTxOutIndex, err)
+			return chainhash.Hash{}, false, fmt.Errorf("engine2: spender of %s:%d: %w", in.SourceTXID, in.SourceTxOutIndex, err)
 		}
 		if spent && by != self {
-			return true, nil
+			return by, true, nil
 		}
 	}
-	return false, nil
+	return chainhash.Hash{}, false, nil
 }
 
-// tip is the chain tip from the engine's Tip source, or 0.
-func (e *Engine) tip(ctx context.Context) uint32 {
+// tip is the chain tip from the engine's Tip source; false when there is
+// none or it failed.
+func (e *Engine) tip(ctx context.Context) (uint32, bool) {
 	if e.Tip == nil {
-		return 0
+		return 0, false
 	}
 	h, err := e.Tip(ctx)
-	if err != nil {
-		return 0
+	if err != nil || h == 0 {
+		return 0, false
 	}
+	return h, true
+}
+
+func (e *Engine) tipOr0(ctx context.Context) uint32 {
+	h, _ := e.tip(ctx)
 	return h
 }
 
@@ -213,34 +303,55 @@ func (e *Engine) notify(n Notice) {
 	}
 }
 
-func (e *Engine) void(ent state2.Entry, id string, err error) error {
-	if merr := e.J.MarkNote(id, state2.Void, 0, err.Error()); merr != nil {
+func (e *Engine) void(ctx context.Context, ent state2.Entry, id string, err error) error {
+	if merr := e.J.MarkVoid(id, err.Error(), e.tipOr0(ctx)); merr != nil {
 		return merr
 	}
 	e.notify(Notice{Txid: id, Kind: ent.Kind, Err: err, What: "void"})
 	return err
 }
 
+// ErrTreeVoid is a carrier whose funding tree is void: it can never count.
+var ErrTreeVoid = errors.New("engine2: the carrier's funding tree is void")
+
+// voidCarrier voids a carrier whose tree is void and gives back its
+// reservation.
+func (e *Engine) voidCarrier(ctx context.Context, ent state2.Entry, id string) error {
+	err := fmt.Errorf("engine2: carrier %s: %w", id, ErrTreeVoid)
+	if ent.Vout != nil {
+		rid := state2.ReserveID(ent.Tree, *ent.Vout)
+		if r, _, ok := e.J.Get(rid); ok && r.Status != state2.Void {
+			if merr := e.J.MarkVoid(rid, "tree void", e.tipOr0(ctx)); merr != nil {
+				return merr
+			}
+		}
+	}
+	return e.void(ctx, ent, id, err)
+}
+
 // Confirm is the confirmation pass: for every tree and token the network
-// took and the journal does not yet hold mined (void ones included), it
-// asks the chain. Mined: marked mined, with its height (a void is undone).
-// Known and not mined: a void is undone (back to broadcast). Unknown and
-// broadcast at least RebroadcastAfter blocks ago (a mempool eviction): sent
-// again. It returns how many it marked mined.
+// took and the journal does not yet hold mined (void ones too, until the
+// void is state2.VoidAge blocks old), it asks the chain. Mined: marked
+// mined, with its height (a void is undone). Known and not mined: a void
+// is undone (back to broadcast). Unknown, and broadcast at least
+// RebroadcastAfter blocks ago (a mempool eviction): resolved against the
+// chain first (a twin adopted, a proven conflict void), else sent again.
+// With no tip it neither rebroadcasts nor starts a clock. It returns how
+// many it marked mined.
 func (e *Engine) Confirm(ctx context.Context) (int, error) {
 	if e.Net == nil {
 		return 0, ErrNoNet
 	}
-	tip := e.tip(ctx)
+	tip, haveTip := e.tip(ctx)
 	after := e.RebroadcastAfter
 	if after == 0 {
 		after = 6
 	}
 	mined := 0
 	var errs []error
-	for _, ent := range e.J.Unconfirmed() {
+	for _, ent := range e.J.Unconfirmed(tip) {
 		_, tx, ok := e.J.Get(ent.Txid)
-		if !ok {
+		if !ok || tx == nil {
 			continue
 		}
 		st, err := e.Net.Status(ctx, *tx.TxID())
@@ -259,12 +370,34 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 			}
 		case st.Known:
 			if ent.Status == state2.Void {
-				if err := e.J.MarkAt(ent.Txid, state2.Broadcast, tip); err != nil {
+				if err := e.markBroadcast(ctx, ent.Txid, state2.Broadcast); err != nil {
 					return mined, err
 				}
 				e.notify(Notice{Txid: ent.Txid, Kind: ent.Kind, What: "unvoid"})
+			} else if ent.At == 0 && haveTip {
+				// broadcast with no tip known then: the clock starts now
+				if err := e.J.MarkAt(ent.Txid, ent.Status, tip); err != nil {
+					return mined, err
+				}
 			}
-		case ent.Status != state2.Void && tip != 0 && tip >= ent.At+after:
+		case ent.Status == state2.Void || !haveTip:
+		case ent.At == 0:
+			// broadcast with no tip known then: the clock starts now
+			if err := e.J.MarkAt(ent.Txid, ent.Status, tip); err != nil {
+				return mined, err
+			}
+		case tip >= ent.At+after:
+			by, conflict, err := e.conflicted(ctx, tx)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if conflict {
+				if err := e.resolve(ctx, ent, tx, fmt.Errorf("engine2: dropped, input spent by %s: %w", by, ErrRefused)); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
 			if err := e.Net.Broadcast(ctx, tx); err != nil {
 				errs = append(errs, fmt.Errorf("engine2: rebroadcast %s: %w", ent.Txid, err))
 				continue
@@ -291,7 +424,7 @@ func (e *Engine) Resend(ctx context.Context) error {
 	var void []error
 	for _, ent := range e.J.Unsent() {
 		_, tx, ok := e.J.Get(ent.Txid)
-		if !ok {
+		if !ok || tx == nil {
 			return fmt.Errorf("engine2: journaled %s does not parse", ent.Txid)
 		}
 		srcs := make([]*transaction.Transaction, 0, len(ent.Sources))
@@ -339,7 +472,7 @@ func (e *Engine) free(ctx context.Context, issuer *Keys) (*transaction.Transacti
 	}
 	for _, t := range e.J.Trees(id) {
 		_, tx, ok := e.J.Get(t.Txid)
-		if !ok {
+		if !ok || tx == nil {
 			continue
 		}
 		used := e.J.UsedVouts(t.Txid)
