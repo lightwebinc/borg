@@ -50,12 +50,14 @@ output, its anchor and one fee coin.
 | Organization, 64 policy entries added and 37 removed: the most that fits | 16,337 | 17,191 | 16,384 |
 | Grant, a 512-byte scope, revealed | 1,222 | 1,468 | 8,192 |
 | Group record, 64 added, 64 removed, 64 wraps named | 7,066 | 7,310 | 8,192 |
-| Wrap record, 16 wraps | 3,132 | 3,378 | 8,192 |
+| Wrap record, 16 wraps | 3,132 | about 3,380 | 8,192 |
 | Policy record, kind 2, 24 permissions of 242 bytes | 6,188 | 6,433 | 8,192 |
 | Index page | 4,035 | 4,280 | 8,192 |
 
 An organization with fewer signers or shorter permissions has room for
-more: the signers at their largest take 5,544 of the 6,029 bytes. A
+more: the signers at their largest take 5,544 of the 6,029 bytes (the
+test prints this line too). Transaction sizes vary by a byte or two with
+the length of each DER signature. A
 group of 1,024 members takes 64 wrap records for each new epoch, about
 216,000 bytes of carriers.
 

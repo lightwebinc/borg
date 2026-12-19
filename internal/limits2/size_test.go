@@ -241,6 +241,11 @@ func TestSizes(t *testing.T) {
 		rec := enc(t, o)
 		row(c.what, len(rec), rootToken(o), borgrec.MaxOrgRecord)
 	}
+	// What the signers at their largest take of the record.
+	full := org(t, 0, 0)
+	bare := org(t, 0, 0)
+	bare.Signers, bare.Quorum = nil, 0
+	lines = append(lines, fmt.Sprintf("organization: the 8 largest signers take %d of its %d bytes", len(enc(t, full))-len(enc(t, bare)), len(enc(t, full))))
 	// Every list of every set at 64 is over the bound: the record refuses
 	// to encode, and a change that large takes more than one token.
 	all := org(t, borgrec.MaxDelta, borgrec.MaxDelta, borgrec.SetRoll, borgrec.SetPolicy, borgrec.SetGroups, borgrec.SetIndex)
