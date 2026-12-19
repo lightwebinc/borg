@@ -787,6 +787,14 @@ whoever began it. It follows the root key: after a handover or a recovery
 the tooling begins a new epoch in every group, removing the old root's
 custody key and adding the new one. No signer is the custody key.
 
+A BRC-100 wallet decrypts as its own identity key only, so the root's
+wallet opens a wrap to the custody key only where it issued that wrap
+itself (BRC-2 lets the sender open what it sealed). A wrap to the custody
+key that another key issued opens only with the root's private key
+itself. The tooling therefore begins its epochs with the root, and alerts
+while a group's current epoch was begun by another key, until the root
+rotates it.
+
 `group-v2.json` pins the line, a fork, a removed rotation, the transitions,
 the epoch id and the receiving key.
 

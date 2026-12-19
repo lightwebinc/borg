@@ -31,6 +31,7 @@
 package reader
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -343,4 +344,31 @@ func descends(held Held, next *borgrec.Walked, v borgrec.View) bool {
 		return true
 	}
 	return prefix(held.Steps, next.Steps)
+}
+
+// Roots are the root keys the canonical spine has had, oldest first, each
+// once: the tip's root last. Tooling reads the custody keys of earlier
+// roots from them (spec 11.5).
+func (o *Org) Roots() [][]byte {
+	var out [][]byte
+	for _, t := range o.path {
+		if t.org != nil {
+			out = appendRoot(out, t.org.Org)
+		}
+	}
+	if o.Walk != nil && o.Walk.TipOrg != nil {
+		out = appendRoot(out, o.Walk.TipOrg.Org)
+	}
+	return out
+}
+
+// appendRoot appends k, moving it to the end when it is there already.
+func appendRoot(out [][]byte, k []byte) [][]byte {
+	for i, x := range out {
+		if bytes.Equal(x, k) {
+			out = append(out[:i], out[i+1:]...)
+			break
+		}
+	}
+	return append(out, append([]byte(nil), k...))
 }

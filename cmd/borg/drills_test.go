@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/hex"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/internal/state2"
 )
 
 func (r *rig) show() string { return r.must("org", "show") }
@@ -270,4 +273,102 @@ func TestResumeDropsSignerEverywhere(t *testing.T) {
 			}
 		}
 	}
+}
+
+// custodyOf is the custody key of priv(n)'s identity key, in hex.
+func custodyOf(t *testing.T, n byte) string {
+	t.Helper()
+	k, err := borgrec.CustodyKey(priv(n).PubKey().Compressed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(k)
+}
+
+// TestCustodyKey: the root's custody key is a member of every group the
+// tooling makes or changes, is refused as a removal, and after a handover
+// the rotation takes the old root's out and puts the new root's in
+// (spec 11.5).
+func TestCustodyKey(t *testing.T) {
+	r := setup(t, true)
+	has(t, r.must("group", "list"), custodyOf(t, 1), key(3))
+	r.want(exitRefused, "custody key", "org", "remove", custodyOf(t, 1), "-group", "vault")
+	r.must("org", "handover", "-to-wallet", "w:8")
+	r.must("group", "rotate", "-all")
+	o := r.must("group", "list")
+	has(t, o, custodyOf(t, 8), key(3))
+	hasNot(t, o, custodyOf(t, 1))
+	// A group replace keeps it too, members named or not.
+	r.must("org", "add", key(4), "-group", "vault")
+	r.must("group", "replace", "vault", "-member", key(3))
+	o = r.must("group", "list")
+	has(t, o, custodyOf(t, 8), key(3))
+	hasNot(t, o, custodyOf(t, 1), key(4))
+}
+
+// TestWrapRecordsSplit: a group of more members than one wrap record
+// carries (16) is wrapped in as many records as it takes, every member's
+// wrap current.
+func TestWrapRecordsSplit(t *testing.T) {
+	r := setup(t, false)
+	args := []string{"group", "create", "big"}
+	for i := byte(10); i < 30; i++ {
+		args = append(args, "-member", key(i))
+	}
+	r.must(args...)
+	has(t, r.show(), "big epoch 0, 21 members")
+	r.must("group", "rotate", "big")
+	has(t, r.show(), "big epoch 1, 21 members")
+}
+
+// TestOrgDue: in an opaque organization, whose readers cannot see an
+// expiry, org due finds an expired grant through the root's wallet, and
+// -apply takes its member out of every group and off the roll.
+func TestOrgDue(t *testing.T) {
+	r := setup(t, false)
+	skew := clock(t)
+	r.must("org", "add", key(4), "-group", "vault", "-expiry", "1h")
+	has(t, r.must("org", "due"), "nothing due")
+	has(t, r.must("org", "due", "-within", "2h"), "expires  "+key(4))
+	skew.Store(int64(2 * time.Hour))
+	o := r.must("org", "due")
+	has(t, o, "expired  "+key(4), "due      1 expired grants")
+	hasNot(t, o, key(3))
+	has(t, r.must("group", "list"), key(4))
+	r.must("org", "due", "-apply")
+	hasNot(t, r.must("group", "list"), key(4))
+	has(t, r.must("group", "list"), key(3))
+	has(t, r.show(), "roll     1 grants")
+	has(t, r.must("org", "due", "-apply"), "nothing due")
+}
+
+// clock moves the command's clock on by what the returned value holds.
+func clock(t *testing.T) *atomic.Int64 {
+	t.Helper()
+	var skew atomic.Int64
+	inner := openBackends
+	openBackends = func(ctx context.Context, s settings, j *state2.Journal) (*backends, error) {
+		b, err := inner(ctx, s, j)
+		if err == nil {
+			b.now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+		}
+		return b, err
+	}
+	return &skew
+}
+
+// TestOrgDueTransparent: a transparent organization's readers stop
+// counting an expired grant, but its holder keeps the group's keys until
+// org due -apply removes it.
+func TestOrgDueTransparent(t *testing.T) {
+	r := newRig(t)
+	skew := clock(t)
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "acme", "-public")
+	r.must("group", "create", "vault", "-member", key(3), "-expiry", "1h")
+	skew.Store(int64(2 * time.Hour))
+	has(t, r.must("org", "due"), "expired  "+key(3))
+	r.must("org", "due", "-apply")
+	hasNot(t, r.must("group", "list"), key(3))
+	has(t, r.show(), "roll     0 grants")
 }

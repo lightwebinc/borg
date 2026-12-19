@@ -190,7 +190,7 @@ func TestCommandOnDevchain(t *testing.T) {
 	run("group", "create", "vault")
 	run("org", "add", member, "-group", "vault")
 	out := run("org", "show")
-	for _, want := range []string{"name     acme", "roll     1 grants", "vault epoch 1, 1 members", "status   live"} {
+	for _, want := range []string{"name     acme", "roll     1 grants", "vault epoch 1, 2 members", "status   live"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("show: want %q in\n%s", want, out)
 		}
@@ -237,7 +237,7 @@ func TestCommandOnDevchain(t *testing.T) {
 	}
 	run("group", "rotate", "-all")
 	out = run("org", "show")
-	for _, want := range []string{"vault epoch 3, 2 members", "signer   " + key(5)} {
+	for _, want := range []string{"vault epoch 3, 3 members", "signer   " + key(5)} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("after rotate: want %q in\n%s", want, out)
 		}

@@ -488,6 +488,9 @@ func cmdGroupReplace(ctx context.Context, g *global, args []string) error {
 		if len(after) == 0 {
 			after = st.Members
 		}
+		if after, err = o.withCustody(after); err != nil {
+			return nil, nil, nil, err
+		}
 		want := map[string]bool{}
 		var add, remove [][]byte
 		for _, m := range after {

@@ -60,15 +60,15 @@ grep -q "^root *$ORG$" show.txt && grep -q '^status *live$' show.txt && grep -q 
 
 step "5. a group with alice, then bob added"
 as org borg group create engineering -member "$ALICE" | tee group.txt
-grep -q "^grant *$ALICE$" group.txt && grep -q 'engineering epoch 0, 1 members$' group.txt || fail "group create"
+grep -q "^grant *$ALICE$" group.txt && grep -q 'engineering epoch 0, 2 members$' group.txt || fail "group create"
 as org borg org add "$BOB" -group engineering | tee add.txt
-grep -q "^grant *$BOB$" add.txt && grep -q 'engineering epoch 1, 2 members$' add.txt || fail "org add"
+grep -q "^grant *$BOB$" add.txt && grep -q 'engineering epoch 1, 3 members$' add.txt || fail "org add"
 as org borg group list | tee list1.txt
 grep -q ' engineering epoch 1$' list1.txt && grep -q "^  $ALICE$" list1.txt && grep -q "^  $BOB$" list1.txt || fail "group list"
 
 step "6. bob removed: a new epoch without him"
 as org borg org remove "$BOB" | tee remove.txt
-grep -q "^revoke *$BOB$" remove.txt && grep -q 'engineering epoch 2, 1 members$' remove.txt || fail "org remove"
+grep -q "^revoke *$BOB$" remove.txt && grep -q 'engineering epoch 2, 2 members$' remove.txt || fail "org remove"
 as org borg group list | tee list2.txt
 grep -q ' engineering epoch 2$' list2.txt && grep -q "^  $ALICE$" list2.txt || fail "alice left the group"
 grep -q "$BOB" list2.txt && fail "bob is still in the group"

@@ -424,6 +424,9 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 	if epoch > 1<<32-1 {
 		return refused("group %x: no epoch left", gc.id)
 	}
+	if err := o.custody(&gc); err != nil {
+		return err
+	}
 	commit := borgrec.Commitment(k)
 	eid := borgrec.EpochID(o.hall, o.origin, gc.id, uint32(epoch), commit)
 	recv, err := borgrec.ReceivingKey(k, o.hall, o.origin, gc.id, uint32(epoch))
@@ -431,10 +434,12 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 		return err
 	}
 	members := sortKeys(gc.members)
+	// One wrap record carries at most borgrec.MaxEntries wraps: the members,
+	// in ascending order, go in as many records as that takes.
 	var wraps [][32]byte
-	if len(members) > 0 {
+	for i := 0; i < len(members); i += borgrec.MaxEntries {
 		w := &borgrec.WrapRecord{Head: borgrec.Head{Hall: o.hall, Origin: o.origin, Issuer: o.e.root.Pub()}, Group: gc.id, Epoch: epoch, EpochID: eid}
-		for _, m := range members {
+		for _, m := range members[i:min(i+borgrec.MaxEntries, len(members))] {
 			pub, err := ec.PublicKeyFromBytes(m)
 			if err != nil {
 				return err
@@ -455,6 +460,7 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 		}
 		wraps = append(wraps, cr.Commitment)
 	}
+	sort.Slice(wraps, func(i, j int) bool { return bytes.Compare(wraps[i][:], wraps[j][:]) < 0 })
 	g := &borgrec.Group{Head: borgrec.Head{Hall: o.hall, Origin: o.origin, Issuer: o.e.root.Pub()}, Group: gc.id, Seq: seq, Prev: prev,
 		Name: gc.name, Epoch: epoch, EpochSeq: seq, Commitment: commit, Add: sortKeys(gc.add), Remove: sortKeys(gc.remove),
 		Count: uint64(len(members)), Members: borgrec.MembersRoot(members), RotateOnJoin: gc.rotateOnJoin, RotateEvery: rotateEvery,
@@ -484,6 +490,69 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 	o.lastGroup, o.lastCommit = g, cr.Commitment
 	o.notes = append(o.notes, fmt.Sprintf("group    %x %s epoch %d, %d members", gc.id, gc.name, epoch, len(members)))
 	return nil
+}
+
+// custody keeps the root's custody key a member of the group and takes
+// out the custody key of every earlier root of the spine (spec 11.5): the
+// key is added (or kept) whoever the change names, and refused as a
+// removal. gc.members, gc.add and gc.remove change to match.
+func (o *op) custody(gc *group) error {
+	cur, err := borgrec.CustodyKey(o.e.root.Pub())
+	if err != nil {
+		return err
+	}
+	if holdsKey(gc.remove, cur) {
+		return refused("%x is the root's custody key: it stays a member of every group", cur)
+	}
+	// copies: the lists may share a backing array with the caller's
+	gc.members = append([][]byte(nil), gc.members...)
+	gc.add = append([][]byte(nil), gc.add...)
+	gc.remove = append([][]byte(nil), gc.remove...)
+	if !holdsKey(gc.members, cur) {
+		gc.members = append(gc.members, cur)
+		gc.add = append(gc.add, cur)
+	}
+	for _, root := range o.org.Roots() {
+		old, err := borgrec.CustodyKey(root)
+		if err != nil || bytes.Equal(old, cur) || !holdsKey(gc.members, old) {
+			continue
+		}
+		gc.members = dropKey(gc.members, old)
+		if holdsKey(gc.add, old) {
+			gc.add = dropKey(gc.add, old)
+		} else {
+			gc.remove = append(gc.remove, old)
+		}
+	}
+	return nil
+}
+
+// withCustody is members with the root's custody key in it.
+func (o *op) withCustody(members [][]byte) ([][]byte, error) {
+	cur, err := borgrec.CustodyKey(o.e.root.Pub())
+	if err != nil || holdsKey(members, cur) {
+		return members, err
+	}
+	return append(append([][]byte(nil), members...), cur), nil
+}
+
+func holdsKey(ks [][]byte, k []byte) bool {
+	for _, x := range ks {
+		if bytes.Equal(x, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func dropKey(ks [][]byte, k []byte) [][]byte {
+	var out [][]byte
+	for _, x := range ks {
+		if !bytes.Equal(x, k) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // findGroup is the group named by s: its id in hex, or its name.
@@ -884,6 +953,124 @@ func cmdOrgRemove(ctx context.Context, g *global, args []string) error {
 	})
 }
 
+// dueGrant is a grant on the roll and its expiry, as the root reads it.
+type dueGrant struct {
+	entry   borgrec.Entry
+	subject []byte
+	expiry  time.Time
+	known   bool // false: the root cannot read the expiry
+	issuer  []byte
+}
+
+// grantExpiries reads the expiry of every grant on the roll: from its
+// reveal, else through the root's wallet as the grant's issuer (an opaque
+// organization's grants). A grant another key issued without a reveal has
+// an expiry the root cannot read.
+func (o *op) grantExpiries(ctx context.Context) []dueGrant {
+	var out []dueGrant
+	for _, en := range o.org.Sets.State[borgrec.SetRoll].Entries() {
+		c := o.org.Carrier(ctx, borgrec.SetRoll, en)
+		if c == nil || c.Grant == nil {
+			continue
+		}
+		gr := c.Grant
+		d := dueGrant{entry: en, subject: gr.Subject, issuer: gr.Issuer}
+		fields, err := gr.CheckReveal()
+		if fields == nil && err == nil && bytes.Equal(gr.Issuer, o.e.root.Pub()) {
+			fields, err = gr.OpenFieldsAsIssuer(ctx, o.e.w)
+		}
+		if err == nil && fields != nil {
+			if t, err := borgrec.ParseExpiry(fields["expiry"]); err == nil {
+				d.expiry, d.known = t, true
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// cmdOrgDue lists the grants on the roll that have expired, or expire
+// within -within, and with -apply takes every member whose grants have all
+// expired out of every group (a new epoch each) and off the roll, and drops
+// an expired grant of a member who holds a later one. A transparent
+// organization's readers stop counting an expired grant themselves, but its
+// holder keeps the keys of its groups until it is removed; an opaque
+// organization's readers cannot see an expiry at all, so the grant counts
+// until it leaves the roll (R145). Run it from a timer.
+func cmdOrgDue(ctx context.Context, g *global, args []string) error {
+	fs := newFlags(g, "org due")
+	within := fs.Duration("within", 30*24*time.Hour, "also list grants that expire within this long")
+	apply := fs.Bool("apply", false, "remove what is due now")
+	if _, err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if *within < 0 {
+		return usage("org due [-within DUR] [-apply]")
+	}
+	return change(ctx, g, func(ctx context.Context, o *op) (*borgrec.Org, *transaction.Transaction, *transaction.Transaction, error) {
+		now := o.e.now()
+		grants := o.grantExpiries(ctx)
+		current := map[string]bool{} // subjects holding a grant not expired
+		var expired []dueGrant
+		for _, d := range grants {
+			switch {
+			case !d.known:
+				g.out("unknown  %x: the expiry of a grant %x issued cannot be read by the root", d.subject, d.issuer)
+				current[string(d.subject)] = true
+			case !d.expiry.After(now):
+				g.out("expired  %x %s", d.subject, d.expiry.Format(borgrec.ExpiryLayout))
+				expired = append(expired, d)
+			default:
+				current[string(d.subject)] = true
+				if d.expiry.Sub(now) <= *within {
+					g.out("expires  %x %s", d.subject, d.expiry.Format(borgrec.ExpiryLayout))
+				}
+			}
+		}
+		if len(expired) == 0 {
+			g.out("nothing due")
+			return nil, nil, nil, nil
+		}
+		if !*apply {
+			g.out("due      %d expired grants: run borg org due -apply", len(expired))
+			return nil, nil, nil, nil
+		}
+		var gone [][]byte
+		for _, d := range expired {
+			o.lists.Drop(borgrec.SetRoll, d.entry)
+			o.notes = append(o.notes, fmt.Sprintf("revoke   %x (expired)", d.subject))
+			if !current[string(d.subject)] && !holdsKey(gone, d.subject) {
+				gone = append(gone, d.subject)
+			}
+		}
+		ids, err := o.org.GroupIDs()
+		if err != nil {
+			return nil, nil, nil, incomplete("groups: %v", err)
+		}
+		for _, id := range ids {
+			st, err := o.org.Group(ctx, id)
+			if err != nil {
+				return nil, nil, nil, incomplete("group %x: %v", id, err)
+			}
+			var left, out [][]byte
+			for _, m := range st.Members {
+				if holdsKey(gone, m) {
+					out = append(out, m)
+				} else {
+					left = append(left, m)
+				}
+			}
+			if len(out) == 0 {
+				continue
+			}
+			if err := o.epoch(ctx, group{id: id, st: st, members: left, remove: out}); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		return o.next(ctx)
+	})
+}
+
 func cmdGroupCreate(ctx context.Context, g *global, args []string) error {
 	fs := newFlags(g, "group create")
 	var members strs
@@ -1002,6 +1189,11 @@ func cmdGroupList(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return incomplete("groups: %v", err)
 	}
+	// the root's custody key is marked: the tooling keeps it in every group
+	custody, err := borgrec.CustodyKey(org.Walk.TipOrg.Org)
+	if err != nil {
+		return err
+	}
 	for _, id := range ids {
 		st, err := org.Group(ctx, id)
 		if err != nil {
@@ -1010,7 +1202,11 @@ func cmdGroupList(ctx context.Context, g *global, args []string) error {
 		}
 		g.out("%x %s epoch %d", id, st.Tip.Name, st.Tip.Epoch)
 		for _, m := range st.Members {
-			g.out("  %x", m)
+			if bytes.Equal(m, custody) {
+				g.out("  %x custody", m)
+			} else {
+				g.out("  %x", m)
+			}
 		}
 	}
 	return nil

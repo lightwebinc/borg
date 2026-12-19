@@ -73,24 +73,29 @@ organization, whose grants carry their reveal.
 ```console
 $ borg group create engineering -member $ALICE
 grant    03…
-group    5be0… engineering epoch 0, 1 members
+group    5be0… engineering epoch 0, 2 members
 token    … (seq 1)
 $ borg org add $BOB $CAROL -group engineering
 grant    02…
 grant    03…
-group    5be0… engineering epoch 1, 3 members
+group    5be0… engineering epoch 1, 4 members
 token    … (seq 2)
 $ borg org remove $BOB -group engineering     # leave this group: a new epoch
 $ borg org remove $CAROL                      # every group and the roll
 $ borg group rotate engineering               # a new epoch, the same members
+$ borg org due -apply                         # members whose grants expired: from a timer
 $ borg group list
 5be0… engineering epoch 4
+  02… custody
   03…
 ```
 
 Each change is one root token signed by the root's wallet, and every group
 change begins a new epoch with a fresh key wrapped to the members who
-remain. A key not yet on the roll is granted first (for one year unless
+remain. The root's custody key, marked in `group list`, is a member of
+every group: the tooling adds it, refuses to remove it, and after a
+handover or a recovery `group rotate -all` replaces the old root's with the
+new one's. A key not yet on the roll is granted first (for one year unless
 `-expiry` says). A group is named by its name or its 32 hex digit id.
 
 ## 6. Roles and bindings
@@ -119,7 +124,7 @@ On the root's home, with the device's wallet reachable:
 ```console
 $ borg device pair -device-wallet http://127.0.0.1:3322 -group engineering
 grant    03…
-group    5be0… engineering epoch 5, 2 members
+group    5be0… engineering epoch 5, 3 members
 device   03… paired
 token    … (seq …)
 ```

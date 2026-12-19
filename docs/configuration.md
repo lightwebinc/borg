@@ -123,6 +123,8 @@ which is then kept in `borg.json`). It never appears in output.
 | `org recover` | `-new-recovery KEY` | the one named now | the new recovery key |
 | `org handover` | `-to-wallet URL` | none | the wallet of the new root |
 | `org halt` | `-confirm HALT` | none | must be the literal `HALT` |
+| `org due` | `-within DUR` | `720h` | also list grants that expire within this long |
+| `org due` | `-apply` | off | remove what is due now |
 | `group create` | `-member KEY` | none | a member's key; repeatable |
 | `group create` | `-rotate-on-join` | on | every addition begins a new epoch |
 | `group create` | `-rotate-every BLOCKS` | `4320` | the epoch age limit, about 30 days; 0 for none. A sender stops sealing to an older epoch |

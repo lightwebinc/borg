@@ -142,10 +142,14 @@ says), and no role: roles come from bindings.
 An organization is **opaque** unless `org create -public` says otherwise:
 its grants are published without their fields in the clear, so hosts and
 readers see that a key is a member and not its scope or expiry. A reader
-then takes the grant as current until its entry leaves the roll. borg has
-no timer that does this at expiry: take an expired member off the roll
-with `borg org remove <key>`. In a transparent organization (`-public`)
-every grant carries its reveal, and a reader applies the expiry itself.
+then takes the grant as current until its entry leaves the roll. The
+root's wallet still reads the expiry of each grant it issued: `borg org
+due` lists the expired grants (and, with `-within`, those about to
+expire), and `borg org due -apply` takes every member whose grants have
+all expired out of every group and off the roll. Run it from a timer. In a
+transparent organization (`-public`) every grant carries its reveal, and a
+reader applies the expiry itself; the member still holds its groups' keys
+until `org due -apply` removes it.
 
 Members open a group's key through applications that use borg's `reader`
 (`reader.Open`, [packages.md](packages.md)), from the wraps addressed to

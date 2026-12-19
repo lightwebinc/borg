@@ -3,6 +3,30 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Fixed
+- The command keeps the root's custody key a member of every group, as
+  spec 11.5 says: `group create`, every new epoch and `group replace` add
+  it, removing it is refused, and after a handover or a recovery
+  `group rotate -all` takes the old root's custody key out and puts the new
+  one's in. It was a member of the index group only, so hosts reported
+  `custody-missing` for every group the command made. Groups made before
+  take it at their next epoch. `group list` marks it. `reader.Org.Roots`
+  gives the root keys the spine has had.
+- A group of more than 16 members is wrapped in as many wrap records as it
+  takes (16 wraps each). It was one record, so `group create` or a new
+  epoch of a group that large failed.
+- `borg org due [-within DUR] [-apply]`: the grants on the roll that have
+  expired, read from their reveal or, in an opaque organization, through
+  the root's wallet as their issuer; `-apply` takes each member whose
+  grants have all expired out of every group and off the roll. An opaque
+  organization's readers cannot see an expiry, so an expired grant counted
+  until someone removed it by hand; the version 1 command had this and
+  version 2 did not.
+- Spec 11.5 says what a BRC-100 wallet can open: the custody wraps the
+  root issued itself; one another key issued needs the root's private key.
+
 ## 0.14.4 - 2026-12-19
 
 ### Fixed

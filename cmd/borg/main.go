@@ -66,6 +66,10 @@ the organization (the wallet's identity key is its root):
   device pair <key> | -device-wallet URL [-group G]...
                                 grant a device, name it a signer, add it to groups
   device out <key>              put a device out: signer, groups and roll
+  org due [-within DUR] [-apply]
+                                grants expired or expiring; -apply takes each
+                                member whose grants all expired out of every
+                                group and off the roll: run it from a timer
   org resume [-base TXID] [-drop-signer KEY]...
                                 the root takes back a halted chain, or drops steps
   org recover -recovery-wallet URL [-from TXID] [-to-wallet URL] [-new-recovery KEY]
@@ -299,6 +303,8 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 			return cmdOrgStep(ctx, g, rest)
 		case "halt":
 			return cmdOrgHalt(ctx, g, rest)
+		case "due":
+			return cmdOrgDue(ctx, g, rest)
 		}
 	case "group":
 		s, rest := sub()

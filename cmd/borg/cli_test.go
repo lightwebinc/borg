@@ -579,9 +579,9 @@ func TestRotateEvery(t *testing.T) {
 		}
 		return o
 	}
-	o := show(map[string]string{"dflt": "epoch 0, 1 members, epoch age limit 4320 blocks, the epoch ",
-		"short": "epoch 0, 1 members, epoch age limit 144 blocks",
-		"none":  "epoch 0, 1 members, no epoch age limit; set one with borg group rotate "})
+	o := show(map[string]string{"dflt": "epoch 0, 2 members, epoch age limit 4320 blocks, the epoch ",
+		"short": "epoch 0, 2 members, epoch age limit 144 blocks",
+		"none":  "epoch 0, 2 members, no epoch age limit; set one with borg group rotate "})
 	if strings.Contains(o, "ALERT") {
 		t.Fatalf("an alert on fresh groups:\n%s", o)
 	}
@@ -592,9 +592,9 @@ func TestRotateEvery(t *testing.T) {
 	r.must("group", "rotate", "short")
 	r.must("group", "replace", "short")
 	r.must("group", "rotate", "none", "-rotate-every", "4320")
-	show(map[string]string{"dflt": "epoch 0, 1 members, epoch age limit 4320 blocks",
-		"short": "epoch 3, 2 members, epoch age limit 144 blocks",
-		"none":  "epoch 1, 1 members, epoch age limit 4320 blocks"})
+	show(map[string]string{"dflt": "epoch 0, 2 members, epoch age limit 4320 blocks",
+		"short": "epoch 3, 3 members, epoch age limit 144 blocks",
+		"none":  "epoch 1, 2 members, epoch age limit 4320 blocks"})
 	// Within a tenth of the limit: rotation due; past it: overdue.
 	r.must("group", "rotate", "short", "-rotate-every", "20")
 	r.x.blocks(17)
