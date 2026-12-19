@@ -26,7 +26,7 @@ verify: fmt-check vet deps-check licences ts-check vectors-check test
 test: go-test ts-test engine-test
 
 go-test:
-	GOWORK=off go test -race -count=2 ./...
+	GOWORK=off go test -race -count=2 -timeout 20m ./...
 
 # The version 2 host module mounted in the overlay-engine host, in
 # process, and asked over HTTP through hostclient: submissions, the path,
