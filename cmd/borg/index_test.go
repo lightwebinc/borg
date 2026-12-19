@@ -208,17 +208,18 @@ func TestIndexWaitsForHosts(t *testing.T) {
 	r.x.mine()
 	a.run(0, "confirmed", "index", "confirm")
 	c.run(0, "position  ", "index", "show")
-	// the device keys a rebuild needs are read back as principal keeps
-	// them: stored (a, b) and derived again (c, paired)
+	// the device keys a rebuild needs are principal's, read back as a
+	// verb opens the home, before any step: stored (a, b) and derived
+	// again from the kept root (c, paired)
 	for _, d := range []*device{a, b, c} {
 		d.check(t, func(x *indexEnv, _ *global) {
-			want := ck[1] // c's, as pair printed it: a paired device has none before a step
+			want := ck[1] // c's, as pair printed it
 			if d != c {
 				want = fmt.Sprintf("%x", x.p.Device().Compressed())
 			}
-			k, err := storedDevice(ctx, x.e, d.appHome, principal.DefaultName)
-			if err != nil || k == nil || fmt.Sprintf("%x", k.PubKey().Compressed()) != want {
-				t.Fatalf("%s: stored device key %v %v, want %s", d.appHome, k, err, want)
+			k := x.p.DeviceKey()
+			if k == nil || fmt.Sprintf("%x", k.PubKey().Compressed()) != want {
+				t.Fatalf("%s: device key %v, want %s", d.appHome, k != nil, want)
 			}
 		})
 	}
