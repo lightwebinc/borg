@@ -188,6 +188,14 @@ a group (an addition, a removal, a rotation) begins a new epoch, so a
 joiner never reads what the group held before it joined, and the root
 never needs an older key back.
 
+Each group has an epoch age limit, in blocks: a sender refuses to seal to
+an epoch that began more than that many blocks before its header tip, so
+the group must begin a new epoch at least that often. `group create`
+writes 4,320 blocks (about 30 days) unless `-rotate-every BLOCKS` says
+otherwise (0 means none); `group rotate -rotate-every BLOCKS` changes it
+on a group that exists, and a new epoch keeps the value. `org show` gives
+each group's limit.
+
 Anyone can seal to a group by `[hall, origin]` and the group's id: the
 sender reads the current epoch's receiving key from the chain, and only
 the epoch's members can open what it sealed.
