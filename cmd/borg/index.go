@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 
-	"github.com/lightwebinc/bcommon/contextkey"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/principal"
 
@@ -95,67 +93,12 @@ func openIndex(ctx context.Context, g *global, appHome, name string) (*indexEnv,
 		return nil, err
 	}
 	// the keys a rebuild needs are held before the first resend, which
-	// comes before anything that would hold them (Mint, Admit, Commit)
-	dev, err := storedDevice(ctx, e, appHome, name)
-	if err == nil {
-		err = x.c.Hold(x.p.Root, dev)
-	}
-	if err != nil {
+	// comes before anything that would hold them (Mint, Admit, Commit):
+	// the device key is principal's, nil before it has one
+	if err := x.c.Hold(x.p.Root, x.p.DeviceKey()); err != nil {
 		g.say("borg: keys for a rebuild: %v", err)
 	}
 	return x, nil
-}
-
-// storedDevice is the device key principal keeps in the application home:
-// the key it stores for a device on the root's wallet, or the member key
-// of a paired device, derived again from the root key it kept. nil before
-// principal has one. bcommon principal has no accessor for it, so this
-// reads its state file (borg-principal-<name>.json) as principal writes
-// it.
-func storedDevice(ctx context.Context, e *env, appHome, name string) (*ec.PrivateKey, error) {
-	b, err := os.ReadFile(filepath.Join(appHome, "borg-principal-"+name+".json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var s struct {
-		Device string `json:"device"`
-		Paired bool   `json:"paired"`
-		Root   string `json:"root"`
-	}
-	if err := json.Unmarshal(b, &s); err != nil {
-		return nil, err
-	}
-	if s.Device != "" {
-		raw, err := hex.DecodeString(s.Device)
-		if err != nil || len(raw) != 32 {
-			return nil, errors.New("the stored device key is not one")
-		}
-		k, _ := ec.PrivateKeyFromBytes(raw)
-		return k, nil
-	}
-	if !s.Paired || s.Root == "" {
-		return nil, nil
-	}
-	raw, err := hex.DecodeString(s.Root)
-	if err != nil {
-		return nil, err
-	}
-	root, err := ec.PublicKeyFromBytes(raw)
-	if err != nil {
-		return nil, err
-	}
-	l, err := contextkey.BorgMember(root)
-	if err != nil {
-		return nil, err
-	}
-	k, err := contextkey.Derive(ctx, e.w, Originator, l)
-	if err != nil {
-		return nil, err
-	}
-	return k.Private, nil
 }
 
 // resend sends what the spine journal holds unsent and runs its
