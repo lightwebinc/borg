@@ -3,6 +3,14 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## 0.14.3 - 2026-12-19
+
+### Changed
+- bcommon v0.56.1 (Go and the host's TypeScript package), the version
+  overlay-engine pins. 0.14.2 was tagged with bcommon v0.56.0, which the
+  release's pin check refused, so 0.14.2 has no release; 0.14.3 carries its
+  replay fix.
+
 ## 0.14.2 - 2026-12-19
 
 ### Fixed
