@@ -9,18 +9,21 @@ This is the list for **version 2** of the contract ([spec.md](spec.md)). It
 replaces the version 1 list whole: version 1 records are not admitted
 beside version 2, and nothing of version 1 is kept for compatibility.
 
-**Status: not yet published.** No version 2 record is on a public host.
-Until the first one is, every row may still change, and each row is pinned
-by the vectors under `testdata/vectors` (the `-v2` files) so that a change
-is seen. The registry rows belong in bcommon's registry
-(`docs/registry.md`), where they are checked against every registered row.
+**Status: frozen as of v0.14.0**, the first release of version 2.
+Applications publish against it: beefcat v0.8.0 seals its group wraps to a
+borg group's receiving key (section 11.6). Every row of sections 1 and 2
+is frozen from that release: a change to one is a new identifier or a new
+record version, never an edit. Each row is pinned by the vectors under
+`testdata/vectors` (the `-v2` files), so that a change is seen. The
+registry rows belong in bcommon's registry (`docs/registry.md`), where
+they are checked against every registered row.
 
 ## 1. Registry entries
 
 | Kind | Value | Use |
 | --- | --- | --- |
 | Protocol | `[1, "borg organisation"]` | every borg derivation |
-| Protocol | `[2, "borg principal hall"]` | a principal's hall derivation; registered now, frozen with B5 (section 3) |
+| Protocol | `[2, "borg principal hall"]` | a principal's hall derivation; frozen in bcommon `principal` (section 3) |
 | Protocol | `[2, "keyed content release"]` | a wrap (BRC-369) |
 | Key ids | `org`, `anchor`, `recover`, `carrier`, `chain`, `custody` | under `[1, "borg organisation"]`, counterparty anyone |
 | Protocol | `[1, "borg verdict receipt"]`, key id `receipt` | a verdict receipt's signature, counterparty anyone |
@@ -82,10 +85,12 @@ is seen. The registry rows belong in bcommon's registry
   envelope is specified, vectored and frozen in bcommon, shared by every
   application, when the first application publishes it.
 
-- The principal labels (`borg/principal/<name>`, `borg/recovery/<name>`),
-  the hall suffix mapping and the protocol `[2, "borg principal hall"]` are
-  not frozen by this version: they freeze with the principal work (B5),
-  where the code that uses them lands, with its own vectors.
+- The principal labels (`borg/principal/<name>`, `borg/recovery/<name>`,
+  `borg/member/<org hex>`), the hall suffix mapping and the protocol
+  `[2, "borg principal hall"]` are frozen by bcommon, not by this list:
+  bcommon `docs/principal.md` states them, and its
+  `principal/testdata/principal-v2.json` pins them. borg's
+  `principalchain` uses them as they are.
 - Which split of entries into pages a writer uses: the canonical packing is
   the default, and a writer may append.
 - Refusal reason labels are a host's own counters, not a wire format.

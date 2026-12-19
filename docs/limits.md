@@ -26,8 +26,38 @@ read against them. They are frozen with the contract
 | Uncommitted carriers kept per funding outpoint | 8 | publishing carriers nobody committed fills nothing a reader reads |
 
 The byte bound and the list bounds are separate rules: one list of 64
-entries of the widest qualifier fits beside the largest signer list (about
-12,500 bytes), and every list of every set at 64 does not.
+entries of the widest qualifier fits beside the largest signer list, and
+every list of every set at 64 does not.
+
+## Measured sizes
+
+The largest record of each kind, encoded by borg's own encoders, and the
+transaction that carries it. `internal/limits2` builds them and holds each
+to its bound; run `GOWORK=off go test -v -run TestSizes ./internal/limits2/`
+to print the table. Every field is at its largest: a 42-byte hall, a
+64-byte name, 8 signers of 8 permissions of 80 bytes and a recovery key in
+the organization record, and the widest qualifier of each set (the
+policy set's is 65 bytes). The token transactions spend the parent's token
+output, its anchor and one fee coin.
+
+| Record | Record bytes | Transaction bytes | Bound |
+| --- | ---: | ---: | ---: |
+| Organization, no set changes | 6,029 | 6,885 | 16,384 |
+| Organization, 64 roll entries added | 10,514 | 11,367 | 16,384 |
+| Organization, 64 policy entries added | 12,562 | 13,416 | 16,384 |
+| Organization, 64 groups entries added | 9,618 | 10,471 | 16,384 |
+| Organization, 64 index entries added | 8,336 | 9,190 | 16,384 |
+| Organization, 64 policy entries added and 37 removed: the most that fits | 16,337 | 17,191 | 16,384 |
+| Grant, a 512-byte scope, revealed | 1,222 | 1,468 | 8,192 |
+| Group record, 64 added, 64 removed, 64 wraps named | 7,066 | 7,310 | 8,192 |
+| Wrap record, 16 wraps | 3,132 | 3,378 | 8,192 |
+| Policy record, kind 2, 24 permissions of 242 bytes | 6,188 | 6,433 | 8,192 |
+| Index page | 4,035 | 4,280 | 8,192 |
+
+An organization with fewer signers or shorter permissions has room for
+more: the signers at their largest take 5,544 of the 6,029 bytes. A
+group of 1,024 members takes 64 wrap records for each new epoch, about
+216,000 bytes of carriers.
 
 ## Policy limits
 
