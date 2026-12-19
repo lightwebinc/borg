@@ -1,164 +1,268 @@
 package module
 
 import (
-	"sort"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/bcommon/termsroute"
+	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/overlay/lookup"
+	"github.com/bsv-blockchain/go-sdk/transaction"
+
+	bmodule "github.com/lightwebinc/bcommon/module"
+
+	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/index"
+	"github.com/lightwebinc/borg/internal/vectors2"
 )
 
-// The module as a Go host mounts it (module.test.ts): its configuration
-// read from the environment and refused rather than guessed, and the
-// factory's result held to the shape a host mounts.
+func clock() time.Time { return time.Unix(vectors2.Created, 0) }
 
-const (
-	cfgHall  = "example_hall_vkqzmtrwxp"
-	cfgOther = "support_mkvbqzxtrw"
-)
-
-func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
-
-func TestParseHalls(t *testing.T) {
-	got, err := ParseHalls(" " + cfgHall + "," + cfgOther + " ")
-	if err != nil || strings.Join(got, ",") != cfgHall+","+cfgOther {
-		t.Fatalf("%v %v", got, err)
-	}
-	for _, bad := range []string{"", "example_hall", cfgHall + "," + cfgHall, "Example_hall_vkqzmtrwxp", cfgHall + ",", "a__b_abcdefghij"} {
-		if _, err := ParseHalls(bad); err == nil {
-			t.Fatalf("%q accepted", bad)
+func feed(t *testing.T, e *engine, h *vectors2.Host, hd *vectors2.Blocks) {
+	t.Helper()
+	for _, s := range h.Steps {
+		hd.TipAt = s.Tip
+		if s.BEEF == nil {
+			continue
 		}
+		if err := e.submit(s.BEEF); err != nil {
+			t.Fatalf("%s: %v", s.Name, err)
+		}
+	}
+	hd.TipAt = vectors2.HostTip
+}
+
+func report(e *engine, k index.Org) string {
+	b, _ := json.Marshal(e.m.LS.Index.View(context.Background(), k).Report())
+	return string(b)
+}
+
+// TestTheScenarioThroughTheEngine admits the host scenario through the
+// manager and the lookup service, and answers from storage.
+func TestTheScenarioThroughTheEngine(t *testing.T) {
+	h := vectors2.BuildHost()
+	e := newEngine(t, h.B, nil, clock)
+	feed(t, e, h, h.B)
+	origin := hex.EncodeToString(h.A.Origin[:])
+	a := e.lookup(t, map[string]any{"class": "path", "hall": vectors2.Hall, "origin": origin})
+	if a.Type != lookup.AnswerTypeOutputList || len(a.Outputs) != 6 {
+		t.Fatalf("path: %s %d", a.Type, len(a.Outputs))
+	}
+	hyd := a.Result.([]bmodule.HydratedOutput)
+	var c map[string]any
+	if err := json.Unmarshal(hyd[0].Context, &c); err != nil || c["seq"].(float64) != 0 {
+		t.Fatalf("context %s", hyd[0].Context)
+	}
+	f := e.lookup(t, map[string]any{"class": "set", "hall": vectors2.Hall, "origin": origin, "set": "roll"})
+	if f.Type != lookup.AnswerTypeFreeform || f.Result.(*index.SetAnswer).Count != 2 {
+		t.Fatalf("set: %+v", f)
+	}
+	if e.host.count("borg_admitted_total", map[string]string{"kind": "recovery"}) != 1 || e.host.count("borg_admitted_total", map[string]string{"kind": "group"}) != 2 {
+		t.Fatal(e.host.counters)
+	}
+	// A question the service refuses is an error, and one of a hall the
+	// host does not carry too.
+	if _, err := e.m.LS.Lookup(context.Background(), &lookup.LookupQuestion{Service: borgrec.LookupService, Query: []byte(`{"class":"history"}`)}); err == nil {
+		t.Fatal("history answered")
+	}
+	q := `{"class":"org","hall":"partner_hall_qmzkvtwrxp","origin":"` + origin + `"}`
+	if _, err := e.m.LS.Lookup(context.Background(), &lookup.LookupQuestion{Service: borgrec.LookupService, Query: []byte(q)}); err == nil {
+		t.Fatal("another hall answered")
 	}
 }
 
-func TestParseConfig(t *testing.T) {
-	base := map[string]string{"BORG_HALLS": cfgHall, "BORG_STATE_DIR": "/var/lib/borg", "BORG_HEADERS_URL": "http://127.0.0.1:1"}
-	plus := func(kv ...string) map[string]string {
-		m := map[string]string{}
-		for k, v := range base {
-			m[k] = v
+// TestARefusalIsNeverRecorded: a malformed submission of a genuine txid,
+// first, does not suppress the genuine one; a token refused while the
+// host's headers lag is not yet, and admitted once they catch up.
+func TestARefusalIsNeverRecorded(t *testing.T) {
+	h := vectors2.BuildHost()
+	e := newEngine(t, h.B, nil, clock)
+	t0, t1 := h.Txs["token-0"], h.Txs["token-1"]
+	for _, s := range h.Steps[:4] {
+		if err := e.submit(s.BEEF); err != nil {
+			t.Fatal(err)
 		}
-		for i := 0; i+1 < len(kv); i += 2 {
-			m[kv[i]] = kv[i+1]
-		}
-		return m
 	}
-	c, err := ParseConfig(env(base))
+	if r, notYet := refusal(e.submit(h.B.BEEF(t1))); r != "beef" || notYet {
+		t.Fatalf("%s %v", r, notYet)
+	}
+	h.B.TipAt = 101
+	if r, notYet := refusal(e.submit(h.B.BEEF(t0, t1))); r != "unmined" || !notYet {
+		t.Fatalf("%s %v", r, notYet)
+	}
+	h.B.TipAt = vectors2.HostTip
+	if err := e.submit(h.B.BEEF(t0, t1)); err != nil {
+		t.Fatal(err)
+	}
+	if e.host.count("borg_refused_total", map[string]string{"reason": "beef"}) != 1 || e.host.count("borg_refused_total", map[string]string{"reason": "unmined"}) != 1 {
+		t.Fatal(e.host.counters)
+	}
+}
+
+// TestRestore: a host restarted from its journal file, and one restored
+// from the engine's storage alone, answer as the host that admitted.
+func TestRestore(t *testing.T) {
+	h := vectors2.BuildHost()
+	d := t.TempDir()
+	j, err := NewFileJournal(d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.RetentionDays != 31 || c.MaxBEEF != 262144 || c.MaxSweepInputs != 1024 || c.SpendTable != 65536 || len(c.Prices) != 0 || c.Listen != "" ||
-		c.HeadersURL != "http://127.0.0.1:1" || c.JournalSync != 100*time.Millisecond {
-		t.Fatalf("defaults %+v", c)
+	e := newEngine(t, h.B, j, clock)
+	feed(t, e, h, h.B)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
 	}
-	fails := func(m map[string]string, want string) {
-		t.Helper()
-		if _, err := ParseConfig(env(m)); err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("%v: %v, want %q", m, err, want)
-		}
+	want := report(e, h.A)
+	if !strings.Contains(want, "voided") {
+		t.Fatal(want)
 	}
-	fails(map[string]string{"BORG_HALLS": cfgHall, "BORG_HEADERS_URL": "http://127.0.0.1:1"}, "BORG_STATE_DIR")
-	fails(plus("BORG_STATE_DIR", "relative"), "BORG_STATE_DIR")
-	// The header source: the module's own, or the host's when it is a
-	// native URL.
-	if c, err := ParseConfig(env(map[string]string{"BORG_HALLS": cfgHall, "BORG_STATE_DIR": "/x", "OVERLAY_CHAIN_TRACKER_URL": "https://headers.example"})); err != nil || c.HeadersURL != "https://headers.example" {
-		t.Fatalf("the host's header source: %v %v", c, err)
-	}
-	fails(map[string]string{"BORG_HALLS": cfgHall, "BORG_STATE_DIR": "/x", "OVERLAY_CHAIN_TRACKER_URL": "woc:main"}, "BORG_HEADERS_URL is required")
-	fails(map[string]string{"BORG_HALLS": cfgHall, "BORG_STATE_DIR": "/x"}, "BORG_HEADERS_URL is required")
-	fails(plus("BORG_HEADERS_URL", "ftp://x"), "BORG_HEADERS_URL")
-	fails(plus("BORG_RETENTION_DAYS", "30"), "at least 31")
-	fails(plus("BORG_MAX_BEEF", "1000"), "at least 262144")
-	fails(plus("BORG_MAX_SWEEP_INPUTS", "1023"), "at least 1024")
-	fails(plus("BORG_SPEND_TABLE", "100"), "at least 65536")
-	fails(plus("BORG_LISTEN", "nowhere"), "host:port")
-	fails(plus("BORG_PAYEE_KEY", strings.Repeat("AB", 32)), "64 lowercase hex")
-	fails(plus("BORG_PRICES", "history=5,history-after=5"), "BORG_LISTEN")
-	fails(plus("BORG_PRICES", "history=5", "BORG_LISTEN", "127.0.0.1:1", "BORG_PAYEE_KEY", strings.Repeat("11", 32)), "together")
-	fails(plus("BORG_PRICES", "history=0"), "BORG_LISTEN")
-	fails(plus("BORG_PRICES", "org=1", "BORG_LISTEN", "127.0.0.1:1"), "free")
-	fails(plus("BORG_JOURNAL_SYNC_MS", "60001"), "BORG_JOURNAL_SYNC_MS")
-	fails(plus("BORG_JOURNAL_SYNC_MS", "-1"), "BORG_JOURNAL_SYNC_MS")
-	priced, err := ParseConfig(env(plus("BORG_PRICES", "history=5,history-after=5", "BORG_LISTEN", "[::1]:8081", "BORG_PAYEE_KEY", strings.Repeat("11", 32))))
-	if err != nil || priced.Listen != "[::1]:8081" || priced.Prices["history"] != 5 || priced.PayeeKey == nil {
-		t.Fatalf("priced %+v %v", priced, err)
-	}
-	if c, err := ParseConfig(env(plus("BORG_RETENTION_DAYS", "90", "BORG_MAX_BEEF", "1048576", "BORG_SPEND_TABLE", "100000", "BORG_JOURNAL_SYNC_MS", "0"))); err != nil ||
-		c.SpendTable != 100000 || c.RetentionDays != 90 || c.JournalSync != 0 {
-		t.Fatalf("%+v %v", c, err)
-	}
-	if c.Response != termsroute.DefaultResponseBudget {
-		t.Fatalf("the budget of signed responses a session has a default: %+v", c.Response)
-	}
-	if c, err := ParseConfig(env(plus("BORG_RESPONSES_PER_SEC", "0.5", "BORG_RESPONSE_BURST", "3"))); err != nil || c.Response.PerSec != 0.5 || c.Response.Burst != 3 {
-		t.Fatalf("%+v %v", c, err)
-	}
-	fails(plus("BORG_RESPONSE_BURST", "0"), "BORG_RESPONSE_BURST")
-	fails(plus("BORG_RESPONSES_PER_SEC", "0"), "BORG_RESPONSES_PER_SEC")
-	if c.Sessions.Max != termsroute.DefaultMaxSessions || c.Sessions.TTL != time.Duration(termsroute.DefaultSessionTTL)*time.Second {
-		t.Fatalf("the BRC-104 session bound has a default: %+v", c.Sessions)
-	}
-	if c, err := ParseConfig(env(plus("BORG_SESSIONS", "50", "BORG_SESSION_TTL", "60"))); err != nil || c.Sessions.Max != 50 || c.Sessions.TTL != time.Minute {
-		t.Fatalf("%+v %v", c, err)
-	}
-	fails(plus("BORG_SESSIONS", "0"), "BORG_SESSIONS")
-	if c.Budget != termsroute.DefaultBudget {
-		t.Fatalf("the handshake budget has a default: %+v", c.Budget)
-	}
-	if c, err := ParseConfig(env(plus("BORG_HANDSHAKES_PER_SEC", "2.5", "BORG_HANDSHAKE_BURST", "5", "BORG_HANDSHAKES_PER_ADDR_PER_SEC", "0.5", "BORG_HANDSHAKE_ADDR_BURST", "2"))); err != nil ||
-		c.Budget.PerSec != 2.5 || c.Budget.Burst != 5 || c.Budget.PerAddressPerSec != 0.5 || c.Budget.AddressBurst != 2 {
-		t.Fatalf("%+v %v", c, err)
-	}
-	for _, kv := range [][2]string{{"BORG_HANDSHAKES_PER_SEC", "0"}, {"BORG_HANDSHAKES_PER_ADDR_PER_SEC", "fast"}, {"BORG_HANDSHAKE_BURST", "0"}, {"BORG_HANDSHAKE_ADDR_BURST", "1.5"}} {
-		fails(plus(kv[0], kv[1]), kv[0])
-	}
-}
 
-func TestFactoryMountsEachHallAndTheLookupService(t *testing.T) {
-	dir := t.TempDir()
-	m := map[string]string{"BORG_HALLS": cfgHall + "," + cfgOther, "BORG_STATE_DIR": dir, "BORG_HEADERS_URL": "http://127.0.0.1:1",
-		"OVERLAY_TOPICS": "tm_anytx,tm_borg_" + cfgHall + ",tm_borg_" + cfgOther}
+	j2 := &FileJournal{Path: filepath.Join(d, JournalFile)}
+	again := newEngine(t, h.B, j2, clock)
+	if got := report(again, h.A); got != want {
+		t.Fatalf("from the journal:\n%s\nwant\n%s", got, want)
+	}
+
+	var outs []bmodule.Output
+	for _, o := range e.st.outs {
+		outs = append(outs, *o)
+	}
 	host := newFakeHost()
-	mounted, err := New(host, env(m))
+	c := &Config{Halls: []string{vectors2.Hall}, StateDir: t.TempDir(), RetentionDays: FloorDays}
+	m, err := Mount(host, c, nil, &MemoryJournal{}, h.B, clock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = mounted.Close() }()
-	var topics []string
-	for name, tm := range mounted.Module.Topics {
-		if tm == nil {
-			t.Fatal("a nil manager")
+	if _, err := m.LS.Restore(context.Background(), outs, e.st); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(m.LS.Index.View(context.Background(), h.A).Report()); string(got) != want {
+		t.Fatalf("from storage:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// trees is a chain source over the scenario's transactions.
+type trees struct{ h *vectors2.Host }
+
+func (s trees) find(txid string) *transaction.Transaction {
+	for _, st := range s.h.Steps {
+		for _, tx := range st.Txs {
+			if tx.TxID().String() == txid {
+				return tx
+			}
 		}
-		topics = append(topics, name)
 	}
-	sort.Strings(topics)
-	if strings.Join(topics, ",") != "tm_borg_"+cfgHall+",tm_borg_"+cfgOther {
-		t.Fatalf("topics %v", topics)
+	return nil
+}
+
+func (s trees) TxRaw(_ context.Context, txid string) ([]byte, error) {
+	if tx := s.find(txid); tx != nil {
+		return tx.Bytes(), nil
 	}
-	if len(mounted.Module.Lookups) != 1 || mounted.Module.Lookups["ls_borg"] == nil {
-		t.Fatalf("lookups %v", mounted.Module.Lookups)
+	return nil, context.Canceled
+}
+
+func (s trees) Proof(_ context.Context, txid string) (*transaction.MerklePath, uint32, error) {
+	if tx := s.find(txid); tx != nil && tx.MerklePath != nil {
+		return tx.MerklePath, tx.MerklePath.BlockHeight, nil
 	}
-	if !host.has("borg_refused_total", map[string]string{"reason": "beef"}) || !host.has("borg_token_status_total", map[string]string{"status": "rejoin-unrotated"}) {
-		t.Fatal("counters are preset")
+	return nil, 0, context.Canceled
+}
+
+// TestReplay fills a host that knows one carrier of the organization from
+// a sibling that holds everything: the canonical path, the state's
+// carriers and the wraps. The voided token is on no path a class answers.
+func TestReplay(t *testing.T) {
+	h := vectors2.BuildHost()
+	full := newEngine(t, h.B, nil, clock)
+	feed(t, full, h, h.B)
+	empty := newEngine(t, h.B, nil, clock)
+	empty.m.LS.trees = trees{h: h}
+	if err := empty.submit(h.Steps[0].BEEF); err != nil {
+		t.Fatal(err)
 	}
-	if host.gauge("borg_outpoint_rows") < 0 || host.gauge("borg_spend_table") < 0 {
-		t.Fatal("gauges are registered")
+	ctx := context.Background()
+	var cursor any
+	for call := 0; call < 50; call++ {
+		ans, err := empty.m.LS.Replay(ctx, &bmodule.ReplayRequest{Topic: topic, Peer: "sibling", Ask: full.ask, Cursor: cursor,
+			Applied: func(_ context.Context, id chainhash.Hash) (bool, error) {
+				empty.st.mu.Lock()
+				defer empty.st.mu.Unlock()
+				return empty.st.applied[id], nil
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range ans.Objects {
+			if err := empty.submit(o.BEEF); err != nil {
+				t.Fatalf("call %d: %s %s: %v", call, o.Kind, o.Txid, err)
+			}
+		}
+		// The one entry whose carrier nobody holds is a gap on every walk.
+		for _, n := range ans.Notes {
+			if !strings.Contains(n, "the peer has none") {
+				t.Fatalf("call %d: %v", call, ans.Notes)
+			}
+		}
+		cursor = ans.Cursor
+		if ans.Done {
+			break
+		}
 	}
-	if host.logged("borg module mounted") != 1 {
-		t.Fatal("the mount is logged")
+	var want, got map[string]any
+	_ = json.Unmarshal([]byte(report(full, h.A)), &want)
+	_ = json.Unmarshal([]byte(report(empty, h.A)), &got)
+	// The voided token recovery-6 folds on is replayed by txid, so the
+	// rebuilt host folds the same sets (none absent, none unresolved).
+	if len(want["voided"].([]any)) != 1 {
+		t.Fatalf("voided: %v", want["voided"])
 	}
-	// A tm_borg_ topic the host carries but the module does not configure
-	// would fall to another manager: refused.
-	m["OVERLAY_TOPICS"] = "tm_borg_" + cfgHall + ",tm_borg_third_mkvbqzxtrw"
-	if _, err := New(newFakeHost(), env(m)); err == nil || !strings.Contains(err.Error(), "tm_borg_third_mkvbqzxtrw") {
-		t.Fatalf("an unconfigured hall: %v", err)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("replayed:\n%v\nwant\n%v", got, want)
 	}
-	delete(m, "BORG_HALLS")
-	if _, err := New(newFakeHost(), env(m)); err == nil || !strings.Contains(err.Error(), "BORG_HALLS") {
-		t.Fatalf("no halls: %v", err)
+	if _, err := empty.m.LS.Replay(ctx, &bmodule.ReplayRequest{Topic: "tm_other_x"}); err != bmodule.ErrNoReplay {
+		t.Fatal(err)
 	}
-	if _, err := New(newFakeHost(), nil); err == nil {
-		t.Fatal("no environment")
+}
+
+func TestPricesAreRefused(t *testing.T) {
+	env := map[string]string{"BORG_HALLS": vectors2.Hall, "BORG_STATE_DIR": "/var/lib/borg", "BORG_HEADERS_URL": "http://127.0.0.1:1",
+		"BORG_PRICES": "org=5", "BORG_LISTEN": "127.0.0.1:9", "BORG_PAYEE_KEY": strings.Repeat("11", 32)}
+	if _, err := ParseConfig(func(k string) string { return env[k] }); err == nil {
+		t.Fatal("a free class priced")
+	}
+	delete(env, "BORG_PRICES")
+	if _, err := ParseConfig(func(k string) string { return env[k] }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Spec section 9.3: the eviction of a committed carrier is refused and the
+// index keeps it; an uncommitted one is dropped.
+func TestEvictionOfACommittedCarrierRefused(t *testing.T) {
+	h := vectors2.BuildHost()
+	e := newEngine(t, h.B, nil, clock)
+	feed(t, e, h, h.B)
+	ctx := context.Background()
+	g0 := borgrec.Txid(h.Txs["group-0"])
+	if err := e.m.LS.OutputEvicted(ctx, &transaction.Outpoint{Txid: chainhash.Hash(g0)}); !errors.Is(err, ErrCommitted) {
+		t.Fatalf("committed: %v", err)
+	}
+	if !e.m.LS.Index.HasCarrier(g0) {
+		t.Fatal("a committed carrier dropped")
+	}
+	u := borgrec.Txid(h.Txs["grant-uncommitted"])
+	if err := e.m.LS.OutputEvicted(ctx, &transaction.Outpoint{Txid: chainhash.Hash(u)}); err != nil {
+		t.Fatal(err)
+	}
+	if e.m.LS.Index.HasCarrier(u) {
+		t.Fatal("an evicted uncommitted carrier kept")
 	}
 }

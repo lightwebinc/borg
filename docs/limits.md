@@ -1,8 +1,38 @@
 # Limits
 
 What an organization publishes, how fast, and what a host answers are bounded
-twice. The record bounds every reader accepts ([spec.md](spec.md) section 14)
-are protocol and sit above everything here. The limits below are policy:
+twice. The record bounds every reader accepts ([spec.md](spec.md) section 16)
+are protocol and sit above everything here.
+
+## Record bounds of version 2
+
+These are the contract's, repeated here so that the policy rows below can be
+read against them. They are frozen with the contract
+([frozen.md](frozen.md)).
+
+| Bound | Value | Why |
+| --- | --- | --- |
+| Organization record | 16,384 bytes | a token carries its signers and four sets' changes; a change that does not fit takes a second token |
+| Carrier record | 8,192 bytes | holds a full index page (3,856 bytes sealed) and a wrap record of 16 wraps |
+| Entries per list of a set | 64 | bounds what one token adds or removes, and so what one signer token can do |
+| Entries of a set | 65,536; the index 4,096 | a set is listed by a host and hashed by a reader |
+| Signers | 8, each with 8 permissions of at most 80 bytes | the lock holds every signer key; `OP_CHECKMULTISIG` and the record size bound it |
+| Members of a group | 1,024; 64 added and 64 removed per record | every removal wraps the new key to every remaining member |
+| Wraps a group record names | 64 | 64 wrap records of 16 wraps reach 1,024 members |
+| Kind 2 bindings per role | 8 | each is a second organization a reader must walk |
+| Recovery window | 1,008 blocks | about a week to notice a stolen root key |
+| Freshness of "unspent" | 3 blocks | a lagging source cannot keep a revoked member current longer |
+| Uncommitted carriers kept per funding outpoint | 8 | publishing carriers nobody committed fills nothing a reader reads |
+
+The byte bound and the list bounds are separate rules: one list of 64
+entries of the widest qualifier fits beside the largest signer list (about
+12,500 bytes), and every list of every set at 64 does not.
+
+## Policy limits
+
+The rows below are those of the `borg` command and the host as they are
+built in this module today, which still run version 1 of the contract. They
+are rewritten with the version 2 tooling and host. The limits below are policy:
 recommended defaults and caps for the organization's tooling, members'
 clients and hosts, none of them a wire format or a frozen bound
 ([frozen.md](frozen.md)), and a later version may change any of them without
@@ -122,11 +152,9 @@ or a member's client ([usage.md](usage.md)).
 | Limit | Default | Hard cap | Why | Plane and unicast |
 | --- | --- | --- | --- | --- |
 | BEEF bound (`BORG_MAX_BEEF`) | 262144 bytes | at least 262144 (a floor, never lowered) | A token of 64 additions and 64 removals with its parent, or a carrier from a 1000-output tree, fits | Same |
-| Sweep inputs (`BORG_MAX_SWEEP_INPUTS`) | 1024 | at least 1024 | A sweep of a whole 1000-output tree is admitted | Same |
 | Tokens kept per seq of a chain | 8: those not `pending` first, then the lowest txids | host policy | Bounds what a fork can make a host keep. A `pending` token turned away is read back from storage once its predecessor is decided | Same |
 | Superseded carriers kept per funding output | 8 wraps, 64 grants | host policy | Evidence that an output was used twice, bounded | Same |
 | Retention of what a host no longer answers (`BORG_RETENTION_DAYS`) | 31 days | at least 31 (spec section 11.3) | Longer retention of ended epochs' wraps is what a host sells | Same |
-| Spends of outpoints no carrier used (`BORG_SPEND_TABLE`) | 65536, oldest dropped first | at least 65536 | A sweep can arrive before the carrier it retracts | Same |
 | Outpoint rows (`borg-rows.jsonl`) | kept for the host's life | none | It is what keeps a retracted carrier retracted across restarts; back it up ([host.md](host.md)) | Same |
 | Carrier lines held in memory | one per carrier an outpoint's row keeps: its winner and the superseded ones within the evidence bound, about 1 KB each | at most 65 per outpoint (64 grants or policy records, 8 wraps, plus the winner), so bounded by the outpoints a host has seen rather than by what was offered on them | A carrier the row will not keep is refused before anything is written, and one pushed out later loses its line. `borg_carrier_lines` counts those held and `borg_carrier_lines_forgotten` those the rows stopped keeping; the journal is append-only and is not compacted, so a carrier pushed out after it was written keeps its line ([host.md](host.md)) | Same |
 | BRC-104 sessions the terms route keeps (`BORG_SESSIONS`, `BORG_SESSION_TTL`) | 10000, each forgotten after 600 s idle | host policy | A handshake is unauthenticated: the store must not grow without end. Past the cap the least recently used goes and its client shakes hands again | Not on the plane |

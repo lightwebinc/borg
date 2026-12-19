@@ -8,29 +8,26 @@ import (
 	"github.com/lightwebinc/bcommon/record"
 )
 
-// Wrap record keys.
+// Wrap record keys, after the head.
 const (
-	WKMagic   = 0
-	WKHall    = 1
-	WKOrg     = 2
-	WKGroup   = 3
-	WKEpoch   = 4
-	WKEpochID = 5
-	WKEntries = 6
+	WKGroup   = 4
+	WKEpoch   = 5
+	WKEpochID = 6
+	WKEntries = 7
 	wkLast    = WKEntries
 )
 
-// WrapRecord is one wrap record: the payload of one wrap carrier. It
-// releases one epoch's key to up to MaxEntries members, one BRC-369 release
-// (BRC-78 serialization) each.
+// WrapRecord is one wrap record: it releases one epoch's key to up to
+// MaxEntries members, one BRC-78 wrap each, from the issuer. It is current
+// when a current group record of the same group and epoch, with the same
+// issuer, names its carrier.
 type WrapRecord struct {
-	Hall    string           // key 1
-	Org     []byte           // key 2, the releaser and the carrier's owner
-	Group   [GroupIDLen]byte // key 3
-	Epoch   uint64           // key 4
-	EpochID [32]byte         // key 5, SHA-256 of the record of the token that began the epoch
-	Entries [][]byte         // key 6, WrapLen bytes each, ascending by recipient
-	Extra   cbor.Map         // integer keys above 6, preserved and ignored
+	Head                     // keys 1 to 3; the issuer is the releaser
+	Group   [GroupIDLen]byte // key 4
+	Epoch   uint64           // key 5
+	EpochID [32]byte         // key 6
+	Entries [][]byte         // key 7, WrapLen bytes each, ascending by recipient
+	Extra   cbor.Map         // integer keys above 7, preserved and ignored
 }
 
 // Recipients returns each entry's recipient key, in record order.
@@ -42,15 +39,13 @@ func (w *WrapRecord) Recipients() [][]byte {
 	return out
 }
 
-// checkEntries is the rule of key 6: 1 to MaxEntries wraps, each meeting
-// CheckEntry for this record, recipients strictly ascending.
 func (w *WrapRecord) checkEntries() error {
 	if len(w.Entries) < 1 || len(w.Entries) > MaxEntries {
 		return fmt.Errorf("%w: entries", ErrList)
 	}
 	var last []byte
 	for _, e := range w.Entries {
-		ent, err := CheckEntry(e, w.Org, w.EpochID, uint32(w.Epoch))
+		ent, err := CheckEntry(e, w.Issuer, w.EpochID, uint32(w.Epoch))
 		if err != nil {
 			return err
 		}
@@ -67,10 +62,7 @@ func (w *WrapRecord) Validate() error {
 	if err := record.CheckExtra(w.Extra, wkLast, wkLast+1); err != nil {
 		return err
 	}
-	if err := CheckHall(w.Hall); err != nil {
-		return err
-	}
-	if err := checkOrgKey(w.Org); err != nil {
+	if err := w.check(); err != nil {
 		return err
 	}
 	if err := record.InRange(w.Epoch, 0, MaxEpoch, "epoch"); err != nil {
@@ -84,35 +76,23 @@ func (w *WrapRecord) Encode() ([]byte, error) {
 	if err := w.Validate(); err != nil {
 		return nil, err
 	}
-	m := cbor.Map{
-		{Key: uint64(WKMagic), Val: MagicWrap},
-		{Key: uint64(WKHall), Val: w.Hall},
-		{Key: uint64(WKOrg), Val: w.Org},
-		{Key: uint64(WKGroup), Val: append([]byte(nil), w.Group[:]...)},
-		{Key: uint64(WKEpoch), Val: w.Epoch},
-		{Key: uint64(WKEpochID), Val: append([]byte(nil), w.EpochID[:]...)},
-		{Key: uint64(WKEntries), Val: valuesBytes(w.Entries)},
-	}
-	return record.Encode(m, w.Extra, MaxWrapRecord)
+	m := append(w.pairs(MagicWrap),
+		cbor.Pair{Key: uint64(WKGroup), Val: append([]byte(nil), w.Group[:]...)},
+		cbor.Pair{Key: uint64(WKEpoch), Val: w.Epoch},
+		cbor.Pair{Key: uint64(WKEpochID), Val: append([]byte(nil), w.EpochID[:]...)},
+		cbor.Pair{Key: uint64(WKEntries), Val: valuesBytes(w.Entries)},
+	)
+	return record.Encode(m, w.Extra, MaxCarrierRecord)
 }
 
 // DecodeWrap parses a wrap record in the refusal order.
 func DecodeWrap(p []byte) (*WrapRecord, error) {
-	f, err := decodeRecord(p, MaxWrapRecord, wkLast, MagicWrap)
+	f, err := decodeRecord(p, MaxCarrierRecord, wkLast, MagicWrap)
 	if err != nil {
 		return nil, err
 	}
 	w := &WrapRecord{Extra: f.Extra}
-	if w.Hall, err = f.Text(WKHall); err != nil {
-		return nil, err
-	}
-	if err := CheckHall(w.Hall); err != nil {
-		return nil, err
-	}
-	if w.Org, err = f.BytesN(WKOrg, -1); err != nil {
-		return nil, err
-	}
-	if err := checkOrgKey(w.Org); err != nil {
+	if w.Head, err = f.head(); err != nil {
 		return nil, err
 	}
 	b, err := f.BytesN(WKGroup, GroupIDLen)

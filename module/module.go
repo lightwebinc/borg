@@ -94,16 +94,12 @@ func Mount(host bmodule.Host, c *Config, overlayTopics []string, journal Journal
 	for _, reason := range Reasons {
 		m.Preset("borg_refused_total", map[string]string{"reason": reason})
 	}
-	for _, status := range TokenStatuses {
-		m.Preset("borg_token_status_total", map[string]string{"status": status})
-	}
-	for _, why := range []string{"evidence", "retention", "table"} {
+	for _, why := range []string{"cap", "retention"} {
 		m.Preset("borg_dropped_total", map[string]string{"why": why})
 	}
 	for _, why := range []string{"cap", "idle"} {
 		m.Preset("borg_sessions_evicted_total", map[string]string{"why": why})
 	}
-	m.Preset("borg_retractions_total", nil)
 	m.Preset("borg_journal_lines_total", nil)
 	m.Preset("borg_journal_wait_seconds_total", nil)
 	for _, result := range []string{"ok", "error"} {
@@ -132,25 +128,19 @@ func Mount(host bmodule.Host, c *Config, overlayTopics []string, journal Journal
 		fj.OnSync = journalSyncs(host)
 		journal = fj
 	}
-	ls, err := NewService(Options{Halls: c.Halls, Host: host, Journal: journal, Priced: priced, RetentionDays: c.RetentionDays, SpendTable: c.SpendTable,
-		Now: now, Trees: chainView(c.Accept), Headers: hdrs, MaxBEEF: c.MaxBEEF, MaxSweepInputs: c.MaxSweepInputs})
+	ls, err := NewService(Options{Halls: c.Halls, Host: host, Journal: journal, RetentionDays: c.RetentionDays,
+		Now: now, Trees: chainView(c.Accept), Headers: hdrs, MaxBEEF: c.MaxBEEF})
 	if err != nil {
 		return nil, err
 	}
 	m.Gauge("borg_halls", func() float64 { return float64(len(c.Halls)) })
-	m.Gauge("borg_tokens", func() float64 { return float64(ls.Counts().Tokens) })
-	m.Gauge("borg_tokens_pending", func() float64 { return float64(ls.Counts().PendingTokens) })
-	m.Gauge("borg_grants", func() float64 { return float64(ls.Counts().Grants) })
-	m.Gauge("borg_policies", func() float64 { return float64(ls.Counts().Policies) })
-	m.Gauge("borg_wraps", func() float64 { return float64(ls.Counts().Wraps) })
-	m.Gauge("borg_sweeps", func() float64 { return float64(ls.Counts().Sweeps) })
-	m.Gauge("borg_outpoint_rows", func() float64 { return float64(ls.Counts().Rows) })
-	m.Gauge("borg_carrier_lines", func() float64 { return float64(ls.Counts().Lines) })
-	m.Gauge("borg_carrier_lines_forgotten", func() float64 { return float64(ls.Counts().Forgotten) })
-	m.Gauge("borg_spend_table", func() float64 { return float64(ls.Counts().Table) })
+	m.Gauge("borg_tokens", func() float64 { return float64(ls.Index.Counts().Tokens) })
+	m.Gauge("borg_orgs", func() float64 { return float64(ls.Index.Counts().Orgs) })
+	m.Gauge("borg_carriers", func() float64 { return float64(ls.Index.Counts().Carriers) })
+	m.Gauge("borg_carriers_uncommitted", func() float64 { return float64(ls.Index.Counts().Uncommitted) })
 	topics := map[string]bmodule.TopicManager{}
 	for _, hall := range c.Halls {
-		tm, err := NewTopicManager(borgrec.Topic(hall), host, hdrs, c.MaxBEEF, c.MaxSweepInputs)
+		tm, err := NewTopicManager(borgrec.Topic(hall), host, hdrs, c.MaxBEEF, ls.Index)
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +226,7 @@ func sortedStrings(a []string) []string {
 	return out
 }
 
-// journalSyncs counts the rows journal's timed fsyncs and logs the first
+// journalSyncs counts the journal's timed fsyncs and logs the first
 // failure of a run of them and the recovery after it.
 func journalSyncs(host bmodule.Host) func(lines int, took time.Duration, err error) {
 	var mu sync.Mutex
@@ -262,7 +252,7 @@ func journalSyncs(host bmodule.Host) func(lines int, took time.Duration, err err
 	}
 }
 
-// Close flushes the rows journal and closes it (Start does when its context
+// Close flushes the journal and closes it (Start does when its context
 // ends). A host that stops without it leaves at most the last sync window's
 // lines in the page cache: written, not yet on disk.
 func (m *Mounted) Close() error {
@@ -275,7 +265,7 @@ func (m *Mounted) Close() error {
 // Start serves the terms route (when configured) until ctx ends, and runs
 // the background tick: the payment watch every TickEvery and retention
 // every PruneEvery once the index is restored. It returns when ctx ends,
-// after closing the rows journal (Close).
+// after closing the journal (Close).
 func (m *Mounted) Start(ctx context.Context) error {
 	defer func() { _ = m.Close() }()
 	go func() {

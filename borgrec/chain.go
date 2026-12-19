@@ -1,349 +1,295 @@
 package borgrec
 
 import (
-	"bytes"
-	"fmt"
-	"sort"
+	"github.com/bsv-blockchain/go-sdk/transaction"
 )
 
-// Token statuses the index reports (spec section 11.2). They are never
-// admission verdicts: each needs the chain, which a topic manager does not
-// read while it admits.
+// Chain statuses a reader and an index report.
 const (
-	StatusConsistent      = "consistent"
-	StatusPending         = "pending"
-	StatusRollMismatch    = "roll-mismatch"
-	StatusPolicyMismatch  = "policy-mismatch"
-	StatusMembersMismatch = "members-mismatch"
-	StatusCommitmentReuse = "commitment-reuse"
-	StatusRejoinUnrotated = "rejoin-unrotated"
+	StatusLive       = "live"
+	StatusHalted     = "halted"
+	StatusUnverified = "unverified"
+	StatusVoided     = "voided"
+	StatusUnresolved = "unresolved"
+	StatusMismatch   = "mismatch"
 )
 
-// Carrier statuses (spec section 11.2), the first that applies.
-const (
-	StatusRetracted  = "retracted"
-	StatusSuperseded = "superseded"
-	StatusHeld       = "held"
-)
-
-// OrgFold folds an organization's chain from seq 0: the roll after each
-// token. Once a token breaks the fold the chain is unusable from it on, and
-// every later token reports the same status.
-type OrgFold struct {
-	roll         map[[32]byte]bool
-	policy       map[[32]byte]bool
-	broken       bool
-	policyBroken bool
+// View is what a walk reads: mined transactions by txid with the height of
+// their block, and, for an outpoint, the mined transaction that spends it.
+// A reader builds one from a host's answers checked against its own headers
+// and from its spend source; an index from what it has admitted. answered
+// is false when the view has no positive answer for the outpoint (neither
+// "spent by this" nor "unspent").
+type View interface {
+	Tx(txid [32]byte) (tx *transaction.Transaction, height uint32, ok bool)
+	Spender(outpoint [OriginLen]byte) (txid [32]byte, spent, answered bool)
+	// Tip is the height of the view's header tip.
+	Tip() uint32
 }
 
-// NewOrgFold starts a fold before seq 0.
-func NewOrgFold() *OrgFold {
-	return &OrgFold{roll: map[[32]byte]bool{}, policy: map[[32]byte]bool{}}
+// Walked is the canonical path of an organization: the spine of root
+// tokens, then the steps from the latest root token to the tip.
+type Walked struct {
+	// Spine is the root tokens from seq 0 to the latest, by txid.
+	Spine [][32]byte
+	// Steps are the well-formed steps after the latest root token, in
+	// order; the tip is the last of them, or the latest root token.
+	Steps [][32]byte
+	// Tip is the txid of the tip and TipOrg its record.
+	Tip    [32]byte
+	TipOrg *Org
+	// Status is live, halted or unverified.
+	Status string
+	// RootHeight is the height of the latest root token: a verdict that
+	// rests on this walk is as final as that token is old.
+	RootHeight uint32
 }
 
-// Apply folds the next token (the caller supplies them in seq order along
-// spends) and returns its status: roll-mismatch when it revokes a commitment
-// the roll does not hold, admits one it already holds, or does not reproduce
-// count and roll; policy-mismatch when the same happens to the policy set;
-// consistent otherwise. Both are sticky, and the roll is reported first, so
-// a chain that breaks once reports the same status from there on.
-func (f *OrgFold) Apply(o *Org) string {
-	if f.broken {
-		return StatusRollMismatch
-	}
-	for _, c := range o.Revoke {
-		if !f.roll[c] {
-			f.broken = true
-			return StatusRollMismatch
+// Root is the latest root token's txid.
+func (w *Walked) Root() [32]byte { return w.Spine[len(w.Spine)-1] }
+
+// reaches reports whether the token at txid is root, or follows it through
+// well-formed steps only, each spending its parent's token output. held is
+// false when the view lacks a transaction the answer needs.
+func reaches(v View, txid, root [32]byte) (reached, held bool) {
+	for i := 0; i < MaxSafe; i++ {
+		if txid == root {
+			return true, true
 		}
-		delete(f.roll, c)
-	}
-	for _, c := range o.Admit {
-		if f.roll[c] {
-			f.broken = true
-			return StatusRollMismatch
+		tx, _, ok := v.Tx(txid)
+		if !ok {
+			return false, false
 		}
-		f.roll[c] = true
-	}
-	if uint64(len(f.roll)) != o.Count || RollRoot(f.Roll()) != o.Roll {
-		f.broken = true
-		return StatusRollMismatch
-	}
-	if f.policyBroken {
-		return StatusPolicyMismatch
-	}
-	for _, c := range o.Retire {
-		if !f.policy[c] {
-			f.policyBroken = true
-			return StatusPolicyMismatch
+		t, err := ReadToken(tx)
+		if err != nil || t.Org.IsRoot() {
+			return false, true
 		}
-		delete(f.policy, c)
-	}
-	for _, c := range o.Define {
-		if f.policy[c] {
-			f.policyBroken = true
-			return StatusPolicyMismatch
+		parentTx, _, ok := v.Tx(t.Org.Prev)
+		if !ok {
+			return false, false
 		}
-		f.policy[c] = true
-	}
-	if uint64(len(f.policy)) != o.PolicyCount || PolicyRoot(f.Policy()) != o.Policy {
-		f.policyBroken = true
-		return StatusPolicyMismatch
-	}
-	return StatusConsistent
-}
-
-// Policy is the policy set after the last token folded, ascending.
-func (f *OrgFold) Policy() [][32]byte {
-	out := make([][32]byte, 0, len(f.policy))
-	for c := range f.policy {
-		out = append(out, c)
-	}
-	sortCommitments(out)
-	return out
-}
-
-// Roll is the roll after the last token folded, ascending.
-func (f *OrgFold) Roll() [][32]byte {
-	out := make([][32]byte, 0, len(f.roll))
-	for c := range f.roll {
-		out = append(out, c)
-	}
-	sortCommitments(out)
-	return out
-}
-
-// Holds reports whether the roll after the last token folded holds the
-// commitment c.
-func (f *OrgFold) Holds(c [32]byte) bool { return f.roll[c] }
-
-// Clone is a copy of the fold, to fold a second successor on: a host's
-// index keeps the fold after a token while a successor of it may still
-// arrive.
-func (f *OrgFold) Clone() *OrgFold {
-	out := &OrgFold{roll: make(map[[32]byte]bool, len(f.roll)), policy: make(map[[32]byte]bool, len(f.policy)), broken: f.broken, policyBroken: f.policyBroken}
-	for c := range f.roll {
-		out.roll[c] = true
-	}
-	for c := range f.policy {
-		out.policy[c] = true
-	}
-	return out
-}
-
-// GroupFold folds a group's chain from seq 0: the members after each token,
-// every key any token removed, and every epoch's commitment.
-type GroupFold struct {
-	members     map[string]bool
-	removed     map[string]bool
-	commitments map[[32]byte]bool
-	broken      bool
-}
-
-// NewGroupFold starts a fold before seq 0.
-func NewGroupFold() *GroupFold {
-	return &GroupFold{members: map[string]bool{}, removed: map[string]bool{}, commitments: map[[32]byte]bool{}}
-}
-
-// Apply folds the next token and returns its status, the first that
-// applies: members-mismatch (it removes a non-member, adds a member, or does
-// not reproduce count and members; sticky), commitment-reuse (it begins an
-// epoch whose commitment an earlier epoch had), rejoin-unrotated (it adds a
-// key an earlier token removed without beginning an epoch), consistent.
-func (f *GroupFold) Apply(g *Group) string {
-	if f.broken {
-		return StatusMembersMismatch
-	}
-	rejoin := RejoinUnrotated(f.removed, g)
-	if Fold(f.members, g) != nil {
-		f.broken = true
-		return StatusMembersMismatch
-	}
-	for _, k := range g.Remove {
-		f.removed[string(k)] = true
-	}
-	reuse := g.BeginsEpoch() && f.commitments[g.Commitment]
-	if g.BeginsEpoch() {
-		f.commitments[g.Commitment] = true
-	}
-	switch {
-	case reuse:
-		return StatusCommitmentReuse
-	case rejoin:
-		return StatusRejoinUnrotated
-	}
-	return StatusConsistent
-}
-
-// Members is the member set after the last token folded, ascending.
-func (f *GroupFold) Members() [][]byte {
-	out := make([][]byte, 0, len(f.members))
-	for k := range f.members {
-		out = append(out, []byte(k))
-	}
-	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i], out[j]) < 0 })
-	return out
-}
-
-// Holds reports whether key is a member after the last token folded.
-func (f *GroupFold) Holds(key []byte) bool { return f.members[string(key)] }
-
-// Clone is a copy of the fold, to fold a second successor on.
-func (f *GroupFold) Clone() *GroupFold {
-	out := &GroupFold{members: make(map[string]bool, len(f.members)), removed: make(map[string]bool, len(f.removed)),
-		commitments: make(map[[32]byte]bool, len(f.commitments)), broken: f.broken}
-	for k := range f.members {
-		out.members[k] = true
-	}
-	for k := range f.removed {
-		out.removed[k] = true
-	}
-	for c := range f.commitments {
-		out.commitments[c] = true
-	}
-	return out
-}
-
-// Link is one token of a group's chain as a reader holds it: its record,
-// the txid of its transaction (hash byte order) and the height of its block.
-type Link struct {
-	Record []byte
-	Txid   [32]byte
-	Height uint32
-}
-
-// Epoch is one epoch a group's chain began.
-type Epoch struct {
-	Epoch uint64
-	// ID is EpochID of the record of the token that began the epoch.
-	ID [32]byte
-	// Commitment is the BRC-369 digest of the epoch's key.
-	Commitment [32]byte
-	// Seq, Txid and Height are that token's.
-	Seq    uint64
-	Txid   [32]byte
-	Height uint32
-	// Removed reports that the token removed a member.
-	Removed bool
-}
-
-// GroupChain is a group's chain folded from seq 0 (FoldGroup).
-type GroupChain struct {
-	// Tokens are the records in chain order, and Statuses the fold's status
-	// of each (GroupFold.Apply).
-	Tokens   []*Group
-	Statuses []string
-	// Epochs are the epochs the usable chain began, ascending.
-	Epochs  []Epoch
-	members [][]byte
-}
-
-// FoldGroup folds a group's chain from seq 0 with nothing but the records:
-// links are the tokens in chain order, each the successor by spend of the
-// one before. It asks no host and verifies no proof; the caller has checked
-// each token against its own headers. It refuses a chain no host would have
-// admitted (a record that does not decode, a first token that is not seq 0,
-// a transition that breaks CheckGroupTransition, a token mined below its
-// predecessor), and reports per token the status GroupFold gives. Epochs
-// come only from the usable part.
-func FoldGroup(links []Link) (*GroupChain, error) {
-	c := &GroupChain{members: [][]byte{}}
-	f := NewGroupFold()
-	for i, l := range links {
-		g, err := DecodeGroup(l.Record)
-		if err != nil {
-			return nil, err
+		if _, err := CheckStepTx(parentTx, tx); err != nil {
+			return false, true
 		}
-		if i == 0 {
-			if g.Seq != 0 {
-				return nil, fmt.Errorf("%w: the chain does not start at seq 0", ErrChain)
+		txid = t.Org.Prev
+	}
+	return false, true
+}
+
+// Walk follows an organization from the transaction of its seq 0 token to
+// its canonical tip: along the spine by the anchor spends and the recovery
+// choice, then from the latest root token through well-formed steps. It
+// never takes a highest seq from anyone: each move is a spend the view
+// answers and a transaction Walk judges itself.
+//
+// The status is unverified when the view has no positive answer where the
+// walk needs one, when a recovery token that could win is not yet deep
+// enough to act on, or when the first transaction is not a seq 0 token.
+func Walk(v View, first [32]byte) *Walked {
+	w := &Walked{Status: StatusUnverified}
+	tx, height, ok := v.Tx(first)
+	if !ok {
+		return w
+	}
+	if _, err := CheckFirstTx(tx); err != nil {
+		return w
+	}
+	for {
+		p := Txid(tx)
+		pTok, _ := ReadToken(tx)
+		w.Spine = append(w.Spine, p)
+		w.RootHeight = height
+
+		// N: the root's token that spends P's ordinary anchor.
+		var nTx *transaction.Transaction
+		var nHeight uint32
+		nID, spent, answered := v.Spender(Outpoint(p, VoutAnchor))
+		if !answered {
+			return w
+		}
+		if spent {
+			// A spend the view names and cannot show is no answer: the
+			// spender may be the root token that moves the spine.
+			cand, h, ok := v.Tx(nID)
+			if !ok {
+				return w
 			}
-		} else {
-			if err := CheckGroupTransition(c.Tokens[i-1], links[i-1].Txid, g); err != nil {
-				return nil, err
-			}
-			if l.Height < links[i-1].Height {
-				return nil, fmt.Errorf("%w: mined below its predecessor", ErrChain)
+			if t, err := ReadToken(cand); err == nil && t.Org.IsRoot() && !t.Org.IsRecovery() {
+				// Without every transaction from its parent back to P there
+				// is no telling whether it is on the spine.
+				reached, held := reaches(v, t.Org.Prev, p)
+				if !held {
+					return w
+				}
+				if parentTx, _, ok := v.Tx(t.Org.Prev); reached && ok {
+					if _, _, err := CheckRootTx(parentTx, tx, cand); err == nil {
+						nTx, nHeight = cand, h
+					}
+				}
 			}
 		}
-		c.Tokens = append(c.Tokens, g)
-		status := f.Apply(g)
-		c.Statuses = append(c.Statuses, status)
-		if status == StatusMembersMismatch {
-			// Unusable from here on; the members stay those after the last
-			// usable token.
+		// X: the recovery token that spends P's recovery anchor.
+		var xTx *transaction.Transaction
+		var xHeight uint32
+		if len(pTok.Org.Recovery) != 0 {
+			xID, spent, answered := v.Spender(Outpoint(p, VoutRecovery))
+			if !answered {
+				return w
+			}
+			if spent {
+				cand, h, ok := v.Tx(xID)
+				if !ok {
+					return w
+				}
+				if _, err := CheckRecoveryTx(tx, cand); err == nil {
+					xTx, xHeight = cand, h
+				}
+			}
+		}
+		if xTx != nil && !Settled(nTx != nil, nHeight, xHeight, v.Tip()) {
+			return w
+		}
+		switch Choose(nTx != nil, nHeight, xTx != nil, xHeight) {
+		case WinRoot:
+			tx, height = nTx, nHeight
+			continue
+		case WinRecovery:
+			tx, height = xTx, xHeight
 			continue
 		}
-		c.members = f.Members()
-		if g.BeginsEpoch() {
-			c.Epochs = append(c.Epochs, Epoch{Epoch: g.Epoch, ID: EpochID(l.Record), Commitment: g.Commitment,
-				Seq: g.Seq, Txid: l.Txid, Height: l.Height, Removed: len(g.Remove) > 0})
+		break
+	}
+
+	// From the latest root token through well-formed steps to the tip.
+	for {
+		id := Txid(tx)
+		t, _ := ReadToken(tx)
+		w.Tip, w.TipOrg = id, t.Org
+		next, spent, answered := v.Spender(Outpoint(id, VoutToken))
+		if !answered {
+			w.Status = StatusUnverified
+			return w
+		}
+		if !spent {
+			w.Status = StatusLive
+			return w
+		}
+		cand, _, ok := v.Tx(next)
+		if !ok {
+			w.Status = StatusUnverified
+			return w
+		}
+		if _, err := CheckStepTx(tx, cand); err != nil {
+			// Spent by something that is not a well-formed step. A root
+			// step of the root's own would have moved the spine above, so
+			// whatever this is, the chain is halted here.
+			w.Status = StatusHalted
+			return w
+		}
+		w.Steps = append(w.Steps, next)
+		tx = cand
+	}
+}
+
+// Descends reports whether a reader that held the walk `held` accepts the
+// walk `next`: the held tip's root token, or an ancestor of it on the held
+// spine, is on the new spine. A step forward, a resume and a recovery are
+// each accepted; an answer from another chain is not.
+func Descends(held, next *Walked) bool {
+	if next.Status == StatusUnverified || len(held.Spine) == 0 {
+		return next.Status != StatusUnverified
+	}
+	on := map[[32]byte]bool{}
+	for _, id := range next.Spine {
+		on[id] = true
+	}
+	for i := len(held.Spine) - 1; i >= 0; i-- {
+		if on[held.Spine[i]] {
+			return true
 		}
 	}
-	return c, nil
+	return false
 }
 
-// Usable is how many tokens from seq 0 fold without a mismatch: a reader
-// fails closed from the first mismatched token on.
-func (c *GroupChain) Usable() int {
-	for i, s := range c.Statuses {
-		if s == StatusMembersMismatch {
-			return i
+// Sets is the state of an organization's four sets after one token. A set
+// whose Resolved is false is unresolved: a root token declared a root and
+// count its lists do not produce from its base, and nothing since has
+// mended it. A reader fails closed for that set.
+type Sets struct {
+	State    [4]State
+	Resolved [4]bool
+}
+
+// Folder computes the state after any token of a chain a view holds, void
+// tokens included, because a resume or a recovery may name one as its base.
+type Folder struct {
+	v    View
+	memo map[[32]byte]*Sets
+}
+
+// NewFolder folds over the view v.
+func NewFolder(v View) *Folder { return &Folder{v: v, memo: map[[32]byte]*Sets{}} }
+
+// After is the state after the token at txid, or ok false when the view
+// does not hold the token or one it depends on, or when a base on the way
+// names a token of another organization: there is then no state to fold
+// onto, and a reader fails closed.
+//
+//   - At seq 0 each set is its add list.
+//   - After a step, each set is the parent's, folded with the step's lists
+//     when they reproduce the step's count and root, and unchanged otherwise.
+//   - After a root token, each set is the state after its base, folded with
+//     its lists, when that gives the root and count it declares; otherwise
+//     the set is unresolved.
+func (f *Folder) After(txid [32]byte) (*Sets, bool) {
+	// Collect the tokens to fold, oldest dependency last, without recursion.
+	var stack [][32]byte
+	var of *Org
+	next := txid
+	for {
+		if _, done := f.memo[next]; done {
+			break
 		}
-	}
-	return len(c.Tokens)
-}
-
-// Latest is the last usable token, or nil.
-func (c *GroupChain) Latest() *Group {
-	if n := c.Usable(); n > 0 {
-		return c.Tokens[n-1]
-	}
-	return nil
-}
-
-// Members is the member set after the last usable token, ascending.
-func (c *GroupChain) Members() [][]byte { return c.members }
-
-// EpochByNumber is epoch e of the usable chain, if the chain began it.
-func (c *GroupChain) EpochByNumber(e uint64) (Epoch, bool) {
-	for _, x := range c.Epochs {
-		if x.Epoch == e {
-			return x, true
+		tx, _, ok := f.v.Tx(next)
+		if !ok {
+			return nil, false
 		}
-	}
-	return Epoch{}, false
-}
-
-// OutpointRow is the index's row for one funding outpoint (spec section
-// 11.2): the commitments of the carriers admitted on it, whether its winner
-// was dropped, and whether an admitted sweep in the host's best chain spends
-// it.
-type OutpointRow struct {
-	Commitments   [][32]byte
-	WinnerDropped bool
-	Swept         bool
-}
-
-// Winner is the outpoint's answered carrier: the lowest commitment, compared
-// as 32 bytes in hash byte order. ok is false for an empty row.
-func (r *OutpointRow) Winner() (c [32]byte, ok bool) {
-	for i, x := range r.Commitments {
-		if i == 0 || bytes.Compare(x[:], c[:]) < 0 {
-			c = x
+		t, err := ReadToken(tx)
+		if err != nil {
+			return nil, false
 		}
+		if of == nil {
+			of = t.Org
+		}
+		if t.Org.Hall != of.Hall || t.Org.Origin != of.Origin {
+			return nil, false
+		}
+		stack = append(stack, next)
+		if t.Org.Seq == 0 {
+			break
+		}
+		next = t.Org.Base
 	}
-	return c, len(r.Commitments) > 0
-}
-
-// Status is a carrier's status on its row: retracted, then superseded, then
-// held. It depends on the admitted set and the row, never on arrival order.
-func (r *OutpointRow) Status(c [32]byte) string {
-	if r.Swept {
-		return StatusRetracted
+	for i := len(stack) - 1; i >= 0; i-- {
+		tx, _, _ := f.v.Tx(stack[i])
+		t, _ := ReadToken(tx)
+		out := &Sets{}
+		base := f.memo[t.Org.Base]
+		for k := SetRoll; k <= SetIndex; k++ {
+			switch {
+			case t.Org.Seq == 0:
+				st := StateOf(t.Org.Sets[k].Add)
+				out.State[k], out.Resolved[k] = st, st.Matches(&t.Org.Sets[k])
+			case !base.Resolved[k]:
+				// Nothing folds from an unresolved set.
+			case t.Org.IsRoot():
+				out.State[k], out.Resolved[k] = Resolve(base.State[k], &t.Org.Sets[k])
+			default:
+				out.State[k], _ = Fold(base.State[k], &t.Org.Sets[k])
+				out.Resolved[k] = true
+			}
+		}
+		f.memo[stack[i]] = out
 	}
-	if w, ok := r.Winner(); !ok || w != c || r.WinnerDropped {
-		return StatusSuperseded
-	}
-	return StatusHeld
+	return f.memo[txid], true
 }

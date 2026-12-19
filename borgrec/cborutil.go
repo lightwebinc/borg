@@ -161,3 +161,11 @@ func (f *fields) nullableText(k uint64) (string, error) {
 	}
 	return s, nil
 }
+
+// nullableBytes writes an absent byte string as CBOR null.
+func nullableBytes(b []byte) cbor.Value {
+	if len(b) == 0 {
+		return nil
+	}
+	return append([]byte(nil), b...)
+}

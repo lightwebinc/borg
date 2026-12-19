@@ -3,10 +3,143 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.14.0 - 2026-12-19
+
+### Added
+- `principalchain`: bcommon `principal.Chain` on version 2: mint, admit,
+  close and read an organization of one, with the sealed index (the index
+  group, sealed pages, `Commit`, `Index`). Needs bcommon v0.54.0, pinned
+  in Go and in the host's vendored TypeScript library.
+- `borgrec`: `BuildGrantWallet`, a grant built through a BRC-100 wallet
+  (Encrypt and CreateSignature), and `UnwrapIssuerSide`, a wrap opened by
+  the wallet that issued it.
+
+- `borgtest`: the test kit for applications that read version 2, over
+  borg's own test world and builders. `borgtest.HTTPHost` serves the
+  World's v2 lookups over HTTP for `hostclient` tests.
+- `reader.Org.Began`: the height an epoch of a group began on the walked
+  path, for any epoch; `Receiving` uses it.
+- `internal/engine2` and `internal/state2`: wallet-signed builders for every
+  version 2 token shape and carrier, fees and change through bcommon `mint`,
+  and a journaled home spine that resends after a crash.
+- `hostclient`: the version 2 `ls_borg` questions over HTTP and BRC-22
+  submission; a hall-bound client is a `reader.Host`; host lists refuse
+  fewer than two independent bases unless the caller allows one;
+  hosts count once by their normalized base; `OriginsOf` is the union over
+  the hosts that answered well; answers are bounded.
+- `netadapter`: the engine's `Net` over real backends: node broadcast to
+  every node at once with refusals mapped, hall submission counted at `Min`
+  hosts (a duplicate counts, a 4xx is a refusal), a mined transaction sent
+  with its own proof, status and spends from several sources each, every
+  proof checked against the caller's headers.
+- `nodespend`: a `reader.Spends` over a node's chain views, "unspent" as
+  of the block the node named before it was asked; `Spenders` for several,
+  where a "spent" counts only with a spender the reader can verify.
+- `reader`: a group's keys: `Open` and `OpenCurrent` (the member's side,
+  with the receiving key checked to derive from the epoch key), `Wraps`,
+  `Missing`, and `Receiving` (the sender's side, with the age limit).
+- `enforce`: `Decider.StaleFor` and `ErrStale`, with version 1's meaning;
+  a read at an older walk never replaces a newer one.
+- `e2e/`: the version 2 host module in the overlay-engine host, asked over
+  HTTP through `hostclient` (`make engine-test`, in CI).
+
+### Changed
+
+- **Version 2 of the contract** ([docs/spec.md](docs/spec.md)). One chain
+  per organization, carriers committed through four sets, signers with
+  `borg/` permissions in the record, an anchor spine, a recovery key, and
+  organizations named by `[hall, origin]`. `borgrec` is the version 2
+  package, with vectors in the `-v2` files. Version 2 replaces version 1
+  whole; no record of version 1 is admitted beside it.
+- Each group epoch has a **receiving key** (group record key 19), so anyone
+  can seal to a group by `[hall, origin]` and its identifier. Epochs rise
+  one at a time: a step that removes a group record adds one of the next
+  epoch, so removing a rotation never makes an older receiving key current.
+- In an organization whose `opaque` is false, a reader counts a grant only
+  if it carries its reveal (spec 10); hosts are unchanged.
+- `reader` and `enforce` read version 2 ([docs/packages.md](docs/packages.md)).
+  A read walks the spine and the steps by spends its spend source answers,
+  holds every transaction to the caller's headers, refuses an answer that
+  drops a root token it held (other than by recovery) or does not descend
+  from the walk it held, refuses a spender that does not spend the outpoint, and keeps the highest gseq and
+  epoch it has seen per group. A verdict's receipt names the latest root
+  token and its height, has fixed bytes (spec 17.1) and is signed by the
+  service's wallet under `[1, "borg verdict receipt"]`, key id `receipt`;
+  `borgrec.VerifyReceipt` checks one alone. Verdicts, receipts and
+  signatures are pinned in `authz-v2.json`.
+- The version 1 contract moved to `internal/borgrec1`, and its reader and
+  enforcement to `internal/reader1` and `internal/enforce1`. The host
+  module and the `borg` command still build on them until each is
+  replaced.
 
 ### Fixed
 
+- A token went to the hosts right after its broadcast, before its block,
+  and every host refused it as `beef` ("a transaction ... unproven that
+  must be"): the hosts admit a token only with its own proof. The engine
+  now holds a token back until it is mined (`engine2.ErrUnmined`), and
+  `borg` reports it as sent, waiting for its block (exit 3: run
+  `borg confirm` after the next block). `readertest.World.Submit` holds
+  token submissions to the host's rule (the token and what its rule reads,
+  each mined; `index.TokenNeeds`), so a test catches a token sent early.
+  `principalchain` counts such a token as sent: `Mint`, `Admit`, `Close`
+  and `Commit` succeed (building it again would conflict with it), and
+  `Resend` answers `principalchain.ErrWaiting` until the block. A handover
+  or a recovery to a new wallet changes the home's wallet only once its
+  token is mined (`borg confirm` takes it then), so a token the network
+  drops cannot leave the home on a key that holds nothing.
+- `borg index` (the D11 grid) on a live node: nothing drove the spine's
+  journal after the verb that wrote it. A token that waited for its block
+  never reached the hosts, so a second device on the root's wallet found
+  no organization and minted its own; a tree whose fee coin had not yet
+  reached the node ("missing inputs") was never sent again, and each step
+  minted again on a new coin. Every index verb now resends what the spine
+  holds unsent and confirms what was sent first, as `borg confirm` does
+  for a home, and `index confirm` does only that. While the spine holds a
+  token the hosts have not taken, an index verb exits 3 (a read right
+  after a mint was exit 1). `principalchain.Mint` goes on past a tree or
+  seq 0 token the node did not take yet (both journaled; `Resend` sends
+  them) and returns a mint the journal already holds instead of paying for
+  another; `Admit`, `Close` and `Commit` answer `ErrWaiting` and build
+  nothing while a token of the organization waits in the journal (the
+  hosts read the tip before it, so a token built on it would conflict);
+  `Chain.Waiting` lists such tokens.
+- A built entry no node takes for a passing reason (an input that never
+  arrives, a spend no node names) waited for ever, and every entry behind
+  it. Its first refusal now starts a clock at the tip; after
+  `RebroadcastAfter` blocks (the clock a dropped broadcast has) with no
+  node taking it, it is void with a notice, what spends it is void after
+  it, and its fee coin and reservations are free again. This holds for a
+  home's journal and an application home's spine alike; a mint voided so
+  is minted afresh.
+- `principalchain.Chain.Hold` keeps the root and device keys before
+  anything is sent: the index verbs hold them before their first resend,
+  so a token rebuilt on a twin no longer waits for a key the process never
+  saw. `Commit` holds its device key before it answers `ErrWaiting`.
+- A journal (`state2.Open`: a home's, an application home's spine) is
+  held with an exclusive `flock` until it is closed, and written with
+  `O_APPEND`: a second process opening it is refused (`state2.ErrInUse`)
+  rather than interleave lines with the first.
+- An index verb exits 3 only for a wait; any other error keeps its own
+  exit code, with a waiting token noted. `principalchain.Mint` uses a
+  chain tree an earlier failed Mint left with no token on it, rather than
+  build and pay for a second one.
+- A read the reader could not answer yet (`reader: unverified`: a spend
+  the node still holds, a token not yet mined, deep or with the hosts, a
+  spend source a block behind) made `borg index` exit 2, and `borg org`
+  folded every failed read into exit 3, a rollback or a proof that fails
+  included. The reader now says which: `reader.ErrNotYet` (only a later
+  block or the hosts catching up is missing; nothing failed a check) or
+  `reader.ErrNoAnswer` (the headers or the spend source did not answer),
+  each with `ErrUnverified`. Both the index and the org verbs exit 3 on
+  `ErrNotYet`, 2 on `ErrNoAnswer`, and 1 on a rollback or evidence that
+  fails a check (a proof that does not verify against the headers below
+  their tip, a spender of another chain or of another outpoint, an
+  "unspent" on blocks that are not the reader's). A wait is bounded by
+  `reader.NotYetBlocks` (6): a proof further above the header tip is an
+  evidence fault (exit 1), and an "unspent" further behind it, like a
+  host that does not answer, is `ErrNoAnswer` (exit 2), so a hostile host
+  or spend source cannot keep `borg` waiting for ever.
 - An image built for arm64 carried amd64 binaries (the published
   image is amd64 only). The builder stage set defaults on `TARGETOS`
   and `TARGETARCH`, which replace the platform BuildKit passes. The

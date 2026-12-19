@@ -3,324 +3,546 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"os"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 
-	"github.com/lightwebinc/borg/internal/config"
+	"github.com/lightwebinc/bcommon/mint"
 
-	"github.com/lightwebinc/borg/internal/engine"
-	"github.com/lightwebinc/borg/internal/limits"
-	"github.com/lightwebinc/borg/internal/testchain"
+	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/borgtest"
+	"github.com/lightwebinc/borg/hostclient"
+	"github.com/lightwebinc/borg/internal/engine2"
+	"github.com/lightwebinc/borg/internal/readertest"
+	"github.com/lightwebinc/borg/internal/state2"
 )
 
-func init() {
-	poll = 5 * time.Millisecond
-	engine.Retries = []time.Duration{time.Millisecond}
-	limits.Retries = engine.Retries
-	limits.PlaneWait = []time.Duration{time.Millisecond}
-	// A history page of more than 2 tokens is followed by another, so that
-	// a chain of a few tokens takes several pages.
-	historyLast = 2
+// world is a local chain and its hosts: every broadcast mined in a block
+// of its own, every carrier published, the HTTP hosts synced after each.
+type world struct {
+	mu    sync.Mutex
+	w     *readertest.World
+	hosts []*borgtest.HTTPHost
+	txs   map[[32]byte]*transaction.Transaction
+	// hide, when set, keeps the hosts' index as it is (they lag).
+	hide bool
+	// unsent, while above zero, answers that many broadcasts as a node
+	// that has not seen the parent yet.
+	unsent int
+	// refused are the transactions answered so; elsewhere marks an
+	// outpoint spent by another transaction
+	refused   []*transaction.Transaction
+	elsewhere map[string]bool
+	// spender, when set for an outpoint, is the transaction named as its spender
+	spender map[string][32]byte
+	// hold, when set, keeps what is broadcast in the mempool until mine,
+	// and the hosts take a token only as a node-backed host does: once it
+	// is submitted, mined (index.TokenNeeds' shape).
+	hold bool
+	pool []*transaction.Transaction
+	// late, while set, keeps every new fee coin from the node until see:
+	// a wallet's payment not yet there. A transaction spending one, or one
+	// the node answered so, is "missing inputs".
+	late   bool
+	unseen map[chainhash.Hash]bool
+	// fees counts the fee coins paid
+	fees int
 }
 
-// harness is a local chain, two stand-in hosts behind a stand-in plane, a
-// terms route on host a, and the environment that points the command at
-// them. Each identity is a home of its own.
-type harness struct {
-	t      *testing.T
-	dir    string
-	chain  *testchain.Chain
-	a, b   *testchain.Host
-	chainS *httptest.Server
-	aS, bS *httptest.Server
-	planeS *httptest.Server
-	paid   *testchain.Paid
-	paidS  *httptest.Server
-	plane  *testchain.Plane
-	env    map[string]string
-	hall   string
-
-	mu sync.Mutex
-	// onSend, when set, runs once, before the chain takes the next
-	// transaction a client sends, with that transaction.
-	onSend func(tx *transaction.Transaction)
-	// refuse, when set, is asked for every such transaction; true answers
-	// the client with an error and keeps the transaction from the chain.
-	refuse func(tx *transaction.Transaction) bool
-	// pruned are the transactions the node no longer answers, as a node
-	// that drops fully spent transactions: neither their bytes nor a
-	// proof.
-	pruned map[string]bool
-	// unknown are the transactions whose outputs the node's UTXO view
-	// answers with status NOT_FOUND, as a node does for outputs it has
-	// pruned or could not read: neither unspent nor spent.
-	unknown map[string]bool
-}
-
-// unknownSpend makes the node's UTXO view of txids answer NOT_FOUND for
-// every output.
-func (h *harness) unknownSpend(txids ...string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.unknown == nil {
-		h.unknown = map[string]bool{}
-	}
-	for _, id := range txids {
-		h.unknown[id] = true
-	}
-}
-
-var reStatus = regexp.MustCompile(`"status":"[A-Z_]*"`)
-
-// prune makes the node answer neither the bytes nor a proof of txids.
-func (h *harness) prune(txids ...string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.pruned == nil {
-		h.pruned = map[string]bool{}
-	}
-	for _, id := range txids {
-		h.pruned[id] = true
-	}
-}
-
-// serveChain is the chain, with the onSend hook in front of it.
-func (h *harness) serveChain(w http.ResponseWriter, r *http.Request) {
-	for _, pre := range []string{"/api/v1/tx/", "/api/v1/merkle_proof/", "/api/v1/txmeta/"} {
-		if id, ok := strings.CutPrefix(r.URL.Path, pre); ok {
-			h.mu.Lock()
-			gone := h.pruned[strings.TrimSuffix(id, "/json")]
-			h.mu.Unlock()
-			if gone {
-				http.NotFound(w, r)
-				return
-			}
+func (x *world) pooled(id [32]byte) *transaction.Transaction {
+	for _, tx := range x.pool {
+		if borgrec.Txid(tx) == id {
+			return tx
 		}
 	}
-	if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/utxos/"); ok {
-		h.mu.Lock()
-		unknown := h.unknown[strings.TrimSuffix(id, "/json")]
-		h.mu.Unlock()
-		if unknown {
-			rec := httptest.NewRecorder()
-			h.chain.ServeHTTP(rec, r)
-			w.WriteHeader(rec.Code)
-			_, _ = w.Write(reStatus.ReplaceAll(rec.Body.Bytes(), []byte(`"status":"NOT_FOUND"`)))
-			return
+	return nil
+}
+
+// mine is one block of the mempool, in the order it was sent.
+func (x *world) mine() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, tx := range x.pool {
+		id := borgrec.Txid(tx)
+		x.txs[id] = tx
+		x.w.Mine(tx, x.w.Tip+1)
+		if _, err := borgrec.ReadToken(tx); err == nil {
+			x.w.Withhold(id)
 		}
 	}
-	if r.URL.Path == "/rpc" {
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		var req struct {
-			Method string `json:"method"`
-			Params []any  `json:"params"`
+	x.pool = nil
+	x.w.Tip++
+	x.sync()
+}
+
+// see brings every fee coin to the node.
+func (x *world) see() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.late, x.unseen = false, map[chainhash.Hash]bool{}
+}
+
+// missing says an input of tx is not at the node.
+func (x *world) missing(tx *transaction.Transaction) bool {
+	for _, in := range tx.Inputs {
+		if in.SourceTXID != nil && x.unseen[*in.SourceTXID] {
+			return true
 		}
-		if json.Unmarshal(body, &req) == nil && req.Method == "sendrawtransaction" && len(req.Params) > 0 {
-			h.mu.Lock()
-			hook, refuse := h.onSend, h.refuse
-			h.onSend = nil
-			h.mu.Unlock()
-			if raw, ok := req.Params[0].(string); ok && (hook != nil || refuse != nil) {
-				if tx, err := transaction.NewTransactionFromHex(raw); err == nil {
-					if hook != nil {
-						hook(tx)
-					}
-					if refuse != nil && refuse(tx) {
-						http.Error(w, "refused by the test", http.StatusInternalServerError)
-						return
-					}
+	}
+	return false
+}
+
+func newWorld(t *testing.T, n int) *world {
+	w := readertest.New()
+	w.Tip = 100
+	w.SendTx = true
+	x := &world{w: w, txs: map[[32]byte]*transaction.Transaction{}, unseen: map[chainhash.Hash]bool{}}
+	for i := 0; i < n; i++ {
+		h := borgtest.NewHTTPHost(w)
+		t.Cleanup(h.Close)
+		x.hosts = append(x.hosts, h)
+	}
+	return x
+}
+
+func (x *world) sync() {
+	if x.hide {
+		return
+	}
+	for _, h := range x.hosts {
+		h.Sync()
+	}
+}
+
+func (x *world) clients() []*hostclient.Client {
+	var out []*hostclient.Client
+	for _, h := range x.hosts {
+		out = append(out, &hostclient.Client{Base: h.URL})
+	}
+	return out
+}
+
+func (x *world) tip() uint32 {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.w.Tip
+}
+
+// blocks moves the tip on n empty blocks.
+func (x *world) blocks(n uint32) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.w.Tip += n
+	x.sync()
+}
+
+func (x *world) Broadcast(_ context.Context, tx *transaction.Transaction) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	id := borgrec.Txid(tx)
+	if _, ok := x.txs[id]; ok || x.pooled(id) != nil {
+		return nil
+	}
+	if x.missing(tx) {
+		// it is not at the node; what spends it is not either
+		x.unseen[chainhash.Hash(id)] = true
+		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
+	}
+	delete(x.unseen, chainhash.Hash(id))
+	if x.unsent > 0 {
+		x.unsent--
+		x.refused = append(x.refused, tx)
+		return errors.New("sendrawtransaction: rpc error -25: TX rejected: Missing inputs")
+	}
+	// first spender wins, as a node's mempool
+	all := append([]*transaction.Transaction(nil), x.pool...)
+	for _, o := range x.txs {
+		all = append(all, o)
+	}
+	for _, o := range all {
+		for _, a := range o.Inputs {
+			for _, b := range tx.Inputs {
+				if a.SourceTXID != nil && b.SourceTXID != nil && *a.SourceTXID == *b.SourceTXID && a.SourceTxOutIndex == b.SourceTxOutIndex {
+					other := borgrec.Txid(o)
+					return fmt.Errorf("txn-mempool-conflict with %x", other[:4])
 				}
 			}
 		}
 	}
-	h.chain.ServeHTTP(w, r)
+	if x.hold {
+		x.pool = append(x.pool, tx)
+		return nil
+	}
+	x.txs[id] = tx
+	x.w.Mine(tx, x.w.Tip+1)
+	x.sync()
+	return nil
 }
 
-// global is the command's state as the home name would run it, for a test
-// that calls below the command line.
-func (h *harness) global(name string) (*global, *bytes.Buffer, *bytes.Buffer) {
-	h.t.Helper()
-	env := func(k string) string {
-		if k == "BORG_HOME" {
-			return filepath.Join(h.dir, name)
+func (x *world) Submit(_ context.Context, _ string, tx *transaction.Transaction, sources ...*transaction.Transaction) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if tx.LockTime == borgrec.CarrierLockTime || x.hold {
+		if err := x.w.Submit(tx, sources...); err != nil {
+			return fmt.Errorf("%w: %w", engine2.ErrRefused, err)
 		}
-		return h.env[k]
 	}
-	cfg, err := config.Load(config.Path("", env), env)
-	if err == nil {
-		cfg, err = cfg.Resolve()
+	if x.hold {
+		x.w.Release(borgrec.Txid(tx))
 	}
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	var out, errb bytes.Buffer
-	return &global{cfg: cfg, stdin: strings.NewReader(""), stdout: &out, stderr: &errb, getenv: env}, &out, &errb
+	x.sync()
+	return nil
 }
 
-func newHarness(t *testing.T) *harness {
-	t.Helper()
-	h := &harness{t: t, dir: t.TempDir(), chain: testchain.New(700)}
-	h.a, h.b = testchain.NewHost(h.chain), testchain.NewHost(h.chain)
-	h.chainS = httptest.NewServer(http.HandlerFunc(h.serveChain))
-	h.aS, h.bS = httptest.NewServer(h.a), httptest.NewServer(h.b)
-	h.plane = &testchain.Plane{Hosts: []http.Handler{h.a, h.b}}
-	h.planeS = httptest.NewServer(h.plane)
-	for _, s := range []*httptest.Server{h.chainS, h.aS, h.bS, h.planeS} {
-		t.Cleanup(s.Close)
+func (x *world) Status(_ context.Context, id chainhash.Hash) (engine2.TxStatus, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if _, ok := x.txs[[32]byte(id)]; ok {
+		return engine2.TxStatus{Known: true, Mined: true, Height: x.w.Height([32]byte(id))}, nil
 	}
-	h.env = map[string]string{
-		"BORG_NETWORK":    "regtest",
-		"BORG_ASSET":      h.chainS.URL,
-		"BORG_RPC":        h.chainS.URL + "/rpc",
-		"BORG_SETTLE":     "rpc:" + h.chainS.URL + "/rpc",
-		"BORG_FACADE":     h.planeS.URL,
-		"BORG_HOSTS":      h.aS.URL + "," + h.bS.URL,
-		"BORG_HEADER_URL": h.chainS.URL,
-		"BORG_DELAY":      "0s",
-		"BORG_TREE_COUNT": "8",
-		"LANG":            "C.UTF-8",
-	}
-	return h
+	return engine2.TxStatus{Known: x.pooled([32]byte(id)) != nil}, nil
 }
 
-type result struct {
-	code           int
-	stdout, stderr string
+func (x *world) Transaction(_ context.Context, id chainhash.Hash) (*transaction.Transaction, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if tx := x.txs[[32]byte(id)]; tx != nil {
+		return tx, nil
+	}
+	return x.pooled([32]byte(id)), nil
 }
 
-// run runs the command as the identity whose home is name.
-func (h *harness) run(name, stdin string, args ...string) result {
-	h.t.Helper()
-	var out, errb bytes.Buffer
-	env := func(k string) string {
-		if k == "BORG_HOME" {
-			return filepath.Join(h.dir, name)
+func (x *world) SpentBy(_ context.Context, id chainhash.Hash, vout uint32) (chainhash.Hash, bool, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if by, ok := x.spender[fmt.Sprintf("%s:%d", id, vout)]; ok {
+		return chainhash.Hash(by), true, nil
+	}
+	if x.elsewhere[fmt.Sprintf("%s:%d", id, vout)] {
+		return chainhash.Hash{9}, true, nil
+	}
+	for txid, tx := range x.txs {
+		for _, in := range tx.Inputs {
+			if in.SourceTXID != nil && *in.SourceTXID == id && in.SourceTxOutIndex == vout {
+				return chainhash.Hash(txid), true, nil
+			}
 		}
-		return h.env[k]
 	}
-	code := run(context.Background(), args, strings.NewReader(stdin), &out, &errb, env)
-	return result{code, out.String(), errb.String()}
+	return chainhash.Hash{}, false, nil
 }
 
-// must runs a command that must exit 0.
-func (h *harness) must(name string, args ...string) result {
-	h.t.Helper()
-	r := h.run(name, "", args...)
-	if r.code != 0 {
-		h.t.Fatalf("%s: borg %s: exit %d\nstdout:\n%s\nstderr:\n%s", name, strings.Join(args, " "), r.code, r.stdout, r.stderr)
-	}
-	return r
+// coins funds fees with fresh P2PKH coins.
+type coins struct {
+	k *ec.PrivateKey
+	// x hears of each coin (world.late, world.fees)
+	x *world
 }
 
-func (h *harness) want(r result, code int, has string) {
-	h.t.Helper()
-	if r.code != code || !strings.Contains(r.stderr+r.stdout, has) {
-		h.t.Fatalf("exit %d, want %d with %q\nstdout:\n%s\nstderr:\n%s", r.code, code, has, r.stdout, r.stderr)
+// coinSeq numbers every fee coin of the test binary: a coin named by the
+// funder's address and a count per funder repeated when a later command's
+// funder took a freed one's address (a txn-mempool-conflict in CI).
+var coinSeq atomic.Int64
+
+func (c *coins) Fee(context.Context) (mint.Input, *script.Script, error) {
+	n := coinSeq.Add(1)
+	addr, _ := script.NewAddressFromPublicKey(c.k.PubKey(), true)
+	lock, _ := p2pkh.Lock(addr)
+	src := transaction.NewTransaction()
+	id := chainhash.Hash(sha256.Sum256([]byte(fmt.Sprintf("coin %d", n))))
+	u := script.Script{script.Op0}
+	src.AddInput(&transaction.TransactionInput{SourceTXID: &id, SequenceNumber: 0xffffffff, UnlockingScript: &u})
+	src.AddOutput(&transaction.TransactionOutput{Satoshis: 100000, LockingScript: lock})
+	if c.x != nil {
+		c.x.mu.Lock()
+		c.x.fees++
+		if c.x.late {
+			c.x.unseen[*src.TxID()] = true
+		}
+		c.x.mu.Unlock()
 	}
+	un, _ := p2pkh.Unlock(c.k, nil)
+	return mint.Input{Tx: src, Vout: 0, Unlocker: un}, lock, nil
 }
 
-var (
-	identityLine = regexp.MustCompile(`(?m)^identity     ([0-9a-f]{66})$`)
-	hallLine     = regexp.MustCompile(`(?m)^hall  ([a-z_]+)$`)
-	groupLine    = regexp.MustCompile(`(?m)^group   ([0-9a-f]{32})$`)
-)
-
-// identity initialises a home, funds it when fund is set, and returns its
-// identity key.
-func (h *harness) identity(name string, fund bool) string {
-	h.t.Helper()
-	r := h.must(name, "init")
-	id := identityLine.FindStringSubmatch(r.stdout)
-	if id == nil {
-		h.t.Fatalf("init printed no identity:\n%s", r.stdout)
-	}
-	if fund {
-		h.must(name, "fund", "-blocks", "102")
-	}
-	return id[1]
+func priv(b byte) *ec.PrivateKey {
+	k, _ := ec.PrivateKeyFromBytes(bytes.Repeat([]byte{0x30 + b}, 32))
+	return k
 }
 
-// newHall creates a hall, has both hosts carry it, and configures it.
-func (h *harness) newHall(name string) string {
-	h.t.Helper()
-	r := h.must(name, "hall", "new", "example")
-	m := hallLine.FindStringSubmatch(r.stdout)
-	if m == nil || !strings.Contains(r.stdout, "host  BORG_HALLS="+m[1]) {
-		h.t.Fatalf("hall new:\n%s", r.stdout)
-	}
-	h.a.Carry(m[1])
-	h.b.Carry(m[1])
-	h.env["BORG_HALL"] = m[1]
-	h.hall = m[1]
-	return m[1]
+// rig runs the command line against a world, the root a wallet of key 1.
+type rig struct {
+	t    *testing.T
+	x    *world
+	home string
 }
 
-// startPaid serves host a's terms route, paid to the home name's identity,
-// with history priced at price, and configures history_host.
-func (h *harness) startPaid(t *testing.T, name string, price uint64) {
-	t.Helper()
-	keyFile := filepath.Join(h.dir, name+".payee")
-	h.must(name, "payee", "key", "-out", keyFile)
-	raw, err := os.ReadFile(keyFile)
-	if err != nil {
-		t.Fatal(err)
+func newRig(t *testing.T) *rig {
+	x := newWorld(t, 2)
+	old, oldW := openBackends, openWallet
+	t.Cleanup(func() { openBackends, openWallet = old, oldW })
+	// Wallet "w:N" is the wallet of priv(N).
+	openWallet = func(url string, _ time.Duration) (wallet.Interface, error) {
+		var n byte
+		if _, err := fmt.Sscanf(url, "w:%d", &n); err != nil {
+			return nil, fmt.Errorf("no test wallet %q", url)
+		}
+		return wallet.NewCompletedProtoWallet(priv(n))
 	}
-	k, err := ec.PrivateKeyFromHex(strings.TrimSpace(strings.TrimPrefix(string(raw), "BORG_PAYEE_KEY=")))
-	if err != nil {
-		t.Fatal(err)
+	openBackends = func(_ context.Context, s settings, _ *state2.Journal) (*backends, error) {
+		u := s.Wallet
+		if u == "" {
+			u = "w:1"
+		}
+		w, err := openWallet(u, 0)
+		if err != nil {
+			return nil, err
+		}
+		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: &coins{k: priv(9), x: x}}, nil
 	}
-	h.a.Priced = true
-	h.paid = testchain.NewPaid(h.a, k, map[string]uint64{"history": price, "history-after": price})
-	h.paidS = httptest.NewServer(h.paid)
-	t.Cleanup(h.paidS.Close)
-	h.env["BORG_HISTORY_HOST"] = h.paidS.URL
+	return &rig{t: t, x: x, home: filepath.Join(t.TempDir(), "home")}
 }
 
-// org is an organization with three members in one group: the org home
-// "org" and the member homes alice, bob and carol.
-type org struct {
-	key               string
-	alice, bob, carol string
-	group             string
+func (r *rig) run(args ...string) (int, string, string) {
+	var o, e bytes.Buffer
+	c := run(context.Background(), append([]string{"-home", r.home}, args...), nil, &o, &e, func(string) string { return "" })
+	return c, o.String(), e.String()
 }
 
-func (h *harness) orgWithGroup() org {
-	h.t.Helper()
-	var o org
-	o.key = h.identity("org", true)
-	o.alice = h.identity("alice", false)
-	o.bob = h.identity("bob", false)
-	o.carol = h.identity("carol", false)
-	h.newHall("org")
-	r := h.must("org", "org", "create", "Example Organization", "-member", o.alice, "-member", o.bob, "-member", o.carol)
-	if !strings.Contains(r.stdout, "seq     0 ") || strings.Count(r.stdout, " member\n") != 3 {
-		h.t.Fatalf("org create:\n%s\n%s", r.stdout, r.stderr)
+func (r *rig) must(args ...string) string {
+	r.t.Helper()
+	c, o, e := r.run(args...)
+	if c != 0 {
+		r.t.Fatalf("borg %v: exit %d\n%s%s", args, c, o, e)
 	}
-	r = h.must("org", "group", "create", "engineering", "-member", o.alice, "-member", o.bob, "-member", o.carol)
-	m := groupLine.FindStringSubmatch(r.stdout)
-	if m == nil {
-		h.t.Fatalf("group create:\n%s\n%s", r.stdout, r.stderr)
-	}
-	o.group = m[1]
-	h.env["BORG_ORG"] = o.key
+	r.x.blocks(1)
 	return o
 }
 
-// The stand-in host and its answered output, by shorter names.
-type (
-	testHost   = testchain.Host
-	testOutput = testchain.Output
-)
+func (r *rig) want(code int, sub string, args ...string) {
+	r.t.Helper()
+	c, o, e := r.run(args...)
+	if c != code || !strings.Contains(o+e, sub) {
+		r.t.Fatalf("borg %v: exit %d, want %d with %q\n%s%s", args, c, code, sub, o, e)
+	}
+}
+
+func key(b byte) string { return fmt.Sprintf("%x", priv(b).PubKey().Compressed()) }
+
+const testHall = "acme_vkqzmtrwxp"
+
+// TestLifecycle: a home, an organization, a group, the bsecret enroll
+// approve command (org add -group), removal, signers and close, each read
+// back by the reader through two hosts.
+func TestLifecycle(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.want(exitRefused, "already", "init")
+	r.must("org", "create", "acme")
+	r.want(exitRefused, "already", "org", "create", "acme")
+	if o := r.must("org", "show"); !strings.Contains(o, "name     acme") || !strings.Contains(o, "opaque   true") {
+		t.Fatalf("show: %s", o)
+	}
+	r.must("group", "create", "vault", "-member", key(3))
+	// What bsecret enroll approve runs.
+	r.must("-hall", testHall, "org", "add", key(4), "-group", "vault", "-expiry", "720h")
+	o := r.must("group", "list")
+	if !strings.Contains(o, "vault epoch 1") || !strings.Contains(o, key(3)) || !strings.Contains(o, key(4)) {
+		t.Fatalf("list after add: %s", o)
+	}
+	r.want(0, "nothing to do", "org", "add", key(4), "-group", "vault")
+	r.must("org", "remove", key(3), "-group", "vault")
+	if o := r.must("group", "list"); !strings.Contains(o, "epoch 2") || strings.Contains(o, key(3)) {
+		t.Fatalf("list after remove: %s", o)
+	}
+	r.must("group", "rotate", "vault")
+	r.want(exitRefused, "no recovery key", "signer", "add", key(5), "-permission", "borg/revoke/grant")
+	r.want(exitRefused, "cannot be undone", "close")
+	r.must("org", "remove", key(4))
+	if o := r.must("org", "show"); !strings.Contains(o, "roll     1 grants") {
+		t.Fatalf("show after offboard: %s", o)
+	}
+	r.must("close", "-confirm", "CLOSE")
+	if o := r.must("org", "show"); !strings.Contains(o, "roll     0 grants") || !strings.Contains(o, "quorum   0") {
+		t.Fatalf("show after close: %s", o)
+	}
+}
+
+// TestSigners: with a recovery key a signer is named and dropped.
+func TestSigners(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "acme", "-recovery", key(2), "-public")
+	r.must("signer", "add", key(5), "-permission", "borg/revoke/grant")
+	if o := r.must("org", "show"); !strings.Contains(o, "signer   "+key(5)) || !strings.Contains(o, "quorum   1") {
+		t.Fatalf("show: %s", o)
+	}
+	r.want(exitRefused, "already", "signer", "add", key(5), "-permission", "borg/revoke/grant")
+	r.must("signer", "drop", key(5))
+	if o := r.must("org", "show"); strings.Contains(o, "signer   ") {
+		t.Fatalf("show after drop: %s", o)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	r := newRig(t)
+	r.want(exitUsage, "no home", "org", "show")
+	r.want(exitUsage, "unknown command", "frob")
+	r.want(0, "borg dev", "version")
+}
+
+// TestUnsentIsIncomplete: a node that has not seen a fee coin's parent yet
+// answers missing inputs; the create is journaled, exits 3, and confirm
+// sends it again.
+func TestUnsentIsIncomplete(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	r.must("confirm")
+	if o := r.must("org", "show"); !strings.Contains(o, "name     acme") {
+		t.Fatalf("show: %s", o)
+	}
+}
+
+// TestNetwork: -network sets the header source's proof-of-work floor, and
+// anything but main, test or regtest is refused.
+func TestNetwork(t *testing.T) {
+	s := settings{Wallet: "json+http://127.0.0.1:1", HeaderURL: "arcade:http://127.0.0.1:1", Chain: "asset:http://127.0.0.1:1",
+		Settle: "rpc:http://127.0.0.1:1/", Hosts: "http://127.0.0.1:1,http://127.0.0.2:1", dir: t.TempDir()}
+	s.Network = "regtest"
+	b, err := openBackends(context.Background(), s, nil)
+	if err != nil {
+		t.Fatalf("regtest: %v", err)
+	}
+	if h, ok := b.headers.(headerChain); !ok || h.c.Network != "regtest" {
+		t.Fatalf("regtest: header source network not set")
+	}
+	s.Network = "bogus"
+	_, err = openBackends(context.Background(), s, nil)
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != exitUsage || !strings.Contains(ee.msg, "network") {
+		t.Fatalf("bogus: %v", err)
+	}
+}
+
+// TestVoidedTreeDropsOrg: a create whose fee coin turns out spent
+// elsewhere voids its tree on confirm, and the home forgets the
+// organization, so org create may run again.
+func TestVoidedTreeDropsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	in := r.x.refused[0].Inputs[0]
+	r.x.elsewhere = map[string]bool{fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex): true}
+	r.x.unsent = 1
+	r.want(exitIncomplete, "never created", "confirm")
+	r.x.elsewhere = nil
+	r.must("org", "create", "acme")
+}
+
+// TestNetworkNotice: a home off main says so on every command.
+func TestNetworkNotice(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "-network", "regtest", "init")
+	r.want(exitOK, "network regtest", "-network", "regtest", "confirm")
+}
+
+// TestTwinTreeKeepsOrg: a chain tree whose twin (the same effects, other
+// unlocking bytes) mined in its place is void but alive through the twin:
+// confirm keeps the organization.
+func TestTwinTreeKeepsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.x.unsent = 1
+	r.want(exitIncomplete, "Missing inputs", "org", "create", "acme")
+	tree := r.x.refused[0]
+	twin, err := transaction.NewTransactionFromBytes(tree.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := append(script.Script{script.Op0, script.OpDROP}, *twin.Inputs[0].UnlockingScript...)
+	twin.Inputs[0].UnlockingScript = &u
+	r.x.mu.Lock()
+	r.x.txs[borgrec.Txid(twin)] = twin
+	r.x.w.Mine(twin, r.x.w.Tip+1)
+	r.x.mu.Unlock()
+	in := tree.Inputs[0]
+	r.x.spender = map[string][32]byte{fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex): borgrec.Txid(twin)}
+	r.x.unsent = 1
+	_, o, e := r.run("confirm")
+	if strings.Contains(o+e, "never created") {
+		t.Fatalf("confirm dropped an organization whose tree has a live twin:\n%s%s", o, e)
+	}
+	s, err := readSettings(r.home)
+	if err != nil || s.Orgs[testHall] == "" {
+		t.Fatalf("organization gone: %v %v", s.Orgs, err)
+	}
+}
+
+// TestRestoreFindsOrg: a fresh home on the same wallet finds its
+// organization through the hosts; with two under the wallet it refuses
+// until -name narrows to one.
+func TestRestoreFindsOrg(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "acme")
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	r.want(exitOK, "found the organization", "org", "show")
+	r.want(exitOK, "name     acme", "org", "show")
+	r.home = filepath.Join(t.TempDir(), "other")
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "beta")
+	r.home = filepath.Join(t.TempDir(), "third")
+	r.must("-hall", testHall, "init")
+	r.want(exitRefused, "roots 2 organizations", "org", "show")
+	r.want(exitOK, "name     beta", "org", "show", "-name", "beta")
+}
+
+// TestRestoreReadFailsRecordsNothing: with two organizations under the
+// wallet, a read of one that fails for now (not "no organization") stops
+// discovery: exit 3 and nothing recorded, never the other one.
+func TestRestoreReadFailsRecordsNothing(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	out := r.must("org", "create", "acme", "-public")
+	var a string
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "origin" {
+			a = f[1]
+		}
+	}
+	r.home = filepath.Join(t.TempDir(), "old")
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "old")
+	t.Cleanup(func() { discoverFault = nil })
+	discoverFault = func(o [borgrec.OriginLen]byte) error {
+		if fmt.Sprintf("%x", o) == a {
+			return errors.New("host timeout")
+		}
+		return nil
+	}
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	r.want(exitIncomplete, "could not be read now", "org", "show", "-name", "old")
+	s, err := readSettings(r.home)
+	if err != nil || len(s.Orgs) != 0 {
+		t.Fatalf("recorded %v %v", s.Orgs, err)
+	}
+	discoverFault = nil
+	r.want(exitOK, "name     old", "org", "show", "-name", "old")
+}

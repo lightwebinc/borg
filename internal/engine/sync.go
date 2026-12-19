@@ -17,9 +17,9 @@ import (
 	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/producer"
 
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 // Catching up (spec section 7.4). A home that runs an organization is not

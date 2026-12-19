@@ -10,8 +10,8 @@ import (
 	"github.com/lightwebinc/bcommon/chainview"
 	"github.com/lightwebinc/bcommon/termsafe"
 
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 // A sweep the network will not mine is not in flight any more: waiting for

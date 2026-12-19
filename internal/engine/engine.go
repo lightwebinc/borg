@@ -50,10 +50,10 @@ import (
 	"github.com/lightwebinc/bcommon/pushdrop"
 
 	"github.com/lightwebinc/bcommon/unicast"
-	"github.com/lightwebinc/borg/borgrec"
+	borgrec "github.com/lightwebinc/borg/internal/borgrec1"
 	"github.com/lightwebinc/borg/internal/limits"
+	"github.com/lightwebinc/borg/internal/reader1"
 	"github.com/lightwebinc/borg/internal/state"
-	"github.com/lightwebinc/borg/reader"
 )
 
 // Profile is the embedded wallet's profile: the fund key under [1, "borg

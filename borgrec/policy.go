@@ -10,70 +10,63 @@ import (
 	"github.com/lightwebinc/bcommon/record"
 )
 
-// Policy record keys (spec section 5A).
+// Policy record keys, after the head.
 const (
-	PKMagic       = 0
-	PKHall        = 1
-	PKOrg         = 2
-	PKKind        = 3
-	PKRole        = 4
-	PKPermissions = 5
-	PKTo          = 6
-	PKExpiry      = 7
-	PKCreated     = 8
+	PKKind        = 4
+	PKRole        = 5
+	PKPermissions = 6
+	PKTo          = 7
+	PKExpiry      = 8
+	PKCreated     = 9
 	pkLast        = PKCreated
 )
 
-// The two kinds of policy record.
-const (
-	// PolicyRole defines a role and the permissions it carries.
-	PolicyRole uint64 = 0
-	// PolicyBinding gives a role to a group or to one identity key.
-	PolicyBinding uint64 = 1
-)
+// MaxOrgBindings is the most current bindings to other organizations (kind
+// 2) one role may have. A role with more gets nothing from any of them.
+const MaxOrgBindings = 8
 
-// Policy is one policy record: the payload of a policy carrier's one output.
-// It is either a role definition or a binding, by Kind. The organization's
-// version 2 token commits to the set of them by its policy root, so what a
-// role may do is a committed fact of the chain and not a claim of whoever
-// serves it.
+// OrgRef names another organization, and one of its groups or, with a nil
+// Group, all its members: the subject of a kind 2 binding.
+type OrgRef struct {
+	Hall   string
+	Origin [OriginLen]byte
+	Group  *[GroupIDLen]byte
+}
+
+// Policy is one policy record: a role definition (kind 0), a binding of a
+// role to a key or a group of this organization (kind 1), or a binding to
+// the members of another organization (kind 2). It is in the clear.
 //
-// A policy record is in the clear: nothing in it is encrypted, so every host
-// and every follower of the hall reads an organization's roles and bindings
-// (spec section 16.16).
+// A permission under the service "borg" in a policy record means nothing:
+// authority over the chain is the signers' alone and is never read from
+// policy (Effective drops such a permission).
 type Policy struct {
-	Hall        string   // key 1
-	Org         []byte   // key 2, the organization's identity key, and the carrier's owner
-	Kind        uint64   // key 3, PolicyRole or PolicyBinding
-	Role        string   // key 4, the role this record defines or binds
-	Permissions []string // key 5, a definition's permissions, or a binding's attenuation
-	To          []byte   // key 6, a binding's group id (16 bytes) or identity key (33); nil is CBOR null
-	Expiry      string   // key 7, a binding's expiry; "" is CBOR null
-	Created     uint64   // key 8, Unix seconds, a claim
-	// Extra holds integer keys above 8, preserved verbatim and ignored.
-	Extra cbor.Map
+	Head                 // keys 1 to 3
+	Kind        uint64   // key 4
+	Role        string   // key 5, the role this record defines or binds
+	Permissions []string // key 6, a definition's permissions, or a binding's attenuation
+	To          []byte   // key 7 of kind 1: an identity key (33 bytes) or a group identifier (16)
+	ToOrg       *OrgRef  // key 7 of kind 2: [hall, origin, group or null]
+	Expiry      string   // key 8, a binding's expiry; "" is CBOR null
+	Created     uint64   // key 9, Unix seconds, a claim
+	Extra       cbor.Map // integer keys above 9, preserved and ignored
 }
 
 // IsBinding reports whether the record binds a role rather than defining one.
-func (p *Policy) IsBinding() bool { return p.Kind == PolicyBinding }
+func (p *Policy) IsBinding() bool { return p.Kind != KindDefinition }
 
-// BoundToGroup reports whether the record binds its role to a group, which is
-// a To of GroupIDLen bytes, rather than to one identity key.
-func (p *Policy) BoundToGroup() bool { return p.IsBinding() && len(p.To) == GroupIDLen }
+// Qualifier is the qualifier of the entry that commits this record.
+func (p *Policy) Qualifier() []byte { return PolicyQualifier(byte(p.Kind), p.Role) }
 
-// Validate applies every rule that needs only the record itself, in the
-// refusal order of spec section 3.1.
+// Validate applies every rule that needs only the record itself.
 func (p *Policy) Validate() error {
 	if err := record.CheckExtra(p.Extra, pkLast, pkLast+1); err != nil {
 		return err
 	}
-	if err := CheckHall(p.Hall); err != nil {
+	if err := p.check(); err != nil {
 		return err
 	}
-	if err := checkOrgKey(p.Org); err != nil {
-		return err
-	}
-	if err := record.InRange(p.Kind, PolicyRole, PolicyBinding, "kind"); err != nil {
+	if err := record.InRange(p.Kind, KindDefinition, KindOrgBinding, "kind"); err != nil {
 		return err
 	}
 	if err := CheckRoleName(p.Role); err != nil {
@@ -96,7 +89,7 @@ func (p *Policy) Validate() error {
 	return p.cross()
 }
 
-// checkPermissions is key 5's rule: at most MaxPermissions members, strictly
+// checkPermissions is key 6's rule: at most MaxPermissions members, strictly
 // ascending by bytes so one set has one encoding, each one a permission.
 func checkPermissions(a []string) error {
 	if len(a) > MaxPermissions {
@@ -113,67 +106,45 @@ func checkPermissions(a []string) error {
 	return nil
 }
 
-// checkTo is key 6's rule: null, a group identifier of GroupIDLen bytes, or
-// an identity key that is neither the organization nor the anyone key.
+// checkTo is key 7's own rule: a kind 1 subject is a group identifier or an
+// identity key that is not the anyone key; a kind 2 subject names a hall.
 func (p *Policy) checkTo() error {
+	if p.ToOrg != nil {
+		return CheckHall(p.ToOrg.Hall)
+	}
 	switch len(p.To) {
-	case 0:
-		return nil
-	case GroupIDLen:
+	case 0, GroupIDLen:
 		return nil
 	case 33:
 		if err := CheckIdentity(p.To); err != nil {
 			return err
 		}
-		if IsAnyone(p.To) || bytes.Equal(p.To, p.Org) {
-			return fmt.Errorf("%w: a binding to the organization or the anyone key", ErrIdentity)
+		if IsAnyone(p.To) {
+			return fmt.Errorf("%w: a binding to the anyone key", ErrIdentity)
 		}
 		return nil
 	}
 	return fmt.Errorf("%w: to is neither a group identifier nor an identity key", ErrIdentity)
 }
 
-// cross is refusal step 7: a definition carries no subject and no expiry, and
-// a binding names a subject.
+// cross is the rules across fields: the subject is the one its kind takes,
+// and a definition has no expiry.
 func (p *Policy) cross() error {
-	if p.Kind == PolicyRole && (len(p.To) != 0 || p.Expiry != "") {
-		return fmt.Errorf("%w: a role definition has no subject and no expiry", ErrBinding)
-	}
-	if p.Kind == PolicyBinding && len(p.To) == 0 {
-		return fmt.Errorf("%w: a binding names a group or a key", ErrBinding)
+	switch p.Kind {
+	case KindDefinition:
+		if len(p.To) != 0 || p.ToOrg != nil || p.Expiry != "" {
+			return fmt.Errorf("%w: a role definition has no subject and no expiry", ErrBinding)
+		}
+	case KindBinding:
+		if len(p.To) == 0 || p.ToOrg != nil {
+			return fmt.Errorf("%w: a binding names a group or a key", ErrBinding)
+		}
+	case KindOrgBinding:
+		if len(p.To) != 0 || p.ToOrg == nil {
+			return fmt.Errorf("%w: a binding to an organization names [hall, origin, group]", ErrBinding)
+		}
 	}
 	return nil
-}
-
-// Encode writes the policy record in canonical CBOR. A To or an Expiry this
-// version leaves out is written as CBOR null, so the key is always present.
-func (p *Policy) Encode() ([]byte, error) {
-	if err := p.Validate(); err != nil {
-		return nil, err
-	}
-	perms := make([]cbor.Value, len(p.Permissions))
-	for i, s := range p.Permissions {
-		perms[i] = s
-	}
-	m := cbor.Map{
-		{Key: uint64(PKMagic), Val: MagicPolicy},
-		{Key: uint64(PKHall), Val: p.Hall},
-		{Key: uint64(PKOrg), Val: p.Org},
-		{Key: uint64(PKKind), Val: p.Kind},
-		{Key: uint64(PKRole), Val: p.Role},
-		{Key: uint64(PKPermissions), Val: perms},
-		{Key: uint64(PKTo), Val: nullableBytes(p.To)},
-		{Key: uint64(PKExpiry), Val: nullableText(p.Expiry)},
-		{Key: uint64(PKCreated), Val: p.Created},
-	}
-	return record.Encode(m, p.Extra, MaxPolicyRecord)
-}
-
-func nullableBytes(b []byte) cbor.Value {
-	if len(b) == 0 {
-		return nil
-	}
-	return append([]byte(nil), b...)
 }
 
 func nullableText(s string) cbor.Value {
@@ -183,26 +154,83 @@ func nullableText(s string) cbor.Value {
 	return s
 }
 
+func (p *Policy) toValue() cbor.Value {
+	if r := p.ToOrg; r != nil {
+		var g cbor.Value
+		if r.Group != nil {
+			g = append([]byte(nil), r.Group[:]...)
+		}
+		return []cbor.Value{r.Hall, append([]byte(nil), r.Origin[:]...), g}
+	}
+	return nullableBytes(p.To)
+}
+
+// Encode writes the policy record in canonical CBOR.
+func (p *Policy) Encode() ([]byte, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	perms := make([]cbor.Value, len(p.Permissions))
+	for i, s := range p.Permissions {
+		perms[i] = s
+	}
+	m := append(p.pairs(MagicPolicy),
+		cbor.Pair{Key: uint64(PKKind), Val: p.Kind},
+		cbor.Pair{Key: uint64(PKRole), Val: p.Role},
+		cbor.Pair{Key: uint64(PKPermissions), Val: perms},
+		cbor.Pair{Key: uint64(PKTo), Val: p.toValue()},
+		cbor.Pair{Key: uint64(PKExpiry), Val: nullableText(p.Expiry)},
+		cbor.Pair{Key: uint64(PKCreated), Val: p.Created},
+	)
+	return record.Encode(m, p.Extra, MaxCarrierRecord)
+}
+
+func (p *Policy) decodeTo(v cbor.Value) error {
+	bad := fmt.Errorf("%w: key %d", ErrType, PKTo)
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case []byte:
+		p.To = t
+		return nil
+	case []cbor.Value:
+		if len(t) != 3 {
+			return bad
+		}
+		hall, ok1 := t[0].(string)
+		origin, ok2 := t[1].([]byte)
+		if !ok1 || !ok2 || len(origin) != OriginLen {
+			return bad
+		}
+		r := &OrgRef{Hall: hall, Origin: [OriginLen]byte(origin)}
+		switch g := t[2].(type) {
+		case nil:
+		case []byte:
+			if len(g) != GroupIDLen {
+				return bad
+			}
+			id := [GroupIDLen]byte(g)
+			r.Group = &id
+		default:
+			return bad
+		}
+		p.ToOrg = r
+		return nil
+	}
+	return bad
+}
+
 // DecodePolicy parses a policy record in the refusal order.
 func DecodePolicy(b []byte) (*Policy, error) {
-	f, err := decodeRecord(b, MaxPolicyRecord, pkLast, MagicPolicy)
+	f, err := decodeRecord(b, MaxCarrierRecord, pkLast, MagicPolicy)
 	if err != nil {
 		return nil, err
 	}
 	p := &Policy{Extra: f.Extra}
-	if p.Hall, err = f.Text(PKHall); err != nil {
+	if p.Head, err = f.head(); err != nil {
 		return nil, err
 	}
-	if err := CheckHall(p.Hall); err != nil {
-		return nil, err
-	}
-	if p.Org, err = f.BytesN(PKOrg, -1); err != nil {
-		return nil, err
-	}
-	if err := checkOrgKey(p.Org); err != nil {
-		return nil, err
-	}
-	if p.Kind, err = f.Uint(PKKind, PolicyRole, PolicyBinding); err != nil {
+	if p.Kind, err = f.Uint(PKKind, KindDefinition, KindOrgBinding); err != nil {
 		return nil, err
 	}
 	if p.Role, err = f.Text(PKRole); err != nil {
@@ -217,7 +245,11 @@ func DecodePolicy(b []byte) (*Policy, error) {
 	if err := checkPermissions(p.Permissions); err != nil {
 		return nil, err
 	}
-	if p.To, err = f.nullableBytes(PKTo); err != nil {
+	to, err := f.Need(PKTo)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.decodeTo(to); err != nil {
 		return nil, err
 	}
 	if err := p.checkTo(); err != nil {
@@ -240,86 +272,111 @@ func DecodePolicy(b []byte) (*Policy, error) {
 	return p, nil
 }
 
-// Subject is what a service has established about one subject before it asks
-// what that subject may do. Every field is a conclusion the caller reached by
-// the checks of spec section 13: that the subject is a current member, which
-// roles its current grants name (read in the clear, revealed or disclosed by
-// the subject), and which of the organization's groups hold it at their
-// latest token.
+// PolicyRecord is one current entry of the policy set with the record its
+// carrier holds. Record is nil when the reader has not got the carrier.
+type PolicyRecord struct {
+	Entry  Entry
+	Record *Policy
+}
+
+// Subject is what a reader has established about one subject before it asks
+// what that subject may do in an organization.
 type Subject struct {
 	// Key is the subject's identity key.
 	Key []byte
-	// Member is false unless the caller established a current membership.
+	// Member is true when Key is a current member of the organization.
 	Member bool
-	// Roles are the roles the subject's current grants name. A value that is
-	// not a well-formed role name names no role.
-	Roles []string
-	// Groups are the groups of this organization whose latest token's
-	// members include Key.
+	// Groups are the groups of the organization that hold Key. They count
+	// only for a member.
 	Groups [][GroupIDLen]byte
+	// MemberOf reports whether Key is a current member of the other
+	// organization ref names, and of ref's group when it names one. The
+	// subject need not be a member of this organization. Nil means it is a
+	// member of none.
+	MemberOf func(ref OrgRef) bool
 }
 
-// Effective is the effective permission set of a subject at time now, over
-// the policy set of the organization's latest token (spec section 5A.4): the
-// union of what the subject's own roles carry and what every binding that
-// reaches it carries, attenuated. The caller supplies only records it has
-// verified and found current; expiry is the one currency rule applied here,
-// because it needs the clock.
+// Effective is the effective permission set of a subject at time now in the
+// organization [hall, origin], over the current entries of its policy set:
+// the union of what each binding that reaches the subject carries.
 //
-// Nothing subtracts. The result is ascending and holds no duplicate, so two
-// implementations of this contract produce the same set.
-func Effective(s Subject, set []*Policy, now time.Time) []string {
-	if !s.Member {
-		return []string{}
+//   - A binding to a key or to a group of the organization reaches a member.
+//   - A binding to another organization reaches a member of that
+//     organization (and of the named group). It is not followed onward. A
+//     role with more than 8 current kind 2 entries, counted from the
+//     entries' qualifiers, gets nothing from any of them.
+//   - A binding carries its role's permissions, attenuated, until its expiry.
+//   - A role is read whole or not at all. Its permissions are the
+//     intersection of every current definition of it; a definition whose
+//     record the reader has not got, or whose fields do not match its entry
+//     or this organization, counts as empty, so the role carries nothing.
+//   - A binding whose record is missing or does not match gives nothing.
+//
+// A missing carrier can only narrow the result. Nothing subtracts.
+// Permissions of the service "borg" are dropped. The result is ascending
+// and holds no duplicate.
+func Effective(hall string, origin [OriginLen]byte, s Subject, set []PolicyRecord, now time.Time) []string {
+	counts := func(r PolicyRecord) bool {
+		return r.Record != nil && r.Record.Of(hall, origin) && bytes.Equal(r.Record.Qualifier(), r.Entry.Qualifier)
 	}
-	// A role's permissions are the intersection of every definition of it:
-	// more than one definition is equivocation, and the intersection is the
-	// only reading that cannot grant more than the organization meant by
-	// either (section 5A.1).
 	defined := map[string][]string{}
-	for _, p := range set {
-		if p.Kind != PolicyRole {
+	broken := map[string]bool{}
+	orgBindings := map[string]int{}
+	for _, r := range set {
+		if CheckQualifier(SetPolicy, r.Entry.Qualifier) != nil {
 			continue
 		}
-		if have, ok := defined[p.Role]; ok {
-			defined[p.Role] = Intersect(have, p.Permissions)
-			continue
+		kind, role := PolicyEntry(r.Entry.Qualifier)
+		switch kind {
+		case KindOrgBinding:
+			orgBindings[role]++
+		case KindDefinition:
+			if !counts(r) {
+				broken[role] = true
+				continue
+			}
+			if have, ok := defined[role]; ok {
+				defined[role] = Intersect(have, r.Record.Permissions)
+			} else {
+				defined[role] = append([]string(nil), r.Record.Permissions...)
+			}
 		}
-		defined[p.Role] = append([]string(nil), p.Permissions...)
 	}
 	held := map[string]bool{}
-	add := func(role string, only []string) {
-		perms, ok := defined[role]
-		if !ok {
-			return
-		}
-		if len(only) > 0 {
-			perms = Intersect(perms, only)
-		}
-		for _, x := range perms {
-			held[x] = true
-		}
-	}
-	for _, role := range s.Roles {
-		if CheckRoleName(role) == nil {
-			add(role, nil)
-		}
-	}
-	for _, p := range set {
-		if p.Kind != PolicyBinding || !p.current(now) {
+	for _, r := range set {
+		if !counts(r) || !r.Record.IsBinding() || !r.Record.current(now) {
 			continue
 		}
-		if p.BoundToGroup() {
+		p := r.Record
+		perms, ok := defined[p.Role]
+		if !ok || broken[p.Role] {
+			continue
+		}
+		reaches := false
+		switch {
+		case p.Kind == KindOrgBinding:
+			reaches = orgBindings[p.Role] <= MaxOrgBindings && s.MemberOf != nil && s.MemberOf(*p.ToOrg)
+		case !s.Member:
+		case len(p.To) == GroupIDLen:
 			for _, g := range s.Groups {
 				if bytes.Equal(p.To, g[:]) {
-					add(p.Role, p.Permissions)
+					reaches = true
 					break
 				}
 			}
+		default:
+			reaches = bytes.Equal(p.To, s.Key)
+		}
+		if !reaches {
 			continue
 		}
-		if bytes.Equal(p.To, s.Key) {
-			add(p.Role, p.Permissions)
+		if len(p.Permissions) > 0 {
+			perms = Intersect(perms, p.Permissions)
+		}
+		for _, x := range perms {
+			if q, err := ParsePermission(x); err == nil && q.Service != PermissionService {
+				held[x] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(held))
@@ -331,7 +388,7 @@ func Effective(s Subject, set []*Policy, now time.Time) []string {
 }
 
 // current reports whether a binding's expiry has not passed, allowing the
-// reader's clock the skew a grant's expiry allows (spec section 5.2).
+// reader's clock the skew a grant's expiry allows.
 func (p *Policy) current(now time.Time) bool {
 	if p.Expiry == "" {
 		return true
@@ -343,6 +400,6 @@ func (p *Policy) current(now time.Time) bool {
 	return now.Before(t.Add(ExpirySkew))
 }
 
-// Allows reports whether a subject's effective set grants the asked
-// permission, which carries no wildcard (section 5A.3).
+// Allows reports whether an effective set grants the asked permission,
+// which carries no wildcard.
 func Allows(effective []string, ask string) (bool, error) { return GrantsAny(effective, ask) }

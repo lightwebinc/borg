@@ -1,5 +1,11 @@
 # borg user guide
 
+> **Partly out of date for v0.14.0.** borg v0.14.0 is version 2
+> ([usage.md](usage.md)): the root key lives in a BRC-100 wallet, an
+> organization is `[hall, origin]`, and `org add`, `group create` and
+> `signer add` replace the version 1 (borg v0.13.0) flows below, which wait
+> for their rewrite.
+
 This guide is for the people who run an organization with borg and for
 its members: what borg does, how to set it up, and how to use it day to
 day. [QUICKSTART.md](../QUICKSTART.md) runs all of it on one machine in a
@@ -81,6 +87,12 @@ unspent. A node of your own (`chain = asset:<URL>`) removes that trust and
 is the better option where you have one
 ([configuration.md](configuration.md#no-node-needed)). Below, "the node"
 means the chain view, whichever it is.
+
+The spend source must keep spent outputs for at least 1,008 blocks (the
+recovery window) plus margin. A node with shorter retention makes
+organizations older than its retention unreadable, and the reader fails
+closed. Teranode's default `global_blockHeightRetention` is 288 blocks,
+too short: set it to 2016 or more on a node borg reads.
 
 ```text
 # ~/.borg/config, a member on mainnet
