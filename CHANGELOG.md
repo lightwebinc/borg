@@ -3,7 +3,7 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.14.1 - 2026-12-19
 
 ### Changed
 - The quickstart is version 2: a compose project with a stand-in chain
@@ -15,6 +15,10 @@ until 1.0, a minor release may change the configuration.
   quickstart no longer needs the TypeScript host image.
 - bcommon v0.56.0 and devkit v0.3.0, in Go and in the host's vendored
   TypeScript library: the devchain serves chaintracks v2 and `devchain fund`.
+- `index` verbs take the device key from bcommon's principal
+  (`Principal.DeviceKey`, bcommon v0.55.0) instead of reading
+  `borg-principal-<name>.json` themselves; a paired home that kept a key from
+  before pairing now signs with the member key, as principal does (#88).
 
 ## 0.14.0 - 2026-12-19
 
