@@ -168,23 +168,29 @@ docker-build-host:
 	docker build -f host/Dockerfile --build-arg REFERENCE_HOST_IMAGE=$(REFERENCE_HOST_IMAGE) -t $(HOST_IMAGE):$(VERSION) -t $(HOST_IMAGE):latest .
 	@docker image ls --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep -E '^$(HOST_IMAGE):$(VERSION) '
 
-# The command's image with no network at all: the stamped version, help, a
-# first run in a fresh named volume mounted where the documentation says,
-# and a read with no hosts refused before any request.
+# The command's image with no network at all: the stamped version, help
+# naming every global flag, a first run in a fresh named volume mounted
+# where the documentation says (init keeps its flags in borg.json, then
+# exits 2 before any request: no header source, chain view or node), a
+# hall kept in the same home, and a second init refused because the home
+# persisted.
 docker-smoke: docker-build
 	@set -eu; img=$(IMAGE):$(VERSION); id=borg-smoke-$$$$; \
 	docker volume create $$id-home >/dev/null; trap 'docker volume rm -f $$id-home >/dev/null' EXIT; \
-	run() { docker run --rm --network none -e BORG_HOST_ID=smoke -v $$id-home:/home/nonroot/.borg $$img "$$@"; }; \
-	echo "== -version"; out=$$(run -version); echo "$$out"; \
+	run() { docker run --rm --network none --hostname borg-smoke -v $$id-home:/home/nonroot/.borg $$img "$$@"; }; \
+	echo "== version"; out=$$(run version); echo "$$out"; \
 	[ "$$out" = "borg $(VERSION)" ] || { echo "docker-smoke: want borg $(VERSION)"; exit 1; }; \
-	echo "== help"; run help | head -1; \
-	echo "== init"; run -network regtest init; \
-	echo "== hall new"; run hall new smoke | grep -E '^(hall|topic|host) '; \
-	echo "== doctor"; out=$$(run -network regtest doctor); echo "$$out"; \
-	echo "$$out" | grep -q '^headers     NOT CONFIGURED' || { echo "docker-smoke: doctor output unexpected"; exit 1; }; \
-	echo "== a roll with no hosts exits 2 before any request"; \
-	rc=0; out=$$(run -header-url http://192.0.2.1 -hall smoke_abcdefghij -org 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798 roll 2>&1) || rc=$$?; echo "$$out"; \
-	[ "$$rc" = 2 ] && echo "$$out" | grep -q 'no overlay host configured' || { echo "docker-smoke: want exit 2 naming hosts, got $$rc"; exit 1; }; \
+	echo "== -h names every global flag"; out=$$(run -h 2>&1); echo "$$out" | head -1; \
+	for f in home take-lease hall wallet hosts min chain header-url network settle fee-amount timeout devchain v; do \
+		echo "$$out" | grep -qE "^  -$$f( |$$)" || { echo "docker-smoke: -h lacks -$$f"; exit 1; }; \
+	done; \
+	echo "== init with no header source exits 2 before any request"; \
+	rc=0; out=$$(run -network regtest init 2>&1) || rc=$$?; echo "$$out"; \
+	[ "$$rc" = 2 ] && echo "$$out" | grep -q 'needs a header source, a chain view and a node' || { echo "docker-smoke: want exit 2 naming the header source, got $$rc"; exit 1; }; \
+	echo "== hall new"; run hall new smoke | grep -E '^(hall|topic|BORG_HALLS)'; \
+	echo "== the home persisted: a second init is refused"; \
+	rc=0; out=$$(run init 2>&1) || rc=$$?; echo "$$out"; \
+	[ "$$rc" = 1 ] && echo "$$out" | grep -q 'a home is at /home/nonroot/.borg already' || { echo "docker-smoke: want exit 1 for a home already made, got $$rc"; exit 1; }; \
 	echo "docker-smoke: ok ($$img)"
 
 # The host image loads the module with the host's own @bsv/sdk, and refuses

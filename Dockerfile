@@ -8,18 +8,24 @@
 # The builder is pinned by digest at go.mod's Go release line (1.27), so
 # scanning sees the standard library that ships.
 #
-# No ENV defaults are baked in. The hosts, the header source, the node and
-# the settlement leg are addresses of somebody's deployment and have no
-# default anywhere: a default would send an organisation's records, or a
-# member's questions, to a server nobody configured. Pass them as
-# BORG_<KEY> variables or in a config file (docs/usage.md).
+# No ENV defaults are baked in. The hosts, the header source, the chain
+# view and the node are addresses of somebody's deployment and have no
+# default anywhere: a default would send an organization's records, or a
+# member's questions, to a server nobody configured. Give them as global
+# flags; borg init keeps them in the home's borg.json
+# (docs/configuration.md).
 #
-# The command keeps an identity's state (key, coin pool, state file) under
+# The command holds no key: the root key is the identity key of a BRC-100
+# wallet, which answers on loopback only, so run the container on the
+# network of the host the wallet runs on (--network host). The home holds
+# the settings, the journal, the fee coins and the lease, under
 # $BORG_HOME, ~/.borg by default, which is /home/nonroot/.borg here. The
-# image carries that directory, empty, owned by nonroot and mode 0700, so a
-# new named volume mounted there starts with the same owner and mode:
+# image carries that directory, empty, owned by nonroot and mode 0700, so
+# a new named volume mounted there starts with the same owner and mode:
 #
-#   docker run --rm -v borg-home:/home/nonroot/.borg ghcr.io/lightwebinc/borg init
+#   docker run --rm --network host -v borg-home:/home/nonroot/.borg \
+#     ghcr.io/lightwebinc/borg -hosts URLS -header-url SPEC -chain SPEC \
+#     -settle rpc:URL init
 #
 # A volume mounted on a path the image lacks is created root-owned, and
 # every write to it is then refused. A bind mount keeps the host
@@ -90,6 +96,6 @@ COPY --from=builder --chown=65532:65532 --chmod=0700 /state/.borg /home/nonroot/
 # behind.
 COPY LICENSE NOTICE LICENSE-THIRD-PARTY /usr/share/doc/borg/
 
-# No EXPOSE: borg listens on nothing. It is a client of overlay hosts, a
-# header source, a node and a settlement leg.
+# No EXPOSE: borg listens on nothing. It is a client of a wallet, overlay
+# hosts, a header source, a chain view and a node.
 ENTRYPOINT ["/usr/local/bin/borg"]

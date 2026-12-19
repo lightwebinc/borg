@@ -104,6 +104,8 @@ the organization (the wallet's identity key is its root):
 
 global flags:
   -home DIR           the home (default $BORG_HOME, else ~/.borg)
+  -take-lease         move the home's lease to this host: one host uses a
+                      home at a time
   -hall HALL          the hall <name>_<suffix> (default: the home's)
   -wallet URL         the BRC-100 wallet (jsonwallet: BSV Desktop or a
                       wallet service); default http://localhost:3321
