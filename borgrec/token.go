@@ -52,7 +52,7 @@ func Txid(tx *transaction.Transaction) [32]byte {
 // ReadToken reads the token output of a token transaction: its first
 // output, 1 satoshi, held to the script its record gives.
 func ReadToken(tx *transaction.Transaction) (*TokenOutput, error) {
-	if len(tx.Outputs) == 0 || tx.Outputs[VoutToken].LockingScript == nil || tx.Outputs[VoutToken].Satoshis != 1 {
+	if tx == nil || len(tx.Outputs) == 0 || tx.Outputs[VoutToken].LockingScript == nil || tx.Outputs[VoutToken].Satoshis != 1 {
 		return nil, fmt.Errorf("%w: the first output is not a 1 satoshi token output", ErrShape)
 	}
 	return ReadTokenScript(*tx.Outputs[VoutToken].LockingScript)
