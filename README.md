@@ -85,7 +85,7 @@ the organization's root), two or more overlay hosts that carry your hall
 to broadcast to ([docs/configuration.md](docs/configuration.md)).
 
 ```console
-$ borg -wallet http://127.0.0.1:3321 \
+$ borg -wallet json+http://127.0.0.1:3321 \
     -hosts https://host-a.example.com,https://host-b.example.com \
     -chain woc:main -header-url woc:main -settle rpc:https://node.example.com/ init
 $ borg hall new example        # give the BORG_HALLS line it prints to your hosts

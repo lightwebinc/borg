@@ -79,8 +79,10 @@ home's `borg.json` ([configuration.md](configuration.md)). A home needs:
 - a header source (`-header-url`), a chain view (`-chain`) and one or more
   nodes to broadcast to (`-settle rpc:URL`).
 
-None of them has a default: a default would send an organization's
-records to a server nobody chose. Every proof is checked against the
+The hosts, the header source, the chain view and the nodes have no
+default: a default would send an organization's records to a server
+nobody chose. The wallet defaults to `http://localhost:3321`, `-min` to
+2, `-timeout` to 30 s and `-fee-amount` to 2000. Every proof is checked against the
 headers, and every header against its proof of work.
 
 The spend source must keep spent outputs for at least 1,008 blocks (the

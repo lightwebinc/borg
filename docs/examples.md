@@ -238,5 +238,5 @@ $ docker run --rm --network host -v borg-home:/home/nonroot/.borg \
 | 3 | incomplete: sent and not yet seen back, or not yet taken by the network; run `borg confirm` after the next block |
 
 ```console
-$ borg confirm || [ $? -ne 3 ]      # from a timer: a wait is not a failure
+$ borg confirm || [ $? -eq 3 ]      # from a timer: exit 3 (a wait) passes, 1 and 2 fail
 ```
