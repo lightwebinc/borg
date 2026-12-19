@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"flag"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -402,6 +404,20 @@ func TestUsage(t *testing.T) {
 	r.want(exitUsage, "no home", "org", "show")
 	r.want(exitUsage, "unknown command", "frob")
 	r.want(0, "borg dev", "version")
+}
+
+// TestUsageNamesEveryGlobalFlag: borg -h lists every global flag the
+// command line binds, so none is left for a reader to find in the code.
+func TestUsageNamesEveryGlobalFlag(t *testing.T) {
+	var s settings
+	fs := flag.NewFlagSet("borg", flag.ContinueOnError)
+	s.bind(fs)
+	fs.Bool("v", false, "")
+	fs.VisitAll(func(f *flag.Flag) {
+		if !regexp.MustCompile(`(?m)^  -` + regexp.QuoteMeta(f.Name) + `( |$)`).MatchString(usageText) {
+			t.Errorf("borg -h does not name -%s", f.Name)
+		}
+	})
 }
 
 // TestUnsentIsIncomplete: a node that has not seen a fee coin's parent yet
