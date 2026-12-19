@@ -10,9 +10,20 @@ until 1.0, a minor release may change the configuration.
   about 30 days, as the spec says tooling does; it wrote 0, so every group
   had no limit and a sender (beefcat, borg's reader) would seal to an old
   epoch's key forever. `-rotate-every BLOCKS` sets another (0 for none), and
-  `group rotate -rotate-every` changes it on a group that exists. Existing
-  groups keep their value; `org show` now gives each group's limit and, for
-  one with none, how to set one.
+  `group rotate -rotate-every` changes it on a group that exists (`-all`
+  leaves the index group's alone). Existing groups keep their value;
+  `org show` now gives each group's limit and the epoch's age, says how to
+  set one when there is none, and alerts when an epoch is within a tenth of
+  its limit or past it. What the default means for operators: a group whose
+  members do not change stops taking senders about 30 days after its last
+  epoch began, until it is rotated; and senders read mined tokens only, so
+  a new group is sealed to from its token's block, and after a rotation
+  they seal to the epoch before it until that block.
+- `group create` refuses the name `index`: a principal chain finds its
+  index group by that name.
+- `reader.ErrEpochAge` is wrapped with which case it is: past the limit
+  (with the epoch's age), begun before a root step the read does not walk,
+  or begun above the header tip. `errors.Is` still matches.
 - docs/configuration.md: `-rotate-on-join` is on by default, and
   `-rotate-every` is in blocks.
 

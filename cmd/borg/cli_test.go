@@ -28,6 +28,7 @@ import (
 	"github.com/lightwebinc/borg/internal/engine2"
 	"github.com/lightwebinc/borg/internal/readertest"
 	"github.com/lightwebinc/borg/internal/state2"
+	"github.com/lightwebinc/borg/principalchain"
 )
 
 // world is a local chain and its hosts: every broadcast mined in a block
@@ -549,8 +550,9 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 
 // TestRotateEvery: a new group's record carries the epoch age limit of
 // 4,320 blocks unless -rotate-every says otherwise (0 for none), the value
-// carries across epochs, and group rotate -rotate-every changes it; each is
-// read back from the hosts by org show.
+// carries across epochs (rotate-on-join, rotate, replace), group rotate
+// -rotate-every changes it, and org show warns as an epoch nears or passes
+// its limit; each is read back from the hosts by org show.
 func TestRotateEvery(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
@@ -560,40 +562,71 @@ func TestRotateEvery(t *testing.T) {
 	r.must("group", "create", "none", "-member", key(3), "-rotate-every", "0")
 	r.want(exitUsage, "0 to 4294967295", "group", "create", "big", "-rotate-every", "4294967296")
 	r.want(exitUsage, "0 to 4294967295", "group", "rotate", "dflt", "-rotate-every", "-1")
-	line := func(o, name string) string {
-		for l := range strings.SplitSeq(o, "\n") {
-			if strings.HasPrefix(l, "group ") && strings.Contains(l, " "+name+" epoch ") {
-				return l
+	r.want(exitUsage, "reserved", "group", "create", principalchain.IndexGroupName)
+	show := func(want map[string]string) string {
+		t.Helper()
+		o := r.must("org", "show")
+		for name, w := range want {
+			var l string
+			for x := range strings.SplitSeq(o, "\n") {
+				if strings.HasPrefix(x, "group ") && strings.Contains(x, " "+name+" epoch ") {
+					l = x
+				}
+			}
+			if !strings.Contains(l, w) {
+				t.Fatalf("%s: %q, want %q\n%s", name, l, w, o)
 			}
 		}
-		t.Fatalf("no group %s in\n%s", name, o)
-		return ""
+		return o
 	}
-	o := r.must("org", "show")
-	for name, want := range map[string]string{"dflt": "epoch 0, 1 members, epoch age limit 4320 blocks",
+	o := show(map[string]string{"dflt": "epoch 0, 1 members, epoch age limit 4320 blocks, the epoch ",
 		"short": "epoch 0, 1 members, epoch age limit 144 blocks",
-		"none":  "epoch 0, 1 members, no epoch age limit; set one with borg group rotate "} {
-		if l := line(o, name); !strings.Contains(l, want) {
-			t.Fatalf("%s: %q, want %q", name, l, want)
-		}
+		"none":  "epoch 0, 1 members, no epoch age limit; set one with borg group rotate "})
+	if strings.Contains(o, "ALERT") {
+		t.Fatalf("an alert on fresh groups:\n%s", o)
 	}
-	// A new epoch keeps the value; a rotation with the flag changes it.
-	r.must("org", "add", key(4), "-group", "dflt")
+	// A new epoch keeps the value: rotate-on-join (org add), a rotation,
+	// and a replace (from the record before the tip); a rotation with the
+	// flag changes it.
+	r.must("org", "add", key(4), "-group", "short")
 	r.must("group", "rotate", "short")
+	r.must("group", "replace", "short")
 	r.must("group", "rotate", "none", "-rotate-every", "4320")
-	o = r.must("org", "show")
-	for name, want := range map[string]string{"dflt": "epoch 1, 2 members, epoch age limit 4320 blocks",
-		"short": "epoch 1, 1 members, epoch age limit 144 blocks",
-		"none":  "epoch 1, 1 members, epoch age limit 4320 blocks"} {
-		if l := line(o, name); !strings.Contains(l, want) {
-			t.Fatalf("%s: %q, want %q", name, l, want)
-		}
+	show(map[string]string{"dflt": "epoch 0, 1 members, epoch age limit 4320 blocks",
+		"short": "epoch 3, 2 members, epoch age limit 144 blocks",
+		"none":  "epoch 1, 1 members, epoch age limit 4320 blocks"})
+	// Within a tenth of the limit: rotation due; past it: overdue.
+	r.must("group", "rotate", "short", "-rotate-every", "20")
+	r.x.blocks(17)
+	if o := r.must("org", "show"); !strings.Contains(o, "ALERT    rotation due: group ") || !strings.Contains(o, "(short) epoch 4 is 18 blocks old, its age limit is 20: senders refuse it in 2 blocks") {
+		t.Fatalf("no rotation due:\n%s", o)
+	}
+	r.x.blocks(2)
+	if o := r.must("org", "show"); !strings.Contains(o, "ALERT    rotation overdue: group ") || !strings.Contains(o, "(short) epoch 4 is 21 blocks old, past its age limit of 20") {
+		t.Fatalf("no rotation overdue:\n%s", o)
 	}
 	r.must("group", "rotate", "-all", "-rotate-every", "0")
 	o = r.must("org", "show")
 	for _, name := range []string{"dflt", "short", "none"} {
-		if l := line(o, name); !strings.Contains(l, "epoch 2,") || !strings.Contains(l, "no epoch age limit") {
-			t.Fatalf("%s after rotate -all -rotate-every 0: %q", name, l)
+		if !strings.Contains(o, " "+name+" epoch ") || strings.Contains(o, "ALERT") {
+			t.Fatalf("after rotate -all -rotate-every 0:\n%s", o)
 		}
+	}
+	if strings.Count(o, "no epoch age limit; set one") != 3 {
+		t.Fatalf("after rotate -all -rotate-every 0:\n%s", o)
+	}
+}
+
+// TestRotateEveryIndexGroup: group rotate -all -rotate-every leaves the
+// index group's age limit alone (none, by design); naming the group sets it.
+func TestRotateEveryIndexGroup(t *testing.T) {
+	v := uint64(4320)
+	idx := &borgrec.Group{Name: principalchain.IndexGroupName}
+	team := &borgrec.Group{Name: "team"}
+	if rotateEveryFor(true, idx, &v) != nil || rotateEveryFor(true, team, &v) != &v || rotateEveryFor(false, idx, &v) != &v {
+		t.Fatal("rotateEveryFor")
+	}
+	if rotateEveryFor(false, team, nil) != nil {
+		t.Fatal("rotateEveryFor without the flag")
 	}
 }

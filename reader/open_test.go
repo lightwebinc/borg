@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -204,6 +205,9 @@ func TestReceiving(t *testing.T) {
 		if !errors.Is(err, c.err) || (err == nil && got.Began != began) || (err != nil && got != nil) {
 			t.Fatalf("tip %d: %v %+v", c.tip, err, got)
 		}
+		if err != nil && !strings.Contains(err.Error(), "11 blocks old, past its limit of 10") {
+			t.Fatalf("tip %d: %v", c.tip, err)
+		}
 	}
 }
 
@@ -258,7 +262,7 @@ func TestReceivingAgeUnread(t *testing.T) {
 	a.Step(readertest.Dev, []borgrec.Entry{e0}, nil)
 	a.RootStep(nil, nil)
 	o := f.read(t, f.reader())
-	if _, err := o.Receiving(ctx, id); !errors.Is(err, reader.ErrEpochAge) {
+	if _, err := o.Receiving(ctx, id); !errors.Is(err, reader.ErrEpochAge) || !strings.Contains(err.Error(), "before a root step") {
 		t.Fatalf("got %v", err)
 	}
 }
