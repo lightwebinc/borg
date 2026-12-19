@@ -14,13 +14,21 @@ until 1.0, a minor release may change the configuration.
   `custody-missing` for every group the command made. Groups made before
   take it at their next epoch. `group list` marks it. `reader.Org.Roots`
   gives the root keys the spine has had.
+- `group replace` after a handover, when the replaced record began an
+  epoch, failed (exit 2): its second record started from members that
+  still held the old root's custody key.
+- A change that would make a group of more than 1,024 members, the custody
+  key included, is refused before any carrier is published.
 - A group of more than 16 members is wrapped in as many wrap records as it
   takes (16 wraps each). It was one record, so `group create` or a new
   epoch of a group that large failed.
 - `borg org due [-within DUR] [-apply]`: the grants on the roll that have
   expired, read from their reveal or, in an opaque organization, through
   the root's wallet as their issuer; `-apply` takes each member whose
-  grants have all expired out of every group and off the roll. An opaque
+  grants have all expired out of every group and off the roll, and puts an
+  expired device out as `device out` does. A grant is due at its expiry
+  plus readers' 300-second skew; a roll entry no host answers stops the
+  run (exit 3), so a member is never removed on a partial roll. An opaque
   organization's readers cannot see an expiry, so an expired grant counted
   until someone removed it by hand; the version 1 command had this and
   version 2 did not.

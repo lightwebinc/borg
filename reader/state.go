@@ -20,15 +20,24 @@ const Skew = 300 * time.Second
 // (borgrec.Carrier.Counts). Nil when no host answers one that does: a
 // missing carrier only narrows what the reader grants.
 func (o *Org) Carrier(ctx context.Context, k borgrec.SetKind, e borgrec.Entry) *borgrec.Carrier {
+	c, _ := o.CarrierAnswered(ctx, k, e)
+	return c
+}
+
+// CarrierAnswered is Carrier, and whether a host answered a carrier that
+// verifies: answered with a nil carrier is one that does not count for
+// the entry (ineffective); not answered is one nobody has shown, which
+// may count.
+func (o *Org) CarrierAnswered(ctx context.Context, k borgrec.SetKind, e borgrec.Entry) (*borgrec.Carrier, bool) {
 	r := o.r
 	r.mu.Lock()
 	c, ok := r.carriers[e.Commitment]
 	r.mu.Unlock()
 	if ok {
 		if c.Counts(k, e, o.Hall, o.Origin) {
-			return c
+			return c, true
 		}
-		return nil
+		return nil, true
 	}
 	for _, h := range r.Hosts {
 		tx, err := h.Carrier(ctx, o.Hall, o.Origin, e.Commitment)
@@ -48,11 +57,11 @@ func (o *Org) Carrier(ctx context.Context, k borgrec.SetKind, e borgrec.Entry) *
 		r.carriers[e.Commitment] = c
 		r.mu.Unlock()
 		if c.Counts(k, e, o.Hall, o.Origin) {
-			return c
+			return c, true
 		}
-		return nil
+		return nil, true
 	}
-	return nil
+	return nil, false
 }
 
 // entries is the current entries of set k after the tip, ascending by

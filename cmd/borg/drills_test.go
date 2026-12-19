@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/index"
 	"github.com/lightwebinc/borg/internal/state2"
 )
 
@@ -371,4 +373,69 @@ func TestOrgDueTransparent(t *testing.T) {
 	r.must("org", "due", "-apply")
 	hasNot(t, r.must("group", "list"), key(3))
 	has(t, r.show(), "roll     0 grants")
+}
+
+// TestGroupReplaceAfterHandover: a replace whose removed record began an
+// epoch takes two records; after a handover both swap the old root's
+// custody key for the new one's.
+func TestGroupReplaceAfterHandover(t *testing.T) {
+	r := setup(t, true)
+	r.must("org", "add", key(4), "-group", "vault")
+	r.must("org", "handover", "-to-wallet", "w:8")
+	r.must("group", "replace", "vault")
+	o := r.must("group", "list")
+	has(t, o, custodyOf(t, 8), key(3))
+	hasNot(t, o, custodyOf(t, 1))
+}
+
+// TestOrgDueCarrierMissing: a roll entry whose grant carrier no host
+// answers may be a current grant, so org due stops, exit 3 naming the
+// entry, and removes nobody, the expired member included.
+func TestOrgDueCarrierMissing(t *testing.T) {
+	r := setup(t, false)
+	skew := clock(t)
+	r.must("org", "add", key(4), "-group", "vault", "-expiry", "1h")
+	skew.Store(int64(2 * time.Hour))
+	_, carriers := r.x.w.Held()
+	var hidden [32]byte
+	for _, tx := range carriers {
+		c, err := index.ReadCarrier(tx)
+		if err == nil && c.Grant != nil && hex.EncodeToString(c.Grant.Subject) == key(3) {
+			hidden = borgrec.Txid(tx)
+		}
+	}
+	if hidden == ([32]byte{}) {
+		t.Fatal("no grant of key 3")
+	}
+	r.x.w.HideCarrier(hidden)
+	r.x.sync()
+	r.want(exitIncomplete, fmt.Sprintf("%x", hidden), "org", "due", "-apply")
+	has(t, r.must("group", "list"), key(3), key(4))
+}
+
+// TestOrgDueDeviceOut: an expired device grant puts the device out as
+// device out does: no longer a signer, in no group, off the roll.
+func TestOrgDueDeviceOut(t *testing.T) {
+	r := setup(t, true)
+	skew := clock(t)
+	r.must("device", "pair", key(5), "-group", "vault", "-expiry", "1h")
+	has(t, r.show(), "signer   "+key(5))
+	skew.Store(int64(2 * time.Hour))
+	r.must("org", "due", "-apply")
+	o := r.show()
+	hasNot(t, o, "signer   ")
+	has(t, o, "quorum   0", "roll     1 grants")
+	hasNot(t, r.must("group", "list"), key(5))
+}
+
+// TestOrgDueSkew: a grant is not due until readers stop counting it, its
+// expiry plus the reader's clock skew.
+func TestOrgDueSkew(t *testing.T) {
+	r := setup(t, false)
+	skew := clock(t)
+	r.must("org", "add", key(4), "-group", "vault", "-expiry", "1h")
+	skew.Store(int64(time.Hour + 2*time.Minute))
+	has(t, r.must("org", "due"), "nothing due")
+	skew.Store(int64(time.Hour + 6*time.Minute))
+	has(t, r.must("org", "due"), "expired  "+key(4))
 }

@@ -122,6 +122,8 @@ type op struct {
 	commits    [][32]byte
 	lastGroup  *borgrec.Group
 	lastCommit [32]byte
+	// lastMembers are lastGroup's members, as epoch made them.
+	lastMembers [][]byte
 }
 
 // begin reads the home's organization in the hall, and refuses while a
@@ -434,6 +436,9 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 		return err
 	}
 	members := sortKeys(gc.members)
+	if len(members) > borgrec.MaxMembers {
+		return refused("group %x: %d members with the root's custody key, over the %d a group holds", gc.id, len(members), borgrec.MaxMembers)
+	}
 	// One wrap record carries at most borgrec.MaxEntries wraps: the members,
 	// in ascending order, go in as many records as that takes.
 	var wraps [][32]byte
@@ -487,7 +492,7 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 	o.lists.Put(borgrec.SetGroups, ent)
 	o.commits = append(o.commits, cr.Commitment)
 	gc.result = g
-	o.lastGroup, o.lastCommit = g, cr.Commitment
+	o.lastGroup, o.lastCommit, o.lastMembers = g, cr.Commitment, members
 	o.notes = append(o.notes, fmt.Sprintf("group    %x %s epoch %d, %d members", gc.id, gc.name, epoch, len(members)))
 	return nil
 }
@@ -965,11 +970,18 @@ type dueGrant struct {
 // grantExpiries reads the expiry of every grant on the roll: from its
 // reveal, else through the root's wallet as the grant's issuer (an opaque
 // organization's grants). A grant another key issued without a reveal has
-// an expiry the root cannot read.
-func (o *op) grantExpiries(ctx context.Context) []dueGrant {
+// an expiry the root cannot read. An entry whose carrier no host answers
+// may be a grant that is current, so it makes the read incomplete; one
+// whose carrier answered and does not count is skipped.
+func (o *op) grantExpiries(ctx context.Context) ([]dueGrant, error) {
 	var out []dueGrant
+	var missing []string
 	for _, en := range o.org.Sets.State[borgrec.SetRoll].Entries() {
-		c := o.org.Carrier(ctx, borgrec.SetRoll, en)
+		c, answered := o.org.CarrierAnswered(ctx, borgrec.SetRoll, en)
+		if !answered {
+			missing = append(missing, fmt.Sprintf("%x", en.Commitment))
+			continue
+		}
 		if c == nil || c.Grant == nil {
 			continue
 		}
@@ -986,7 +998,10 @@ func (o *op) grantExpiries(ctx context.Context) []dueGrant {
 		}
 		out = append(out, d)
 	}
-	return out
+	if len(missing) > 0 {
+		return nil, incomplete("no host answers the grant carrier of roll entries %s: run again when the hosts have them", strings.Join(missing, ", "))
+	}
+	return out, nil
 }
 
 // cmdOrgDue lists the grants on the roll that have expired, or expire
@@ -1009,7 +1024,10 @@ func cmdOrgDue(ctx context.Context, g *global, args []string) error {
 	}
 	return change(ctx, g, func(ctx context.Context, o *op) (*borgrec.Org, *transaction.Transaction, *transaction.Transaction, error) {
 		now := o.e.now()
-		grants := o.grantExpiries(ctx)
+		grants, err := o.grantExpiries(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		current := map[string]bool{} // subjects holding a grant not expired
 		var expired []dueGrant
 		for _, d := range grants {
@@ -1017,7 +1035,7 @@ func cmdOrgDue(ctx context.Context, g *global, args []string) error {
 			case !d.known:
 				g.out("unknown  %x: the expiry of a grant %x issued cannot be read by the root", d.subject, d.issuer)
 				current[string(d.subject)] = true
-			case !d.expiry.After(now):
+			case !now.Before(d.expiry.Add(reader.Skew)): // as readers count it
 				g.out("expired  %x %s", d.subject, d.expiry.Format(borgrec.ExpiryLayout))
 				expired = append(expired, d)
 			default:
@@ -1067,7 +1085,28 @@ func cmdOrgDue(ctx context.Context, g *global, args []string) error {
 				return nil, nil, nil, err
 			}
 		}
-		return o.next(ctx)
+		rec, tip, anchor, err := o.next(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		// an expired device is out as device out puts it: no longer a signer
+		var keep []borgrec.Signer
+		for _, s := range rec.Signers {
+			if holdsKey(gone, s.Key) {
+				o.notes = append(o.notes, fmt.Sprintf("device   %x out (expired)", s.Key))
+			} else {
+				keep = append(keep, s)
+			}
+		}
+		if len(keep) != len(rec.Signers) {
+			rec.Signers = keep
+			if len(keep) == 0 {
+				rec.Quorum = 0
+			} else {
+				rec.Quorum = 1
+			}
+		}
+		return rec, tip, anchor, nil
 	})
 }
 
