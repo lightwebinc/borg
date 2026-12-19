@@ -488,6 +488,9 @@ func cmdGroupReplace(ctx context.Context, g *global, args []string) error {
 		if len(after) == 0 {
 			after = st.Members
 		}
+		if after, err = o.withCustody(after); err != nil {
+			return nil, nil, nil, err
+		}
 		want := map[string]bool{}
 		var add, remove [][]byte
 		for _, m := range after {
@@ -507,7 +510,8 @@ func cmdGroupReplace(ctx context.Context, g *global, args []string) error {
 			return nil, nil, nil, err
 		}
 		if o.lastGroup.Epoch <= removed.Record.Epoch {
-			if err := o.epoch(ctx, group{id: id, members: after, from: o.lastGroup, fromCommit: o.lastCommit}); err != nil {
+			// from the first record's members: it swapped the custody keys
+			if err := o.epoch(ctx, group{id: id, members: o.lastMembers, from: o.lastGroup, fromCommit: o.lastCommit}); err != nil {
 				return nil, nil, nil, err
 			}
 		}

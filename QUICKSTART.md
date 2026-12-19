@@ -103,34 +103,37 @@ back from both hosts and checks every answer against the chain's headers.
 ```console
 $ docker compose exec org borg group create engineering -member $ALICE
 grant    03…
-group    5be0… engineering epoch 0, 1 members
+group    5be0… engineering epoch 0, 2 members
 $ docker compose exec org borg org add $BOB -group engineering
 grant    02…
-group    5be0… engineering epoch 1, 2 members
+group    5be0… engineering epoch 1, 3 members
 $ docker compose exec org borg group list
 5be0… engineering epoch 1
   02…
+  02… custody
   03…
 ```
 
 Each change is one token signed by the root's wallet. Adding Bob begins
-epoch 1: a fresh group key, wrapped to Alice and to Bob.
+epoch 1: a fresh group key, wrapped to Alice, to Bob and to the root's
+custody key, which the tooling keeps in every group.
 
 ### 6. A member removed
 
 ```console
 $ docker compose exec org borg org remove $BOB
-group    5be0… engineering epoch 2, 1 members
+group    5be0… engineering epoch 2, 2 members
 revoke   02…
 $ docker compose exec org borg group list
 5be0… engineering epoch 2
+  02… custody
   03…
 ```
 
 Without `-group`, `org remove` takes Bob out of every group and off the
-roll. The output shows `engineering epoch 2, 1 members`: epoch 2's key is
-wrapped to Alice only, so what the group keeps from now on is sealed to a
-key Bob was never given. (An application such as bsecret shows the refusal
+roll. The output shows `engineering epoch 2, 2 members`: epoch 2's key is
+wrapped to Alice and the custody key only, so what the group keeps from
+now on is sealed to a key Bob was never given. (An application such as bsecret shows the refusal
 itself: its quickstart serves a secret to a member and refuses a stranger.)
 
 ### 7. Lose the home, keep the organization
