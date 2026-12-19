@@ -82,9 +82,10 @@ jobs:
       - name: the codec package packs
         run: npm pack --dry-run
 
-  # QUICKSTART.md, run as written (scripts/quickstart-check.sh), on this
-  # repository's images and the reference overlay host: what a newcomer
-  # runs. It once stayed red unnoticed.
+  # QUICKSTART.md, run as written (scripts/quickstart-check.sh): the compose
+  # project builds the chain and one wallet per person from this checkout
+  # and pulls the overlay-engine host image, as a newcomer does. It once
+  # stayed red unnoticed.
   quickstart:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -92,10 +93,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: images
-        run: |
-          make docker-build
-          make docker-build-host REFERENCE_HOST_IMAGE=${{ vars.REFERENCE_HOST_IMAGE || 'ghcr.io/lightwebinc/overlay-blueprints:0.5.0' }}
       - name: the quickstart, as written
         run: make quickstart-check
 

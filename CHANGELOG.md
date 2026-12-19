@@ -3,6 +3,19 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Changed
+- The quickstart is version 2: a compose project with a stand-in chain
+  (devchain, with its journal), two hosts on the `overlay-engine` image
+  pinned by digest, and one BRC-100 wallet (bfinger's walletd) per person,
+  paid by `devchain fund`. QUICKSTART.md and `scripts/quickstart-check.sh`
+  walk the same steps: an organization, a group, a member added and
+  removed, and the organization found again from the wallet alone. The
+  quickstart no longer needs the TypeScript host image.
+- bcommon v0.56.0 and devkit v0.3.0, in Go and in the host's vendored
+  TypeScript library: the devchain serves chaintracks v2 and `devchain fund`.
+
 ## 0.14.0 - 2026-12-19
 
 ### Added

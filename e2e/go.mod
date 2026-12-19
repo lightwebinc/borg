@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/bsv-blockchain/go-sdk v1.7.12
-	github.com/lightwebinc/bcommon v0.55.0
+	github.com/lightwebinc/bcommon v0.56.0
 	github.com/lightwebinc/borg v0.13.0
 	github.com/lightwebinc/overlay-engine v0.32.2
 )
