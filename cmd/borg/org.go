@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,11 +19,18 @@ import (
 
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/internal/engine2"
+	"github.com/lightwebinc/borg/principalchain"
 	"github.com/lightwebinc/borg/reader"
 )
 
 // defaultExpiry is how long a grant runs when -expiry is not given.
 const defaultExpiry = 365 * 24 * time.Hour
+
+// defaultRotateEvery is the epoch age limit, in blocks, a new group gets
+// when -rotate-every is not given: about 30 days (spec, group key 16). A
+// sender stops sealing to an epoch older than this, so a group's key
+// ages out even when no member leaves.
+const defaultRotateEvery = 4320
 
 // closeWord is what close -confirm takes.
 const closeWord = "CLOSE"
@@ -376,6 +384,9 @@ type group struct {
 	members      [][]byte // after the change
 	add, remove  [][]byte
 	rotateOnJoin bool
+	// rotateEvery, when set, is the epoch age limit the record carries;
+	// nil keeps the predecessor's (defaultRotateEvery for a new group).
+	rotateEvery *uint64
 	// from, when set, is the record the new one follows in place of the
 	// line's tip (a group replace), and fromCommit its commitment.
 	from       *borgrec.Group
@@ -395,7 +406,7 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 	}
 	var epoch, seq uint64
 	var prev [32]byte
-	rotateEvery := uint64(0)
+	rotateEvery := uint64(defaultRotateEvery)
 	var t *borgrec.Group
 	if gc.st != nil {
 		t, prev = gc.st.Tip, gc.st.Line[len(gc.st.Line)-1].Commitment
@@ -406,6 +417,9 @@ func (o *op) epoch(ctx context.Context, gc group) error {
 	if t != nil {
 		epoch, seq = t.Epoch+1, t.Seq+1
 		gc.name, gc.rotateOnJoin, rotateEvery = t.Name, t.RotateOnJoin, t.RotateEvery
+	}
+	if gc.rotateEvery != nil {
+		rotateEvery = *gc.rotateEvery
 	}
 	if epoch > 1<<32-1 {
 		return refused("group %x: no epoch left", gc.id)
@@ -638,7 +652,7 @@ func cmdOrgShow(ctx context.Context, g *global, args []string) error {
 			g.out("group    %x unreadable: %v", id, err)
 			continue
 		}
-		g.out("group    %x %s epoch %d, %d members", id, st.Tip.Name, st.Tip.Epoch, len(st.Members))
+		g.out("group    %x %s epoch %d, %d members, %s", id, st.Tip.Name, st.Tip.Epoch, len(st.Members), ageLimit(org, id, st.Tip))
 	}
 	for _, a := range alerts(ctx, e, org) {
 		g.out("ALERT    %s", a)
@@ -649,9 +663,80 @@ func cmdOrgShow(ctx context.Context, g *global, args []string) error {
 	return nil
 }
 
+// ageLimit says a group's epoch age limit and how old its current epoch
+// is, or how to set a limit when it has none. The index group has none by
+// design: only its members seal to it.
+func ageLimit(org *reader.Org, id [borgrec.GroupIDLen]byte, t *borgrec.Group) string {
+	switch {
+	case t.RotateEvery > 0:
+		if age, ok := epochAge(org, id, t); ok {
+			return fmt.Sprintf("epoch age limit %d blocks, the epoch %d blocks old", t.RotateEvery, age)
+		}
+		return fmt.Sprintf("epoch age limit %d blocks", t.RotateEvery)
+	case t.Name == principalchain.IndexGroupName:
+		return "no epoch age limit"
+	}
+	return fmt.Sprintf("no epoch age limit; set one with borg group rotate %x -rotate-every %d", id, defaultRotateEvery)
+}
+
+// epochAge is how many blocks ago the token that began the group's current
+// epoch was mined, by the reader's header tip; ok is false when that token
+// is not on the path the read walked (it came before a handover or a
+// recovery).
+func epochAge(org *reader.Org, id [borgrec.GroupIDLen]byte, t *borgrec.Group) (uint32, bool) {
+	began, ok := org.Began(id, t.Epoch)
+	if !ok || org.TipHeight < began {
+		return 0, false
+	}
+	return org.TipHeight - began, true
+}
+
+// ageAlert is the alert for a group whose current epoch is past its age
+// limit, or within a tenth of it: senders refuse an epoch past the limit,
+// and a group whose members do not change never begins another by itself.
+func ageAlert(org *reader.Org, id [borgrec.GroupIDLen]byte, t *borgrec.Group) string {
+	if t.RotateEvery == 0 {
+		return ""
+	}
+	age, ok := epochAge(org, id, t)
+	if !ok {
+		return ""
+	}
+	switch left := int64(t.RotateEvery) - int64(age); {
+	case left < 0:
+		return fmt.Sprintf("rotation overdue: group %x (%s) epoch %d is %d blocks old, past its age limit of %d: senders refuse it; run borg group rotate %x",
+			id, t.Name, t.Epoch, age, t.RotateEvery, id)
+	case uint64(left) <= t.RotateEvery/10:
+		return fmt.Sprintf("rotation due: group %x (%s) epoch %d is %d blocks old, its age limit is %d: senders refuse it in %d blocks; run borg group rotate %x",
+			id, t.Name, t.Epoch, age, t.RotateEvery, left, id)
+	}
+	return ""
+}
+
+// rotateEveryFlag is -rotate-every: an epoch age limit in blocks, 0 for
+// none, within what the group record carries.
+type rotateEveryFlag struct{ v *uint64 }
+
+func (f *rotateEveryFlag) String() string {
+	if f.v == nil {
+		return ""
+	}
+	return strconv.FormatUint(*f.v, 10)
+}
+
+func (f *rotateEveryFlag) Set(s string) error {
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || n > borgrec.MaxEpoch {
+		return fmt.Errorf("blocks: 0 to %d", uint64(borgrec.MaxEpoch))
+	}
+	f.v = &n
+	return nil
+}
+
 // alerts are what an operator must act on: a halt, a root token that is
-// not this wallet's, and groups whose current epoch an older root began
-// (after a handover or a recovery, until every group is rotated).
+// not this wallet's, groups whose current epoch an older root began (after
+// a handover or a recovery, until every group is rotated), and groups
+// whose current epoch is near or past its age limit.
 func alerts(ctx context.Context, e *env, org *reader.Org) []string {
 	var out []string
 	t := org.Walk.TipOrg
@@ -664,8 +749,13 @@ func alerts(ctx context.Context, e *env, org *reader.Org) []string {
 	ids, _ := org.GroupIDs()
 	for _, id := range ids {
 		st, err := org.Group(ctx, id)
-		if err == nil && !bytes.Equal(st.Tip.Issuer, t.Org) {
+		if err != nil {
+			continue
+		}
+		if !bytes.Equal(st.Tip.Issuer, t.Org) {
 			out = append(out, fmt.Sprintf("rotation due: group %x epoch %d was begun by %x, not the root; run borg group rotate -all", id, st.Tip.Epoch, st.Tip.Issuer))
+		} else if a := ageAlert(org, id, st.Tip); a != "" {
+			out = append(out, a)
 		}
 	}
 	return out
@@ -799,16 +889,21 @@ func cmdGroupCreate(ctx context.Context, g *global, args []string) error {
 	var members strs
 	fs.Var(&members, "member", "a member's key (repeat)")
 	rotate := fs.Bool("rotate-on-join", true, "adding a member begins an epoch")
+	every := rotateEveryFlag{}
+	fs.Var(&every, "rotate-every", "the epoch age limit in blocks, 0 for none (default 4320, about 30 days)")
 	exp := fs.Duration("expiry", defaultExpiry, "how long each new grant runs")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 || *exp <= 0 {
-		return usage("group create <name> [-member KEY]...")
+		return usage("group create <name> [-member KEY]... [-rotate-every BLOCKS]")
 	}
 	if pos[0] == "" || len(pos[0]) > borgrec.MaxName {
 		return usage("group name %q: 1 to %d bytes", pos[0], borgrec.MaxName)
+	}
+	if pos[0] == principalchain.IndexGroupName {
+		return usage("group name %q is reserved: a principal chain finds its index group by that name", pos[0])
 	}
 	keys, err := parseKeys(members)
 	if err != nil {
@@ -822,7 +917,7 @@ func cmdGroupCreate(ctx context.Context, g *global, args []string) error {
 		if err := o.grantMissing(ctx, keys, *exp); err != nil {
 			return nil, nil, nil, err
 		}
-		if err := o.epoch(ctx, group{id: id, name: pos[0], members: keys, add: keys, rotateOnJoin: *rotate}); err != nil {
+		if err := o.epoch(ctx, group{id: id, name: pos[0], members: keys, add: keys, rotateOnJoin: *rotate, rotateEvery: every.v}); err != nil {
 			return nil, nil, nil, err
 		}
 		return o.next(ctx)
@@ -832,12 +927,14 @@ func cmdGroupCreate(ctx context.Context, g *global, args []string) error {
 func cmdGroupRotate(ctx context.Context, g *global, args []string) error {
 	fs := newFlags(g, "group rotate")
 	all := fs.Bool("all", false, "every group: after a handover or a recovery")
+	every := rotateEveryFlag{}
+	fs.Var(&every, "rotate-every", "set the epoch age limit in blocks, 0 for none (default: kept)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if (len(pos) != 1) == !*all {
-		return usage("group rotate <group> | group rotate -all")
+		return usage("group rotate (<group> | -all) [-rotate-every BLOCKS]")
 	}
 	return change(ctx, g, func(ctx context.Context, o *op) (*borgrec.Org, *transaction.Transaction, *transaction.Transaction, error) {
 		var ids [][borgrec.GroupIDLen]byte
@@ -857,7 +954,7 @@ func cmdGroupRotate(ctx context.Context, g *global, args []string) error {
 			if err != nil {
 				return nil, nil, nil, incomplete("group %x: %v", id, err)
 			}
-			if err := o.epoch(ctx, group{id: id, st: st, members: st.Members}); err != nil {
+			if err := o.epoch(ctx, group{id: id, st: st, members: st.Members, rotateEvery: rotateEveryFor(*all, st.Tip, every.v)}); err != nil {
 				return nil, nil, nil, err
 			}
 		}
@@ -867,6 +964,16 @@ func cmdGroupRotate(ctx context.Context, g *global, args []string) error {
 		}
 		return o.next(ctx)
 	})
+}
+
+// rotateEveryFor is the age limit group rotate writes: v as given, except
+// that -all leaves the index group's as it is (none, by design: only its
+// members seal to it).
+func rotateEveryFor(all bool, t *borgrec.Group, v *uint64) *uint64 {
+	if all && t.Name == principalchain.IndexGroupName {
+		return nil
+	}
+	return v
 }
 
 func cmdGroupList(ctx context.Context, g *global, args []string) error {

@@ -242,7 +242,9 @@ type Receiving struct {
 // tip. An epoch older than rotateEvery blocks, or one whose beginning is
 // not on the verified path (it began before a root step this read does not
 // walk; tooling rotates every group after a handover or recovery), is
-// ErrEpochAge.
+// ErrEpochAge, wrapped with which. The read admits mined tokens only: a
+// rotation not yet mined is not seen, and senders seal to the epoch before
+// it until its block.
 func (o *Org) Receiving(ctx context.Context, id [borgrec.GroupIDLen]byte) (*Receiving, error) {
 	st, err := o.Group(ctx, id)
 	if err != nil {
@@ -257,8 +259,16 @@ func (o *Org) Receiving(ctx context.Context, id [borgrec.GroupIDLen]byte) (*Rece
 	began, found := o.Began(id, tip.Epoch)
 	out.Began = began
 	if tip.RotateEvery > 0 {
-		if !found || o.TipHeight < out.Began || uint64(o.TipHeight-out.Began) > tip.RotateEvery {
-			return nil, ErrEpochAge
+		// The read admits mined tokens only, so an epoch whose token is
+		// not mined yet is not the tip here: senders seal to the one
+		// before it until the block.
+		switch {
+		case !found:
+			return nil, fmt.Errorf("%w: epoch %d began before a root step this read does not walk (a handover or a recovery); the group needs a rotation", ErrEpochAge, tip.Epoch)
+		case o.TipHeight < out.Began:
+			return nil, fmt.Errorf("%w: epoch %d began at height %d, above the header tip %d; try after the headers catch up", ErrEpochAge, tip.Epoch, out.Began, o.TipHeight)
+		case uint64(o.TipHeight-out.Began) > tip.RotateEvery:
+			return nil, fmt.Errorf("%w: epoch %d is %d blocks old, past its limit of %d; the group needs a rotation", ErrEpochAge, tip.Epoch, o.TipHeight-out.Began, tip.RotateEvery)
 		}
 	}
 	return out, nil
