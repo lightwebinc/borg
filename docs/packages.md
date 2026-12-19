@@ -5,7 +5,7 @@ so that another application can read borg's chains by borg's own code instead
 of a copy of it, and a third decides on a requester's behalf. Two more give a
 reader its hosts and its spend source over the network. Another,
 `module`, is the host module in Go, for a Go overlay host to mount
-([host.md](host.md), "The Go module");
+([host.md](host.md));
 [overlay-engine](https://github.com/lightwebinc/overlay-engine) mounts it
 as `borg`. Everything else stays under
 `internal/` and cannot be imported.
@@ -29,10 +29,10 @@ any tag.
 
 **`borgrec`**
 
-`borgrec` is version 2 of the contract, and `reader` and `enforce` build on
-it. `module` and the `borg` command still build on version 1
-(`internal/borgrec1`, with its reader and enforcement in
-`internal/reader1` and `internal/enforce1`) until each is replaced.
+`borgrec` is version 2 of the contract, and `reader`, `enforce`, `module`
+and the `borg` command build on it. The version 1 code left in the module
+(`internal/borgrec1`, `internal/reader1`, `internal/enforce1`) is internal
+and builds nothing a user runs: the `-v1` vectors and their tests.
 
 - The organization record: `Org`, `Signer`, `DecodeOrg`, `Org.Encode`,
   `Org.IsRoot`, `Org.IsRecovery`.

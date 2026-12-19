@@ -15,6 +15,30 @@ The host must run with no broadcaster, and must not enable an unordered
 synchronization of unspent outputs for `tm_borg_` topics. A host that
 missed part of a hall is given it by ordered replay (below).
 
+## Running the image
+
+The overlay-engine image, `ghcr.io/lightwebinc/overlay-engine:<version>`,
+is the host with the borg module compiled in. Run it by digest, with
+`OVERLAY_MODULES=borg`, one `tm_borg_` topic per hall, and the module's
+state directory under the image's volume:
+
+```sh
+docker volume create engine
+docker run -d --name engine -p 8280:8280 -v engine:/var/lib/overlay-engine \
+  -e OVERLAY_MODULES=borg \
+  -e OVERLAY_TOPICS=tm_borg_example_qzxkvbmwtr \
+  -e BORG_HALLS=example_qzxkvbmwtr \
+  -e BORG_STATE_DIR=/var/lib/overlay-engine/borg \
+  -e OVERLAY_CHAIN_TRACKER_URL=http://headers.example.com:8090 \
+  ghcr.io/lightwebinc/overlay-engine:<version>
+curl -s http://127.0.0.1:8280/readyz
+```
+
+The image's contract (its port, volume, healthcheck and the engine's own
+settings) is overlay-engine's
+[docs/container.md](https://github.com/lightwebinc/overlay-engine/blob/main/docs/container.md).
+[QUICKSTART.md](../QUICKSTART.md) runs two such hosts in a compose project.
+
 ## Configuration
 
 | Variable | Default | Meaning |
