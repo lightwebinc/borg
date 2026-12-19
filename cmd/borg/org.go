@@ -152,7 +152,13 @@ func readOrg(ctx context.Context, e *env, hall string, origin [borgrec.OriginLen
 	case errors.Is(err, reader.ErrNoOrg):
 		return nil, incomplete("the organization's first token is not yet seen mined: run borg confirm and try again")
 	case err != nil:
-		return nil, incomplete("read %s %x: %v", hall, origin, err)
+		// a read with no answer yet waits (3); evidence that refuses is
+		// refused (1), never a wait; anything else is local or transport
+		c, ok := readExit(err)
+		if !ok {
+			c = exitUsage
+		}
+		return nil, &exitError{c, fmt.Sprintf("read %s %x: %v", hall, origin, err)}
 	case org.Walk == nil || org.Walk.TipOrg == nil || org.Sets == nil:
 		return nil, incomplete("read %s %x: no verified state", hall, origin)
 	}

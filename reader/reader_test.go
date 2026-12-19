@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/borg/borgrec"
@@ -138,7 +139,7 @@ func TestHostAnswersOldTip(t *testing.T) {
 	f := newFixture(t)
 	f.W.Withhold(f.A.Tip())
 	o, err := f.reader().Read(ctx, f.A.Hall, f.A.Origin)
-	if !errors.Is(err, reader.ErrUnverified) || o.Status != borgrec.StatusUnverified {
+	if !errors.Is(err, reader.ErrUnverified) || !errors.Is(err, reader.ErrNotYet) || o.Status != borgrec.StatusUnverified {
 		t.Fatalf("got %s %v", o.Status, err)
 	}
 	f.W.SendTx = true // the spend source gives the bytes: live again
@@ -148,28 +149,48 @@ func TestHostAnswersOldTip(t *testing.T) {
 }
 
 // A spend source behind the reader's tip: 3 blocks is fresh, 4 is not.
-// Its blocks must be the reader's own.
+// Its blocks must be the reader's own. A source a few blocks behind
+// catches up (not yet); one more than NotYetBlocks behind is a source that
+// does not answer, so a stale source cannot keep a reader waiting; one on
+// another chain fails a check.
 func TestSpendSourceFreshness(t *testing.T) {
+	const ok, notYet, noAnswer, evidence = "ok", "not yet", "no answer", "evidence"
 	for _, c := range []struct {
 		lag  uint32
 		fork bool
-		ok   bool
-	}{{0, false, true}, {3, false, true}, {4, false, false}, {0, true, false}} {
+		want string
+	}{
+		{0, false, ok}, {3, false, ok}, {4, false, notYet}, {reader.NotYetBlocks, false, notYet},
+		{reader.NotYetBlocks + 1, false, noAnswer}, {0, true, evidence},
+	} {
 		t.Run(fmt.Sprintf("lag-%d-fork-%v", c.lag, c.fork), func(t *testing.T) {
 			f := newFixture(t)
 			f.W.Lag, f.W.Fork = c.lag, c.fork
 			o, err := f.reader().Read(ctx, f.A.Hall, f.A.Origin)
-			if c.ok != (err == nil) || (c.ok && o.Status != borgrec.StatusLive) {
+			if (c.want == ok) != (err == nil) || (c.want == ok && o.Status != borgrec.StatusLive) {
 				t.Fatalf("got %s %v", o.Status, err)
 			}
-			if !c.ok && !errors.Is(err, reader.ErrUnverified) {
+			if c.want == ok {
+				return
+			}
+			got := evidence
+			switch {
+			case !errors.Is(err, reader.ErrUnverified):
 				t.Fatalf("got %v", err)
+			case errors.Is(err, reader.ErrNotYet):
+				got = notYet
+			case errors.Is(err, reader.ErrNoAnswer):
+				got = noAnswer
+			}
+			if got != c.want {
+				t.Fatalf("%s, want %s: %v", got, c.want, err)
 			}
 		})
 	}
 	f := newFixture(t)
 	f.W.SpendErr = errors.New("down")
-	if _, err := f.reader().Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := f.reader().Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) ||
+		!errors.Is(err, reader.ErrNoAnswer) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("no spend source: %v", err)
 	}
 }
@@ -207,7 +228,7 @@ func TestRollbackRefused(t *testing.T) {
 	g.W.Tip = g.W.Height(g.A.Tip()) - 1
 	r2 := g.reader()
 	r2.Memory = r.Memory
-	if _, err := r2.Read(ctx, g.A.Hall, g.A.Origin); !errors.Is(err, reader.ErrRollback) {
+	if _, err := r2.Read(ctx, g.A.Hall, g.A.Origin); !errors.Is(err, reader.ErrRollback) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("got %v", err)
 	}
 	if h, _ := r.Memory.Held(f.A.Hall, f.A.Origin); h.Tip != f.A.Tip() {
@@ -237,7 +258,7 @@ func TestDescentForwardAndResume(t *testing.T) {
 func TestOriginSpenderOfAnotherOrg(t *testing.T) {
 	f := newFixture(t)
 	r := f.reader()
-	if _, err := r.Read(ctx, f.A.Hall, f.B.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := r.Read(ctx, f.A.Hall, f.B.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := r.Read(ctx, f.A.Hall, borgrec.Outpoint(v2.Label("nothing"), 0)); !errors.Is(err, reader.ErrNoOrg) {
@@ -361,7 +382,69 @@ func TestSpendBytesOfAnotherTx(t *testing.T) {
 	r := f.reader()
 	r.Spends = swapSpends{Spends: r.Spends, at: borgrec.Outpoint(borgrec.Txid(f.A.Tx[1]), borgrec.VoutToken), tx: parent}
 	f.W.Withhold(f.A.Tip())
-	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// withProof is tx with a Merkle path to a block at height that holds it
+// alone: the world's own form of proof, at a height of the caller's.
+func withProof(t *testing.T, tx *transaction.Transaction, height uint32) *transaction.Transaction {
+	t.Helper()
+	c, err := transaction.NewTransactionFromBytes(tx.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, yes := chainhash.Hash(borgrec.Txid(c)), true
+	c.MerklePath = transaction.NewMerklePath(height, [][]*transaction.PathElement{{{Offset: 0, Hash: &h, Txid: &yes}}})
+	return c
+}
+
+// A proof that does not verify against the reader's headers fails a check
+// and is no wait; a proof above the reader's header tip is: its headers
+// catch up.
+func TestBadProofIsNotAWait(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		height func(f fixture) uint32
+		notYet bool
+	}{
+		{"below-the-tip", func(f fixture) uint32 { return f.W.Height(f.A.Tip()) - 1 }, false},
+		{"above-the-tip", func(f fixture) uint32 { return f.W.Tip + 1 }, true},
+		{"at-the-bound", func(f fixture) uint32 { return f.W.Tip + reader.NotYetBlocks }, true},
+		// far above the tip: a hostile host's proof must not keep the
+		// reader waiting for ever
+		{"past-the-bound", func(f fixture) uint32 { return f.W.Tip + reader.NotYetBlocks + 1 }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			r := f.reader()
+			at := borgrec.Outpoint(borgrec.Txid(f.A.Tx[0]), borgrec.VoutToken)
+			r.Spends = swapSpends{Spends: r.Spends, at: at, tx: withProof(t, f.A.Tx[1], c.height(f))}
+			f.W.Withhold(f.A.Tip())
+			_, err := r.Read(ctx, f.A.Hall, f.A.Origin)
+			if !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) != c.notYet || errors.Is(err, reader.ErrNoAnswer) {
+				t.Fatalf("got %v, want not yet %v", err, c.notYet)
+			}
+		})
+	}
+}
+
+// failingHost fails every question by txid, as a host that is down.
+type failingHost struct{ reader.Host }
+
+func (failingHost) Transactions(context.Context, [][32]byte) ([]*transaction.Transaction, error) {
+	return nil, errors.New("connection refused")
+}
+
+// A host that does not answer is no answer (exit 2 in borg), not a wait.
+func TestHostDownIsNoAnswer(t *testing.T) {
+	f := newFixture(t)
+	r := f.reader()
+	r.Hosts = []reader.Host{failingHost{f.W.Host()}}
+	f.W.Withhold(f.A.Tip())
+	_, err := r.Read(ctx, f.A.Hall, f.A.Origin)
+	if !errors.Is(err, reader.ErrUnverified) || !errors.Is(err, reader.ErrNoAnswer) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -449,13 +532,13 @@ func TestMisattributedSpender(t *testing.T) {
 	f.A.RootStep([]borgrec.Entry{f.E["bind/alice"]}, nil)
 	r := f.reader()
 	r.Spends = misattributed{Spends: r.Spends, o: borgrec.Outpoint(borgrec.Txid(f.A.Tx[0]), borgrec.VoutAnchor), with: borgrec.Txid(f.A.Tx[1])}
-	if o, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || o.Status != borgrec.StatusUnverified {
+	if o, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) || o.Status != borgrec.StatusUnverified {
 		t.Fatalf("got %v", err)
 	}
 	// The origin itself, misattributed to a transaction that does not
 	// spend it.
 	r.Spends = misattributed{Spends: f.W.Spends(), o: f.A.Origin, with: borgrec.Txid(f.A.Tx[1])}
-	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) {
+	if _, err := r.Read(ctx, f.A.Hall, f.A.Origin); !errors.Is(err, reader.ErrUnverified) || errors.Is(err, reader.ErrNotYet) {
 		t.Fatalf("origin: %v", err)
 	}
 }

@@ -179,7 +179,8 @@ func (x *indexEnv) resend(ctx context.Context) (int, error) {
 // organization yet; ErrWaiting), is incomplete (exit 3), to run again
 // after the next block. Any other error keeps its own exit code, and the
 // waiting token is noted. note is resend's answer, the reason a token
-// still waits.
+// still waits. With nothing waiting, err keeps its own code too, and a
+// read with no answer yet (reader.ErrNotYet) is exit 3 by readExit.
 func (x *indexEnv) done(g *global, err, note error) error {
 	w := x.c.Waiting()
 	if len(w) == 0 {
@@ -205,9 +206,9 @@ func (x *indexEnv) done(g *global, err, note error) error {
 }
 
 // waiting says err is what a read or a build answers while a token waits:
-// the hosts do not hold it yet.
+// the hosts do not hold it yet, or the reader has no answer yet.
 func waiting(err error) bool {
-	for _, w := range []error{principalchain.ErrWaiting, principalchain.ErrNoState, engine2.ErrUnsent, engine2.ErrPending, reader.ErrNoOrg} {
+	for _, w := range []error{principalchain.ErrWaiting, principalchain.ErrNoState, engine2.ErrUnsent, engine2.ErrPending, reader.ErrNoOrg, reader.ErrNotYet} {
 		if errors.Is(err, w) {
 			return true
 		}

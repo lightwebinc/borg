@@ -2,6 +2,7 @@ package reader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -30,6 +31,22 @@ type finalAnswer struct {
 	by    [32]byte
 	spent bool
 }
+
+// errEvidence marks a fault where evidence the read was given failed a
+// check: a proof that does not verify against the reader's headers at or
+// below its tip, a spender that does not spend the outpoint or is not the
+// transaction named, an "unspent" as of a block the reader's chain does
+// not have. A read that has one is not ErrNotYet: waiting does not mend it.
+var errEvidence = errors.New("evidence fails a check")
+
+// NotYetBlocks bounds a wait: a proof or an "unspent" answer at most this
+// many blocks away from the reader's header tip is one the next blocks
+// can mend (ErrNotYet). Past it, waiting is not the answer: a proof that
+// far above the tip is an evidence fault, and an "unspent" that far
+// behind is a spend source that does not answer (ErrNoAnswer). Without
+// the bound a hostile host or source could keep a reader waiting for
+// ever.
+const NotYetBlocks = 6
 
 // view is the borgrec.View a read builds: transactions verified against
 // the reader's headers, and spend answers from its spend source.
@@ -60,12 +77,25 @@ func (v *view) admit(tx *transaction.Transaction) ([32]byte, bool) {
 	h := chainhash.Hash(id)
 	root, err := mp.ComputeRoot(&h)
 	if err != nil {
-		v.faults = append(v.faults, fmt.Errorf("reader: %s: %v", h, err))
+		v.faults = append(v.faults, fmt.Errorf("reader: %s: %w: %v", h, errEvidence, err))
+		return id, false
+	}
+	switch {
+	case mp.BlockHeight > v.tip+NotYetBlocks:
+		v.faults = append(v.faults, fmt.Errorf("reader: %s: %w: the proof is %d blocks above the header tip", h, errEvidence, mp.BlockHeight-v.tip))
+		return id, false
+	case mp.BlockHeight > v.tip:
+		// mined just above the reader's header tip: its headers catch up
+		v.faults = append(v.faults, fmt.Errorf("reader: %s: the proof is above the header tip", h))
 		return id, false
 	}
 	ok, err := v.r.Headers.IsValidRootForHeight(v.ctx, root, mp.BlockHeight)
-	if err != nil || !ok {
-		v.faults = append(v.faults, fmt.Errorf("reader: %s: the proof does not verify against the headers", h))
+	switch {
+	case err != nil:
+		v.faults = append(v.faults, fmt.Errorf("%w: %s: headers: %v", ErrNoAnswer, h, err))
+		return id, false
+	case !ok:
+		v.faults = append(v.faults, fmt.Errorf("reader: %s: %w: the proof does not verify against the headers", h, errEvidence))
 		return id, false
 	}
 	v.txs[id] = mined{tx: tx, height: mp.BlockHeight}
@@ -81,7 +111,7 @@ func (v *view) Tx(txid [32]byte) (*transaction.Transaction, uint32, bool) {
 	for _, h := range v.r.Hosts {
 		txs, err := h.Transactions(v.ctx, [][32]byte{txid})
 		if err != nil {
-			v.faults = append(v.faults, err)
+			v.faults = append(v.faults, fmt.Errorf("%w: a host: %w", ErrNoAnswer, err))
 			continue
 		}
 		for _, tx := range txs {
@@ -98,12 +128,31 @@ func (v *view) Tx(txid [32]byte) (*transaction.Transaction, uint32, bool) {
 
 // freshUnspent is spec 7.3's "Fresh": the block an "unspent" is as of is
 // on the reader's chain and at most 3 blocks behind its tip.
+// A block the reader's chain has under another hash is a fault: the
+// source answered on a chain that is not the reader's. An answer more
+// than NotYetBlocks past Fresh's bound either way is no wait: behind, the
+// source does not answer (ErrNoAnswer); ahead, an evidence fault.
 func (v *view) freshUnspent(s Spend) bool {
-	if s.AsOfHeight > v.tip || !borgrec.Fresh(s.AsOfHeight, v.tip) {
+	switch {
+	case s.AsOfHeight > v.tip+NotYetBlocks:
+		v.faults = append(v.faults, fmt.Errorf("reader: %w: the spend source answered as of block %d, %d above the header tip", errEvidence, s.AsOfHeight, s.AsOfHeight-v.tip))
+		return false
+	case s.AsOfHeight+NotYetBlocks < v.tip:
+		v.faults = append(v.faults, fmt.Errorf("%w: the spend source answered as of block %d, %d behind the header tip", ErrNoAnswer, s.AsOfHeight, v.tip-s.AsOfHeight))
+		return false
+	case s.AsOfHeight > v.tip || !borgrec.Fresh(s.AsOfHeight, v.tip):
 		return false
 	}
 	h, err := v.r.Headers.HashAt(v.ctx, s.AsOfHeight)
-	return err == nil && h == s.AsOf
+	switch {
+	case err != nil:
+		v.faults = append(v.faults, fmt.Errorf("%w: headers at %d: %v", ErrNoAnswer, s.AsOfHeight, err))
+		return false
+	case h != s.AsOf:
+		v.faults = append(v.faults, fmt.Errorf("reader: %w: the spend source's block %d is not the reader's", errEvidence, s.AsOfHeight))
+		return false
+	}
+	return true
 }
 
 // Spender implements borgrec.View from the spend source. A spend counts
@@ -132,7 +181,7 @@ func (v *view) ask(o [borgrec.OriginLen]byte) spendAnswer {
 	}
 	s, err := v.r.Spends.Spend(v.ctx, o)
 	if err != nil {
-		v.faults = append(v.faults, err)
+		v.faults = append(v.faults, fmt.Errorf("%w: %w", ErrNoAnswer, err))
 		return spendAnswer{}
 	}
 	if s.Spent {
@@ -155,15 +204,44 @@ func (v *view) ask(o [borgrec.OriginLen]byte) spendAnswer {
 // source says.
 func (v *view) spender(s Spend, o [borgrec.OriginLen]byte) ([32]byte, bool) {
 	if s.By != nil {
-		if id, ok := v.admit(s.By); !ok || id != s.Txid {
+		id, ok := v.admit(s.By)
+		if ok && id != s.Txid {
+			v.faults = append(v.faults, fmt.Errorf("reader: %w: the spend source named %x and gave %x", errEvidence, s.Txid, id))
+		}
+		if !ok || id != s.Txid {
 			return id, false
 		}
 	}
 	tx, _, ok := v.Tx(s.Txid)
-	if !ok || !spends(tx, o) {
+	if !ok {
+		return s.Txid, false
+	}
+	if !spends(tx, o) {
+		v.faults = append(v.faults, fmt.Errorf("reader: %w: %x does not spend the outpoint the spend source named it for", errEvidence, s.Txid))
 		return s.Txid, false
 	}
 	return s.Txid, true
+}
+
+// unanswered is the error of a read left unverified. It wraps
+// ErrUnverified and, by what the view saw: the first evidence fault (a
+// check failed: waiting does not mend it); else ErrNoAnswer when the
+// headers or the spend source did not answer; else ErrNotYet, the read
+// lacks only what a later block or the hosts catching up gives.
+func (v *view) unanswered(msg string) error {
+	var noAnswer error
+	for _, f := range v.faults {
+		if errors.Is(f, errEvidence) {
+			return fmt.Errorf("%w: %s: %w", ErrUnverified, msg, f)
+		}
+		if noAnswer == nil && errors.Is(f, ErrNoAnswer) {
+			noAnswer = f
+		}
+	}
+	if noAnswer != nil {
+		return fmt.Errorf("%w: %s: %w", ErrUnverified, msg, noAnswer)
+	}
+	return fmt.Errorf("%w: %s: %w", ErrUnverified, msg, ErrNotYet)
 }
 
 // spends reports whether tx has an input that spends o.
