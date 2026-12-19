@@ -5,6 +5,20 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-19
+
+### Added
+- `borg org due [-within DUR] [-apply]`: the grants on the roll that have
+  expired, read from their reveal or, in an opaque organization, through
+  the root's wallet as their issuer; `-apply` takes each member whose
+  grants have all expired out of every group and off the roll, and puts an
+  expired device out as `device out` does. A grant is due at its expiry
+  plus readers' 300-second skew; a roll entry no host answers stops the
+  run (exit 3), so a member is never removed on a partial roll. An opaque
+  organization's readers cannot see an expiry, so an expired grant counted
+  until someone removed it by hand; the version 1 command had this and
+  version 2 did not.
+
 ### Fixed
 - The command keeps the root's custody key a member of every group, as
   spec 11.5 says: `group create`, every new epoch and `group replace` add
@@ -22,16 +36,15 @@ until 1.0, a minor release may change the configuration.
 - A group of more than 16 members is wrapped in as many wrap records as it
   takes (16 wraps each). It was one record, so `group create` or a new
   epoch of a group that large failed.
-- `borg org due [-within DUR] [-apply]`: the grants on the roll that have
-  expired, read from their reveal or, in an opaque organization, through
-  the root's wallet as their issuer; `-apply` takes each member whose
-  grants have all expired out of every group and off the roll, and puts an
-  expired device out as `device out` does. A grant is due at its expiry
-  plus readers' 300-second skew; a roll entry no host answers stops the
-  run (exit 3), so a member is never removed on a partial roll. An opaque
-  organization's readers cannot see an expiry, so an expired grant counted
-  until someone removed it by hand; the version 1 command had this and
-  version 2 did not.
+- `borg -h` names `-take-lease`; a test holds the help to every global flag
+  the command line binds.
+- `make docker-smoke` runs version 2 commands: `version`, `-h` naming every
+  global flag, `init` in a fresh named volume (exit 2 before any request
+  with no header source), `hall new`, and a second `init` refused because
+  the home persisted. It ran version 1 commands (`-version`, `doctor`,
+  `roll`) and failed.
+
+### Documentation
 - Spec 11.5 says what a BRC-100 wallet can open: the custody wraps the
   root issued itself; one another key issued needs the root's private key.
 - `docs/frozen.md`: version 2 is frozen as of v0.14.0, its first release;
@@ -42,13 +55,6 @@ until 1.0, a minor release may change the configuration.
 - `docs/limits.md` gives measured sizes of version 2: the largest record
   of each kind and its transaction, from `internal/limits2`, which builds
   them with borg's encoders and holds each to its bound.
-- `borg -h` names `-take-lease`; a test holds the help to every global flag
-  the command line binds.
-- `make docker-smoke` runs version 2 commands: `version`, `-h` naming every
-  global flag, `init` in a fresh named volume (exit 2 before any request
-  with no header source), `hall new`, and a second `init` refused because
-  the home persisted. It ran version 1 commands (`-version`, `doctor`,
-  `roll`) and failed.
 - The Dockerfile's comments describe the version 2 command: settings are
   global flags kept by `init` in `borg.json`, the root key is in the
   BRC-100 wallet (loopback only, so `--network host`), and the home holds
