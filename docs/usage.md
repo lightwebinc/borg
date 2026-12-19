@@ -8,8 +8,8 @@ epoch key wrap and every fee payment is a call to that wallet. What it
 sends it reads back through borg's reader, which checks every host answer
 against the home's own headers and spend source.
 
-The version 1 commands are retired: the lab is disposable and borg is
-green field, so nothing runs both.
+The version 1 commands are retired; this command reads and writes version
+2 only. Every setting is in [configuration.md](configuration.md).
 
 ## The home
 
@@ -18,7 +18,7 @@ green field, so nothing runs both.
 | `borg.json` | the settings below, and the origin of each organization made, by hall |
 | `fee-coins.jsonl` | each fee coin the wallet paid, kept before it is spent |
 | `journal.jsonl` | every transaction built, before it is sent (resent after a crash) |
-| `.lock`, lease | one command at a time, one host at a time (`-take-lease` moves it) |
+| `lock`, `lease` | one command at a time, one host at a time (`-take-lease` moves it) |
 
 The home is `-home`, else `$BORG_HOME`, else `~/.borg`.
 
@@ -98,8 +98,8 @@ kept there too.
 
 | Command | What it does |
 | --- | --- |
-| `index show -app-home DIR` | one step, then the hall, root, device, code, position, queued and committed counts |
-| `index step -app-home DIR` | one step: find, mint or join the organization; commit what the grid makes due |
+| `index show -app-home DIR [-name N]` | one step, then the hall, root, device, code, position, queued and committed counts |
+| `index step -app-home DIR [-name N]` | one step: find, mint or join the organization; commit what the grid makes due |
 | `index record -app-home DIR -app A -unit U -key KEY -label L` | queue a unit |
 | `index pair "<hall> <origin>" -app-home DIR` | a device with its own wallet joins another's index; prints its key |
 | `index admit <device key> -app-home DIR` | on a device of the root's wallet: admit a paired device |
@@ -131,7 +131,7 @@ refused until the first exits.
 | --- | --- |
 | `-home DIR` | the home |
 | `-hall HALL` | the hall (default: the home's) |
-| `-wallet URL` | the BRC-100 wallet (default `http://localhost:3321`) |
+| `-wallet URL` | the BRC-100 wallet, on loopback: `json+http://` for BSV Desktop's JSON interface, `http://` for a wallet service's wire (default `http://localhost:3321`) |
 | `-hosts URLS` | overlay hosts, comma separated, two or more |
 | `-min N` | hosts that must take a submission (default 2) |
 | `-chain SPEC` | the chain view (`asset:URL`, `woc:main`, ...) |

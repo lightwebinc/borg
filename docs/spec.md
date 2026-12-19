@@ -8,12 +8,11 @@ package `borgrec` implements it and generates the vectors under
 Version 2 replaces version 1 whole. No host admits both: every record's
 magic carries its version, and a version 1 record is refused `magic`.
 
-**Status of this branch.** The contract (this document, `borgrec`, the
-vectors) is version 2. The host, the reader, enforcement and the `borg`
-command in this module still run version 1 from `internal/borgrec1` until
-each is replaced; their documents ([host.md](host.md), [usage.md](usage.md),
-[packages.md](packages.md) apart from its `borgrec` section) describe
-version 1 until then.
+**Status.** The contract (this document, `borgrec`, the vectors), the host
+module, the reader, enforcement and the `borg` command in this module are
+all version 2 ([host.md](host.md), [usage.md](usage.md),
+[packages.md](packages.md)). The TypeScript host under `host/` carries
+version 1 only.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
