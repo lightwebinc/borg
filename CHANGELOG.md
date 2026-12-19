@@ -14,6 +14,17 @@ until 1.0, a minor release may change the configuration.
 - `docs/limits.md` gives measured sizes of version 2: the largest record
   of each kind and its transaction, from `internal/limits2`, which builds
   them with borg's encoders and holds each to its bound.
+- `borg -h` names `-take-lease`; a test holds the help to every global flag
+  the command line binds.
+- `make docker-smoke` runs version 2 commands: `version`, `-h` naming every
+  global flag, `init` in a fresh named volume (exit 2 before any request
+  with no header source), `hall new`, and a second `init` refused because
+  the home persisted. It ran version 1 commands (`-version`, `doctor`,
+  `roll`) and failed.
+- The Dockerfile's comments describe the version 2 command: settings are
+  global flags kept by `init` in `borg.json`, the root key is in the
+  BRC-100 wallet (loopback only, so `--network host`), and the home holds
+  settings, journal, fee coins and lease.
 
 ## 0.14.4 - 2026-12-19
 
