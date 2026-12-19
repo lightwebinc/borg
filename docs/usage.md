@@ -168,3 +168,19 @@ replaced by the node: a header that does not check is an error.
 incomplete (sent, not yet seen back, or a token pending; or journaled and
 not yet taken by the network, such as a node that has not seen a fee
 coin's parent yet: `borg confirm` sends it again).
+
+A read of the organization follows the same rule. One the reader cannot
+answer yet (a token not yet mined, deep or with the hosts, a spend the
+node still holds, a spend source a block behind) exits 3: run `borg
+confirm` (or `borg index confirm`) after the next block and again. One
+whose evidence fails a check (a rollback, a proof that does not verify
+against the home's headers, a spender of another chain) exits 1: waiting
+does not mend it. Headers, a spend source or hosts that do not answer
+exit 2, and so does a spend source more than 6 blocks behind the home's
+headers. A proof more than 6 blocks above the home's header tip fails a
+check (exit 1).
+
+Exit 3 that keeps repeating for more than about 6 blocks is an alarm, not
+a wait: a token that never reaches the hosts, or a host or spend source
+holding the home back. Look at `borg confirm` and the hosts before
+running again.

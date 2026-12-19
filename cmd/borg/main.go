@@ -23,6 +23,7 @@ import (
 	"syscall"
 
 	"github.com/lightwebinc/borg/internal/engine2"
+	"github.com/lightwebinc/borg/reader"
 )
 
 // version is stamped by the build; "dev" otherwise.
@@ -226,7 +227,30 @@ func code(g *global, err error) int {
 	if errors.Is(err, engine2.ErrUnsent) {
 		return exitIncomplete
 	}
+	if c, ok := readExit(err); ok {
+		return c
+	}
 	return exitUsage
+}
+
+// readExit is the exit code of a reader error, ok when err is one. A read
+// that lacks only what the next block or the hosts catching up gives
+// (reader.ErrNotYet: a token not yet mined or deep, a spend the node
+// still holds) is incomplete: run again after the next block. Headers or
+// a spend source that did not answer is a transport error. Evidence that
+// refuses (a rollback, a proof that fails against the headers, a spender
+// of another chain or one that does not spend what it is named for) is
+// refused: waiting does not mend it, and it must never read as a wait.
+func readExit(err error) (int, bool) {
+	switch {
+	case errors.Is(err, reader.ErrNotYet):
+		return exitIncomplete, true
+	case errors.Is(err, reader.ErrNoAnswer):
+		return exitUsage, true
+	case errors.Is(err, reader.ErrRollback), errors.Is(err, reader.ErrUnverified):
+		return exitRefused, true
+	}
+	return 0, false
 }
 
 func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
