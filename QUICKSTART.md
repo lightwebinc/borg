@@ -128,8 +128,10 @@ $ docker compose exec org borg group list
 ```
 
 Without `-group`, `org remove` takes Bob out of every group and off the
-roll. Epoch 2's key is wrapped to Alice only, so Bob cannot read anything
-the group keeps from now on.
+roll. The output shows `engineering epoch 2, 1 members`: epoch 2's key is
+wrapped to Alice only, so what the group keeps from now on is sealed to a
+key Bob was never given. (An application such as bsecret shows the refusal
+itself: its quickstart serves a secret to a member and refuses a stranger.)
 
 ### 7. Lose the home, keep the organization
 
