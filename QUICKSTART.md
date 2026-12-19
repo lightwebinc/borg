@@ -1,8 +1,9 @@
 # Quickstart
 
-> **Version 2.** This walk-through is version 1 and waits for its rewrite
-> (borg build B4): the version 2 command needs a BRC-100 wallet and version
-> 2 hosts. [docs/usage.md](docs/usage.md) is the current reference.
+> **Out of date for v0.14.0.** borg v0.14.0 is version 2: the command
+> needs a BRC-100 wallet and version 2 hosts. The steps below are version
+> 1's (borg v0.13.0) and wait for their rewrite. [docs/usage.md](docs/usage.md)
+> is the current reference.
 
 Two ways in. **On mainnet or testnet** you fund borg with a small payment
 from your own wallet and use overlay hosts that carry the borg module. **In
