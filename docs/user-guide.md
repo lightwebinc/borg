@@ -4,7 +4,8 @@
 > ([usage.md](usage.md)): the root key lives in a BRC-100 wallet, an
 > organization is `[hall, origin]`, and `org add`, `group create` and
 > `signer add` replace the version 1 (borg v0.13.0) flows below, which wait
-> for their rewrite.
+> for their rewrite. [QUICKSTART.md](../QUICKSTART.md) is version 2 and
+> walks through an organization's life cycle.
 
 This guide is for the people who run an organization with borg and for
 its members: what borg does, how to set it up, and how to use it day to

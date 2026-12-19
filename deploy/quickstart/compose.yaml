@@ -1,129 +1,94 @@
-# The quickstart: all of borg on one machine, in minutes, with no coin. A
-# local chain stands in for the network; two overlay hosts run the borg
-# module over one MySQL, host-a with a terms route that prices history;
-# and the borg command runs beside them, in unicast mode, so every object
-# goes to both hosts. QUICKSTART.md walks through it.
+# The quickstart: borg version 2 on one machine, in minutes, with no coin.
+# QUICKSTART.md walks through it.
 #
-# The chain (borg-devchain) has no proof of work and no peers, and nothing
-# it mines is money: it is for trying borg, never for a network. Every
-# password here is a throwaway meant to be seen.
+#   chain           a local stand-in chain (borg's devchain): a node, a
+#                   broadcaster and a header source in one; its journal
+#                   replays it after a restart
+#   host-a, host-b  two overlay hosts (the overlay-engine image, pinned by
+#                   digest) carrying the hall example_qzxkvbmwtr
+#   org, alice, bob one container per person: a BRC-100 wallet (walletd)
+#                   and the borg command beside it. org's wallet is the
+#                   organization's root; alice and bob are members
 #
-# Optional: BORG_IMAGE, BORG_HOST_IMAGE and DEVCHAIN_IMAGE name the images.
-# Only the command's image (borg) is published; build the host's and the
-# chain's first (`make docker-build-host`, `make docker-build`).
+# Nothing the chain mines is money: it is for trying borg, never for a
+# network. The hall is fixed here so the hosts can start with everything
+# else; on a network you make your own with `borg hall new`.
 
 name: borg-quickstart
 
 x-host: &host
-  # Built locally by `make docker-build-host`; not published.
-  image: ${BORG_HOST_IMAGE:-ghcr.io/lightwebinc/borg-host:latest}
+  image: ghcr.io/lightwebinc/overlay-engine:0.33.0@sha256:5c87787508c87b7582ce5c73eee61d58d5da5d1cf011016840314072ee6750a4
   depends_on:
-    db:
-      condition: service_healthy
     chain:
       condition: service_started
+  environment: &host-env
+    OVERLAY_MODULES: borg
+    OVERLAY_TOPICS: tm_borg_example_qzxkvbmwtr
+    BORG_HALLS: example_qzxkvbmwtr
+    BORG_STATE_DIR: /var/lib/overlay-engine/borg
+    OVERLAY_CHAIN_TRACKER_URL: http://chain:8080
+    # The stand-in chain's headers claim regtest work and start from a
+    # zero hash.
+    OVERLAY_CHAIN_NETWORK: all
+    OVERLAY_GENESIS_HASH: "0000000000000000000000000000000000000000000000000000000000000000"
   restart: unless-stopped
 
+x-member: &member
+  build:
+    context: ../..
+    dockerfile: deploy/quickstart/member.Dockerfile
+  depends_on:
+    chain:
+      condition: service_started
+    host-a:
+      condition: service_healthy
+    host-b:
+      condition: service_healthy
+  restart: unless-stopped
+
+# Each member has a fixed host name: a borg home is leased to the host that
+# uses it, by name, and a fixed one keeps the lease across a restart.
 services:
   chain:
-    # Built locally by `make docker-build`; not published.
-    image: ${DEVCHAIN_IMAGE:-ghcr.io/lightwebinc/borg-devchain:latest}
+    build:
+      context: ../..
+      target: devchain
     volumes:
       - chain:/var/lib/devchain
     restart: unless-stopped
 
-  db:
-    image: mysql:26@sha256:b2d806b60b499a55279a781a292f057263190c4a769e81cd18af013b31ebee92
-    environment:
-      MYSQL_DATABASE: overlay_a
-      MYSQL_USER: overlay
-      MYSQL_PASSWORD: quickstart
-      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
-    command:
-      - --innodb-buffer-pool-size=128M
-      - --performance-schema=OFF
-    configs:
-      - source: second-database
-        target: /docker-entrypoint-initdb.d/second-database.sql
-    volumes:
-      - db:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uoverlay -pquickstart --silent"]
-      interval: 3s
-      timeout: 5s
-      retries: 60
-    restart: unless-stopped
-
-  # host-a sells the history question on its terms route (port 8090), paid
-  # to BORG_PAYEE_KEY.
   host-a:
     <<: *host
-    environment:
-      BORG_HALLS: ${BORG_HALLS:-}
-      BORG_LISTEN: 0.0.0.0:8090
-      BORG_PRICES: history=5,history-after=5
-      BORG_PAYEE_KEY: ${BORG_PAYEE_KEY:-}
-      # The local chain's asset API: how the host sees a payment it holds
-      # for confirmation mine, after which the same payment buys the answer.
-      BORG_ASSET_URL: http://chain:8080
-      OVERLAY_KNEX_URL: mysql://overlay:quickstart@db:3306/overlay_a
-      OVERLAY_CHAIN_TRACKER_URL: http://chain:8080
     volumes:
-      - state-a:/var/lib/borg
-    ports:
-      - "127.0.0.1:8281:8080"
-      - "127.0.0.1:8291:8090"
+      - host-a:/var/lib/overlay-engine
 
   host-b:
     <<: *host
-    environment:
-      BORG_HALLS: ${BORG_HALLS:-}
-      OVERLAY_KNEX_URL: mysql://overlay:quickstart@db:3306/overlay_b
-      OVERLAY_CHAIN_TRACKER_URL: http://chain:8080
     volumes:
-      - state-b:/var/lib/borg
-    ports:
-      - "127.0.0.1:8282:8080"
+      - host-b:/var/lib/overlay-engine
 
-  # The command, run with `docker compose run --rm -T borg <command>`. Its
-  # homes (identities, coin pools, state, epoch keys) are in the named
-  # volume `home`, one directory each, named by BORG_HOME. It reads
-  # host-a's state directory, for the payee's settle.
-  borg:
-    image: ${BORG_IMAGE:-ghcr.io/lightwebinc/borg:latest}
-    profiles: [cli]
-    environment:
-      BORG_NETWORK: regtest
-      BORG_MODE: unicast
-      BORG_HOSTS: http://host-a:8080,http://host-b:8080
-      BORG_HISTORY_HOST: http://host-a:8090
-      BORG_HALL: ${BORG_HALLS:-}
-      BORG_ORG: ${BORG_ORG:-}
-      # The hosts read the same local chain's headers as the command, so a
-      # mined token needs no propagation delay here; on a network leave the
-      # default of 60s.
-      BORG_DELAY: 0s
-      BORG_HEADER_URL: http://chain:8080
-      BORG_CHAIN: asset:http://chain:8080
-      BORG_RPC: http://chain:8080/rpc
-      BORG_SETTLE: rpc:http://chain:8080/rpc
-      # Each `docker compose run` is a new container with a new host name
-      # and no machine identity: a fixed host id keeps the homes' leases
-      # (docs/usage.md, "One host at a time").
-      BORG_HOST_ID: quickstart-cli
+  org:
+    <<: *member
+    hostname: org
     volumes:
-      - home:/home/nonroot/.borg
-      - state-a:/var/lib/borg-a:ro
+      - org:/home/nonroot
 
-configs:
-  second-database:
-    content: |
-      CREATE DATABASE IF NOT EXISTS overlay_b;
-      GRANT ALL PRIVILEGES ON overlay_b.* TO 'overlay'@'%';
+  alice:
+    <<: *member
+    hostname: alice
+    volumes:
+      - alice:/home/nonroot
+
+  bob:
+    <<: *member
+    hostname: bob
+    volumes:
+      - bob:/home/nonroot
 
 volumes:
+  alice:
+  bob:
   chain:
-  db:
-  home:
-  state-a:
-  state-b:
+  host-a:
+  host-b:
+  org:

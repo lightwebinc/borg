@@ -200,6 +200,7 @@ docker-smoke-host:
 	echo "docker-smoke-host: ok ($$img)"
 
 # QUICKSTART.md, run as written, in the quickstart compose project. Needs
-# the three images (docker-build, docker-build-host).
+# Docker with Compose: it builds its images from this checkout and pulls
+# the overlay-engine host image.
 quickstart-check:
 	scripts/quickstart-check.sh
