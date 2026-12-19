@@ -546,3 +546,54 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	discoverFault = nil
 	r.want(exitOK, "name     old", "org", "show", "-name", "old")
 }
+
+// TestRotateEvery: a new group's record carries the epoch age limit of
+// 4,320 blocks unless -rotate-every says otherwise (0 for none), the value
+// carries across epochs, and group rotate -rotate-every changes it; each is
+// read back from the hosts by org show.
+func TestRotateEvery(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "acme")
+	r.must("group", "create", "dflt", "-member", key(3))
+	r.must("group", "create", "short", "-member", key(3), "-rotate-every", "144")
+	r.must("group", "create", "none", "-member", key(3), "-rotate-every", "0")
+	r.want(exitUsage, "0 to 4294967295", "group", "create", "big", "-rotate-every", "4294967296")
+	r.want(exitUsage, "0 to 4294967295", "group", "rotate", "dflt", "-rotate-every", "-1")
+	line := func(o, name string) string {
+		for l := range strings.SplitSeq(o, "\n") {
+			if strings.HasPrefix(l, "group ") && strings.Contains(l, " "+name+" epoch ") {
+				return l
+			}
+		}
+		t.Fatalf("no group %s in\n%s", name, o)
+		return ""
+	}
+	o := r.must("org", "show")
+	for name, want := range map[string]string{"dflt": "epoch 0, 1 members, epoch age limit 4320 blocks",
+		"short": "epoch 0, 1 members, epoch age limit 144 blocks",
+		"none":  "epoch 0, 1 members, no epoch age limit; set one with borg group rotate "} {
+		if l := line(o, name); !strings.Contains(l, want) {
+			t.Fatalf("%s: %q, want %q", name, l, want)
+		}
+	}
+	// A new epoch keeps the value; a rotation with the flag changes it.
+	r.must("org", "add", key(4), "-group", "dflt")
+	r.must("group", "rotate", "short")
+	r.must("group", "rotate", "none", "-rotate-every", "4320")
+	o = r.must("org", "show")
+	for name, want := range map[string]string{"dflt": "epoch 1, 2 members, epoch age limit 4320 blocks",
+		"short": "epoch 1, 1 members, epoch age limit 144 blocks",
+		"none":  "epoch 1, 1 members, epoch age limit 4320 blocks"} {
+		if l := line(o, name); !strings.Contains(l, want) {
+			t.Fatalf("%s: %q, want %q", name, l, want)
+		}
+	}
+	r.must("group", "rotate", "-all", "-rotate-every", "0")
+	o = r.must("org", "show")
+	for _, name := range []string{"dflt", "short", "none"} {
+		if l := line(o, name); !strings.Contains(l, "epoch 2,") || !strings.Contains(l, "no epoch age limit") {
+			t.Fatalf("%s after rotate -all -rotate-every 0: %q", name, l)
+		}
+	}
+}

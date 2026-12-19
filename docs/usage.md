@@ -33,9 +33,9 @@ The home is `-home`, else `$BORG_HOME`, else `~/.borg`.
 | `org show [-name NAME]` | the organization as the reader verifies it. A home with none in the hall (a wallet restored into an empty home) finds it through the hosts: the origins under the wallet's identity key, each read and verified, kept only when the wallet is its root; one is recorded in the home, several are refused until `-name` picks one |
 | `org add <key>... -group G [-expiry DUR]` | grant each key not yet a member (default one year), add it to G in a new epoch |
 | `org remove <key>... [-group G]` | leave G in a new epoch; without `-group`, every group and the roll |
-| `group create <name> [-member KEY]... [-rotate-on-join=false]` | a group with a fresh epoch key wrapped to each member |
+| `group create <name> [-member KEY]... [-rotate-on-join=false] [-rotate-every BLOCKS]` | a group with a fresh epoch key wrapped to each member; its epoch age limit is 4,320 blocks (about 30 days) unless `-rotate-every` says otherwise, 0 for none |
 | `group list` | each group: id, name, epoch, members |
-| `group rotate <G>` / `group rotate -all` | a new epoch with the same members; `-all` after a handover or a recovery |
+| `group rotate <G>` / `group rotate -all` `[-rotate-every BLOCKS]` | a new epoch with the same members; `-all` after a handover or a recovery; `-rotate-every` sets the epoch age limit from this record on (default: kept) |
 | `group replace <G> [-member KEY]...` | fork the group: its tip record leaves the set, a record of the same gseq takes its place, the epoch above the one removed |
 | `device pair (<key> \| -device-wallet URL) [-group G]...` | grant a device, name it a signer with the device permissions, add it to groups; refused without a recovery key |
 | `device out <key>` | put a device out: signer, every group, the roll |
@@ -60,6 +60,11 @@ Every change is one root token signed by the root. Every group change
 begins a new epoch with a fresh key, so the root never needs an older key
 back. A command refuses while a token of the organization is unmined: wait
 for the block, run `borg confirm`, then run it again.
+
+`org show` gives each group's epoch age limit: a sender stops sealing to
+an epoch older than this many blocks. A group made by borg 0.14.3 or earlier has
+none; `org show` says so and how to set one (`group rotate <G>
+-rotate-every 4320`).
 
 `org show` raises alerts: a halt (the tip's token output spent by
 something that is not a step), a root token that is not this wallet's,

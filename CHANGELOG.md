@@ -3,6 +3,19 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Fixed
+- `group create` writes an epoch age limit (`rotateEvery`) of 4,320 blocks,
+  about 30 days, as the spec says tooling does; it wrote 0, so every group
+  had no limit and a sender (beefcat, borg's reader) would seal to an old
+  epoch's key forever. `-rotate-every BLOCKS` sets another (0 for none), and
+  `group rotate -rotate-every` changes it on a group that exists. Existing
+  groups keep their value; `org show` now gives each group's limit and, for
+  one with none, how to set one.
+- docs/configuration.md: `-rotate-on-join` is on by default, and
+  `-rotate-every` is in blocks.
+
 ## 0.14.3 - 2026-12-19
 
 ### Changed
