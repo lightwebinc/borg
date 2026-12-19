@@ -58,12 +58,12 @@
   },
   "devDependencies": {
     "@bsv/overlay": "2.8.0",
-    "@lightwebinc/bcommon": "file:vendor/lightwebinc-bcommon-0.53.1-0.20261218002820-865fbe17f7b4.tgz",
+    "@lightwebinc/bcommon": "file:vendor/lightwebinc-bcommon-0.54.0.tgz",
     "@types/node": "^26.0.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },
   "peerDependencies": {
-    "@lightwebinc/bcommon": "^0.53.1-0.20261218002820-865fbe17f7b4"
+    "@lightwebinc/bcommon": "^0.54.0"
   }
 }
