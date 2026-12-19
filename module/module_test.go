@@ -266,3 +266,51 @@ func TestEvictionOfACommittedCarrierRefused(t *testing.T) {
 		t.Fatal("an evicted uncommitted carrier kept")
 	}
 }
+
+// TestReplayPeerLacksToken: a peer that answers a token question with no
+// output leaves a gap note; the walk never reads a nil transaction.
+func TestReplayPeerLacksToken(t *testing.T) {
+	h := vectors2.BuildHost()
+	full := newEngine(t, h.B, nil, clock)
+	feed(t, full, h, h.B)
+	empty := newEngine(t, h.B, nil, clock)
+	empty.m.LS.trees = trees{h: h}
+	if err := empty.submit(h.Steps[0].BEEF); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	ask := func(ctx context.Context, q *lookup.LookupQuestion) (*lookup.LookupAnswer, error) {
+		var m map[string]any
+		_ = json.Unmarshal(q.Query, &m)
+		if m["class"] == index.ClassToken {
+			asked++
+			return &lookup.LookupAnswer{Type: lookup.AnswerTypeOutputList}, nil
+		}
+		return full.ask(ctx, q)
+	}
+	ctx := context.Background()
+	var cursor any
+	for call := 0; call < 50; call++ {
+		ans, err := empty.m.LS.Replay(ctx, &bmodule.ReplayRequest{Topic: topic, Peer: "sibling", Ask: ask, Cursor: cursor,
+			Applied: func(_ context.Context, id chainhash.Hash) (bool, error) {
+				empty.st.mu.Lock()
+				defer empty.st.mu.Unlock()
+				return empty.st.applied[id], nil
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range ans.Objects {
+			if err := empty.submit(o.BEEF); err != nil {
+				t.Fatalf("call %d: %s %s: %v", call, o.Kind, o.Txid, err)
+			}
+		}
+		cursor = ans.Cursor
+		if ans.Done {
+			break
+		}
+	}
+	if asked == 0 {
+		t.Fatal("no token question asked: the voided walk did not run")
+	}
+}

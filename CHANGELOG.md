@@ -3,6 +3,13 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## 0.14.2 - 2026-12-19
+
+### Fixed
+- Replay no longer panics when a peer has no copy of a voided token. The
+  walk read the answer before checking it was empty; it now records the
+  gap and moves on. `borgrec.ReadToken(nil)` returns `ErrShape`.
+
 ## 0.14.1 - 2026-12-19
 
 ### Changed

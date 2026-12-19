@@ -261,8 +261,12 @@ func (s *Service) replayVoided(hall string) replay.Phase {
 				if err != nil {
 					return err
 				}
+				if tx == nil {
+					w.Gap(fmt.Sprintf("token %x: the peer has none of this organization", id[:6]))
+					return nil
+				}
 				tok, rerr := borgrec.ReadToken(tx)
-				if tx == nil || rerr != nil || tok.Org.Hall != hall || tok.Org.Origin != k.Origin {
+				if rerr != nil || tok.Org.Hall != hall || tok.Org.Origin != k.Origin {
 					w.Gap(fmt.Sprintf("token %x: the peer has none of this organization", id[:6]))
 					return nil
 				}
