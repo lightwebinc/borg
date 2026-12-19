@@ -6,6 +6,14 @@ until 1.0, a minor release may change the configuration.
 ## Unreleased
 
 ### Fixed
+- `docs/frozen.md`: version 2 is frozen as of v0.14.0, its first release;
+  applications publish against it (beefcat v0.8.0's group wraps). It said
+  the format was not yet published. The principal labels and hall
+  derivation are frozen in bcommon `principal`, which borg uses as they
+  are.
+- `docs/limits.md` gives measured sizes of version 2: the largest record
+  of each kind and its transaction, from `internal/limits2`, which builds
+  them with borg's encoders and holds each to its bound.
 - `borg -h` names `-take-lease`; a test holds the help to every global flag
   the command line binds.
 - `make docker-smoke` runs version 2 commands: `version`, `-h` naming every
