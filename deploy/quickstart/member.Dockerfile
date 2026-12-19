@@ -1,13 +1,12 @@
-# One member of the quickstart: a BRC-100 wallet (bfinger's walletd, the
-# wallet toolbox) and the borg command beside it, in one container. The
-# wallet answers on loopback only and carries no authentication, so the
-# command that uses it, and `devchain fund` that pays it, run in the same
-# container (`docker compose exec <member> ...`). compose.yaml builds it.
+# One person of the quickstart: a BRC-100 wallet (bfinger's walletd, the
+# wallet toolbox) and the borg command beside it, in one container.
+# The wallet answers on loopback only and carries no authentication, so the
+# commands that use it, and `devchain fund` that pays it, run in the same
+# container (`docker compose exec <person> ...`). compose.yaml builds it.
 #
-# walletd has no release of its own yet: it is built from a pinned bfinger
-# commit, the first with the JSON interface borg speaks (bfinger #65) and
-# the devchain notes (#67).
-
+# walletd has no release or image of its own yet: it is built from a pinned
+# bfinger commit on main, after v0.13.1, whose wallet wire refuses calls a
+# web page could send and bounds each call's body (bfinger #65).
 #
 # The wallet needs cgo and glibc (go-sqlite3, and the BSV script engine's
 # prebuilt library), so it is built on Debian and runs on Debian.
