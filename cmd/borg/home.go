@@ -646,30 +646,24 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 const retentionDepth = 2016
 
 // pruned says the origin o is past the node's retention, positively, on
-// every configured node: its spend source answers o with a 404 and it
-// does not serve the origin's transaction (404); a host gives a token
-// spending o, its proof checked against this home's headers at least
-// retentionDepth blocks below their tip; the same node serves at least
-// one transaction of that chain proven as deep (the spender, or a later
-// token: a node prunes a transaction once all its outputs are spent and
-// it is past retention, as the origin's is, and keeps one with an unspent
-// output); and it serves known, a transaction it must hold (a live tip
-// token). Serving deep history of the chain and the tip but not the
-// origin rules out a route miss, a node down or lagging, or one without
-// the index. Anything else is not proof.
+// every configured node: a host gives a token spending o, its proof
+// checked against this home's headers at least retentionDepth blocks below
+// their tip; the node's spend source answers o with a 404; the node does
+// not serve the origin's transaction (404 from the transaction fetch, which
+// needs no spend index); and the same node serves known, a transaction it
+// must hold (a live tip token, whose output is unspent). Serving the tip
+// but not a transaction proven deeper than retention rules out a route
+// miss, a node down, or one without the index. The node may serve the
+// rest of the chain or none of it: it prunes a transaction once all its
+// outputs are spent, and the lab shows both. Anything else is not proof.
 func (e *env) pruned(ctx context.Context, hall string, o [borgrec.OriginLen]byte, known [32]byte) bool {
 	if len(e.nodes) == 0 || e.headers == nil {
 		return false
 	}
-	deep, ok := e.deepChain(ctx, hall, o)
-	if !ok {
+	if !e.deepSpender(ctx, hall, o) {
 		return false
 	}
 	origin := chainhash.Hash([32]byte(o[:32])).String()
-	serves := func(nd spendNode, id [32]byte) bool {
-		_, err := nd.tx.TxRaw(ctx, chainhash.Hash(id).String())
-		return err == nil
-	}
 	for _, nd := range e.nodes {
 		if nd.spends == nil || nd.tx == nil {
 			return false
@@ -680,58 +674,41 @@ func (e *env) pruned(ctx context.Context, hall string, o [borgrec.OriginLen]byte
 		if _, err := nd.tx.TxRaw(ctx, origin); err == nil || !nodeapi.IsNotFound(err) {
 			return false
 		}
-		if !serves(nd, known) {
-			return false
-		}
-		history := false
-		for _, id := range deep {
-			if serves(nd, id) {
-				history = true
-				break
-			}
-		}
-		if !history {
+		if _, err := nd.tx.TxRaw(ctx, chainhash.Hash(known).String()); err != nil {
 			return false
 		}
 	}
 	return true
 }
 
-// deepChain is the transactions of the chain on o that a host gives with
-// a proof checked against this home's headers at least retentionDepth
-// blocks below their tip; ok when one of them spends o.
-func (e *env) deepChain(ctx context.Context, hall string, o [borgrec.OriginLen]byte) ([][32]byte, bool) {
+// deepSpender says a host gives a transaction spending o with a proof
+// checked against this home's headers at least retentionDepth blocks
+// below their tip.
+func (e *env) deepSpender(ctx context.Context, hall string, o [borgrec.OriginLen]byte) bool {
 	tip, err := e.headers.CurrentHeight(ctx)
 	if err != nil || tip < retentionDepth {
-		return nil, false
+		return false
 	}
-	var deep [][32]byte
-	seen := map[[32]byte]bool{}
-	spent := false
 	for _, h := range e.hosts {
 		txs, err := h.ForHall(hall).Chain(ctx, hall, o)
 		if err != nil {
 			continue
 		}
 		for _, tx := range txs {
-			id := [32]byte(*tx.TxID())
 			mp := tx.MerklePath
-			if seen[id] || mp == nil {
+			if mp == nil || !spendsOutpoint(tx, o) {
 				continue
 			}
 			root, err := mp.ComputeRoot(tx.TxID())
 			if err != nil || mp.BlockHeight+retentionDepth > tip {
 				continue
 			}
-			if ok, err := e.headers.IsValidRootForHeight(ctx, root, mp.BlockHeight); err != nil || !ok {
-				continue
+			if ok, err := e.headers.IsValidRootForHeight(ctx, root, mp.BlockHeight); err == nil && ok {
+				return true
 			}
-			seen[id] = true
-			deep = append(deep, id)
-			spent = spent || spendsOutpoint(tx, o)
 		}
 	}
-	return deep, spent
+	return false
 }
 
 // spendsOutpoint says tx spends o.

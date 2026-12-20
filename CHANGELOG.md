@@ -36,12 +36,11 @@ until 1.0, a minor release may change the configuration.
   on every configured node: its spend answer for the origin is a 404 and
   it does not serve the origin's transaction (404), while a host gives
   the origin's spender with a proof at least 2016 blocks deep, and the
-  node serves a transaction of that chain proven as deep (the spender, or
-  a later token) and the chosen organization's tip token. A node prunes a
-  transaction whose outputs are all spent, as the origin's is, and keeps
-  one with an unspent output; serving deep history of the chain and the
-  tip rules out a route miss, a node that is down or lagging, or one
-  without the index. It stopped with exit 3 before. Any other failed
+  same node serves the chosen organization's tip token (an unspent
+  output, which a node keeps). The transaction fetch needs no spend
+  index, and serving the tip rules out a route miss or a node that is
+  down. The node may serve the rest of the old chain or none of it: it
+  prunes a transaction once its outputs are all spent. It stopped with exit 3 before. Any other failed
   read, or no `-name`, still stops with exit 3 and records nothing: a read
   that may pass must never leave the home on the other origin. Two
   readable origins of the name are refused as before.

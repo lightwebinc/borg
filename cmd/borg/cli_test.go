@@ -609,6 +609,9 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	r.home = filepath.Join(t.TempDir(), "second")
 	r.must("-hall", testHall, "init")
 	live := originOf(t, r.must("org", "create", "acme"))
+	r.home = filepath.Join(t.TempDir(), "shallow")
+	r.must("-hall", testHall, "init")
+	shallow := originOf(t, r.must("org", "create", "beta"))
 	first, err := r.x.w.Spends().Spend(context.Background(), old)
 	if err != nil || !first.Spent {
 		t.Fatalf("the old origin's spender: %+v %v", first, err)
@@ -640,9 +643,9 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		{"a transient error on the live origin, the old one readable", faults{live: timeout}, nil, false, []string{"-name", "acme"}},
 		{"a 404 on the shallow live origin", faults{live: notFound}, nil, false, []string{"-name", "acme"}},
 		{"a 404 on the old origin's spend, its transaction still served", faults{old: notFound}, nil, false, []string{"-name", "acme"}},
-		{"a 404 on the old origin, no deep transaction of its chain served", faults{old: notFound}, historyGone, false, []string{"-name", "acme"}},
 		{"a 404 on the old origin from a node that serves nothing", faults{old: notFound}, gone, true, []string{"-name", "acme"}},
 		{"a 404 on the old origin from a node that does not serve the live tip", faults{old: notFound}, tipGone, false, []string{"-name", "acme"}},
+		{"a 404 on an origin not past retention, its transaction gone", faults{old: notFound, shallow: notFound}, map[[32]byte]bool{[32]byte(old[:32]): true, [32]byte(shallow[:32]): true}, false, []string{"-name", "acme"}},
 		{"a pruned origin without -name", faults{old: notFound}, gone, false, nil},
 		{"every origin unread", faults{old: notFound, live: timeout}, gone, false, []string{"-name", "acme"}},
 	} {
@@ -655,9 +658,9 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		}
 	}
 
-	// the old origin pruned, its spender served or (pruned too) a later
-	// token: skipped, the live one kept
-	for _, g := range []map[[32]byte]bool{gone, spenderGone} {
+	// the old origin pruned, the rest of its chain served or pruned too
+	// (the lab shows both): skipped, the live one kept
+	for _, g := range []map[[32]byte]bool{gone, spenderGone, historyGone} {
 		r.home = filepath.Join(t.TempDir(), "restored")
 		r.must("-hall", testHall, "init")
 		r.x.spendFault, r.x.txGone, r.x.txDown = faults{old: notFound}, g, false
