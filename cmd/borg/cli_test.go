@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/mint"
+	"github.com/lightwebinc/bcommon/nodeapi"
 
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/borgtest"
@@ -31,6 +33,7 @@ import (
 	"github.com/lightwebinc/borg/internal/readertest"
 	"github.com/lightwebinc/borg/internal/state2"
 	"github.com/lightwebinc/borg/principalchain"
+	"github.com/lightwebinc/borg/reader"
 )
 
 // world is a local chain and its hosts: every broadcast mined in a block
@@ -63,6 +66,22 @@ type world struct {
 	unseen map[chainhash.Hash]bool
 	// fees counts the fee coins paid
 	fees int
+	// spendFault, when set for an outpoint, is the spend source's answer
+	// to it in the homes' backends (the reader's and discovery's)
+	spendFault map[[borgrec.OriginLen]byte]error
+}
+
+// faultSpends is the world's spend source with world.spendFault on top.
+type faultSpends struct {
+	x     *world
+	inner reader.Spends
+}
+
+func (f faultSpends) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
+	if err := f.x.spendFault[o]; err != nil {
+		return reader.Spend{}, err
+	}
+	return f.inner.Spend(ctx, o)
 }
 
 func (x *world) pooled(id [32]byte) *transaction.Transaction {
@@ -313,7 +332,7 @@ func newRig(t *testing.T) *rig {
 		if err != nil {
 			return nil, err
 		}
-		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: &coins{k: priv(9), x: x}}, nil
+		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: faultSpends{x, x.w.Spends()}, funder: &coins{k: priv(9), x: x}}, nil
 	}
 	return &rig{t: t, x: x, home: filepath.Join(t.TempDir(), "home")}
 }
@@ -530,54 +549,78 @@ func TestRestoreFindsOrg(t *testing.T) {
 	r.want(exitOK, "name     beta", "org", "show", "-name", "beta")
 }
 
-// TestRestoreReadFailsRecordsNothing: with two organizations under the
-// wallet, a read of one that fails for now (not "no organization", say an
-// old origin past the node's retention) stops discovery without -name,
-// and with a -name only the unread one could match: exit 3 and nothing
-// recorded, never the other one. With -name another origin matches, the
-// unread one is skipped with a warning and the match recorded.
+// originOf is the origin a command printed.
+func originOf(t *testing.T, out string) [borgrec.OriginLen]byte {
+	t.Helper()
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "origin" {
+			b, err := hex.DecodeString(f[1])
+			if err == nil && len(b) == borgrec.OriginLen {
+				return [borgrec.OriginLen]byte(b)
+			}
+		}
+	}
+	t.Fatalf("no origin in %s", out)
+	return [borgrec.OriginLen]byte{}
+}
+
+// TestRestoreReadFailsRecordsNothing: two organizations of one name
+// under the wallet, the old one made more than retentionDepth blocks ago.
+// An origin whose read fails stops discovery (exit 3, nothing recorded),
+// unless -name is given and the origin is shown past the node's
+// retention: a 404 from the spend source and a host's spender of it
+// proven that deep. Then it is skipped with a warning naming the origin
+// chosen. A failure of any other kind, a 404 on a shallow origin, a
+// failure on the live origin with the old one readable, or no -name, is
+// exit 3: a home must never record the other origin for good because of
+// a read that may pass.
 func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
-	out := r.must("org", "create", "acme", "-public")
-	var a string
-	for _, l := range strings.Split(out, "\n") {
-		if f := strings.Fields(l); len(f) == 2 && f[0] == "origin" {
-			a = f[1]
-		}
-	}
-	r.home = filepath.Join(t.TempDir(), "old")
+	old := originOf(t, r.must("org", "create", "acme"))
+	r.x.blocks(retentionDepth + 1)
+	r.home = filepath.Join(t.TempDir(), "second")
 	r.must("-hall", testHall, "init")
-	r.must("org", "create", "old")
-	t.Cleanup(func() { discoverFault = nil })
-	discoverFault = func(o [borgrec.OriginLen]byte) error {
-		if fmt.Sprintf("%x", o) == a {
-			return errors.New("host timeout")
+	live := originOf(t, r.must("org", "create", "acme"))
+	notFound := fmt.Errorf("%w: %w", nodeapi.ErrSpendUnknown, &nodeapi.HTTPError{Method: "GET", Path: "/api/v1/utxos/x/json", Status: 404, Body: "NOT_FOUND"})
+	timeout := errors.New("host timeout")
+	t.Cleanup(func() { r.x.spendFault = nil })
+	nothingKept := func(why string) {
+		t.Helper()
+		if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+			t.Fatalf("%s: recorded %v %v", why, s.Orgs, err)
 		}
-		return nil
 	}
+	for _, c := range []struct {
+		why   string
+		fault map[[borgrec.OriginLen]byte]error
+		args  []string
+	}{
+		{"a transient error on the old origin", map[[borgrec.OriginLen]byte]error{old: timeout}, []string{"-name", "acme"}},
+		{"a transient error on the live origin, the old one readable", map[[borgrec.OriginLen]byte]error{live: timeout}, []string{"-name", "acme"}},
+		{"a 404 on the shallow live origin", map[[borgrec.OriginLen]byte]error{live: notFound}, []string{"-name", "acme"}},
+		{"a pruned origin without -name", map[[borgrec.OriginLen]byte]error{old: notFound}, nil},
+		{"every origin unread", map[[borgrec.OriginLen]byte]error{old: notFound, live: timeout}, []string{"-name", "acme"}},
+	} {
+		r.home = filepath.Join(t.TempDir(), "restored")
+		r.must("-hall", testHall, "init")
+		r.x.spendFault = c.fault
+		r.want(exitIncomplete, "this home has no organization", append([]string{"org", "show"}, c.args...)...)
+		nothingKept(c.why)
+	}
+
+	// the old origin past the node's retention: skipped, the live one kept
 	r.home = filepath.Join(t.TempDir(), "restored")
 	r.must("-hall", testHall, "init")
-	r.want(exitIncomplete, "could not be read now", "org", "show")
-	r.want(exitIncomplete, "could not be read now", "org", "show", "-name", "acme")
-	s, err := readSettings(r.home)
-	if err != nil || len(s.Orgs) != 0 {
-		t.Fatalf("recorded %v %v", s.Orgs, err)
+	r.x.spendFault = map[[borgrec.OriginLen]byte]error{old: notFound}
+	c, o, e := r.run("org", "show", "-name", "acme")
+	if c != exitOK || !strings.Contains(e, fmt.Sprintf("skipped 1 origin(s) past the node's retention; chose %x, named acme", live)) {
+		t.Fatalf("org show -name acme past a pruned origin: exit %d\n%s%s", c, o, e)
 	}
-	c, o, e := r.run("org", "show", "-name", "old")
-	if c != exitOK || !strings.Contains(o, "name     old") || !strings.Contains(e, "warning: skipped 1 origin(s) that cannot be read now, since another is named old; the first: the origin "+a+" could not be read now") {
-		t.Fatalf("org show -name old past an unread origin: exit %d\n%s%s", c, o, e)
+	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(live[:]) {
+		t.Fatalf("recorded %v %v, want %x", s.Orgs, err, live)
 	}
-	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] == a || s.Orgs[testHall] == "" {
-		t.Fatalf("recorded %v %v", s.Orgs, err)
-	}
-	// every origin unread: nothing to choose
-	r.home = filepath.Join(t.TempDir(), "none")
-	r.must("-hall", testHall, "init")
-	discoverFault = func([borgrec.OriginLen]byte) error { return errors.New("host timeout") }
-	r.want(exitIncomplete, "could not be read now", "org", "show", "-name", "old")
-	discoverFault = nil
-	r.want(exitOK, "name     old", "org", "show", "-name", "old")
+	r.x.spendFault = nil
 }
 
 // TestRotateEvery: a new group's record carries the epoch age limit of

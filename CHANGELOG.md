@@ -12,20 +12,29 @@ until 1.0, a minor release may change the configuration.
   wallet that change the organization at once build on the same tip; one
   token is mined and the other is refused and made void. That void stayed
   counted as unconfirmed for ever, so `confirm` on the losing home exited 3
-  after its change, run again, had landed (lab run R20). A void is now
-  final once the chain proves it dead: an input spent by another mined
-  transaction, a replacement mined in its place, or a parent that is final
-  itself, which also covers the entries that rode it. A final void is no
-  longer asked about. `confirm` counts what is still unsent as well as what
-  is unconfirmed at the tip.
+  after its change, run again, had landed (lab run R20). A void now stops
+  counting once the chain proves it dead: an input spent by another mined
+  transaction, or a replacement mined in its place, at least 6 blocks deep;
+  or a parent proven dead the same way, which covers the entries that rode
+  it. Such a void is final and no longer asked about. A void with no such
+  proof counts until it is 144 blocks old (`VoidAge`), the point after
+  which the confirmation pass already stopped asking the chain about it.
+  Before, `confirm` counted it for ever.
+- `confirm` also counts what is still to be sent: a transaction built and
+  not yet taken, or a mined token its hosts have not yet taken, exits 3
+  until it is sent. Before, such an entry could end `confirm` with 0 while
+  the hosts still read the organization as it was before it.
 - A fee coin that only a void transaction spent goes back to the home's
-  fees only once the chain view shows it unspent with no unmined spend
-  pending. Before, it went back at once, whatever the chain said.
-- `org show -name NAME` on a new home skips, with a warning, an origin
-  that cannot be read now (an organization past the node's retention, for
-  example) when another origin has that name. It stopped with exit 3
-  before. Without `-name`, or when no other origin matches, it still stops
-  with exit 3 and records nothing.
+  fees only once every chain view shows it unspent as of the header tip,
+  with no unmined spend pending, and no live entry spends it. Before, it
+  went back at once, whatever the chain said.
+- `org show -name NAME` on a new home skips, with a warning that names the
+  origin chosen, an origin past the node's retention when another origin
+  has that name. Past retention means proven: the spend source does not
+  serve the origin (404) and a host gives its spender with a proof at
+  least 2016 blocks deep. It stopped with exit 3 before. Any other failed
+  read, or no `-name`, still stops with exit 3 and records nothing: a read
+  that may pass must never leave the home on the other origin.
 
 ## 0.15.0 - 2026-12-19
 

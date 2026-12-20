@@ -123,10 +123,10 @@ is what rests on it.
 **Two homes, one change at a time.** When two homes of one wallet change
 the organization at once, both build on the same tip and only one is
 mined. The other home's token is refused and given up (`borg: void …`).
-Once the chain shows the winner mined, `borg confirm` on that home ends
-0; run the change again there and it lands on the new tip. The fee coin
-the lost token spent goes back to the home's fees only once the chain
-shows it unspent.
+Once the winner is 6 blocks deep, `borg confirm` on that home ends 0;
+run the change again there (at once, if you like) and it lands on the new
+tip. The fee coin the lost token spent goes back to the home's fees only
+once the chain shows it unspent.
 
 **Fees.** When the home has no fee coin, borg asks the wallet to pay
 `-fee-amount` satoshis (2000 by default); the wallet asks its user first.
@@ -330,10 +330,11 @@ Exit 1, by message:
   org resume`, with `-drop-signer` for the key that halted it.
 - `the organization has no recovery key: no signer is named without one`.
 - `this wallet roots N organizations in …`: give `org show -name NAME`.
-  With `-name`, an origin the hosts or the node cannot answer now (an old
-  organization past the node's retention, say) is skipped with a warning
-  when another origin has that name; without `-name`, or when no other
-  origin matches, it stops the search with exit 3.
+  With `-name`, an old organization past the node's retention (the node
+  no longer serves its origin, and a host proves it 2016 blocks deep or
+  more) is skipped with a warning naming the origin chosen, when another
+  origin has that name. Any other origin that cannot be read now stops
+  the search with exit 3, and nothing is recorded: run it again later.
 - a rollback, or a proof that does not verify against your headers: a
   host or a source answered something that fails a check. Waiting does
   not mend it; look at the named host or source.

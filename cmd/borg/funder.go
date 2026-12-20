@@ -64,11 +64,14 @@ type WalletFunder struct {
 	// crash, a build that failed) is found there and used again, never
 	// paid for twice.
 	Coins string
-	// Spends is the chain view a coin a void entry spent is asked about:
-	// such a coin is used again only when it answers unspent, no unmined
+	// Spends are the chain views a coin a void entry spent is asked
+	// about, and Tip the header tip: such a coin is used again only when
+	// every view answers it unspent as of the tip or later, with no unmined
 	// spend pending (the void transaction may still be in a mempool, or
-	// mined after all). Nil keeps every such coin out.
-	Spends reader.Spends
+	// mined after all). One view that lags, errs or disagrees keeps it out,
+	// as does no view or no tip.
+	Spends []reader.Spends
+	Tip    func(context.Context) (uint32, error)
 
 	mu     sync.Mutex
 	lock   *script.Script
@@ -225,7 +228,7 @@ func (f *WalletFunder) kept(ctx context.Context, lock *script.Script) (*transact
 			continue
 		}
 		op := outpoint(*tx.TxID(), v)
-		if spent[op] || f.handed[op] || (voided[op] && !f.unspent(ctx, *tx.TxID(), v)) {
+		if spent[op] || f.handed[op] || (voided[op] && !f.unspent(ctx, *tx.TxID(), v, op)) {
 			continue
 		}
 		if s := tx.Outputs[v].Satoshis; s > bestSats {
@@ -258,14 +261,30 @@ func (f *WalletFunder) spent() (spent, voided map[string]bool) {
 	return spent, voided
 }
 
-// unspent says the chain shows txid:vout unspent, with no unmined spend
-// pending. No answer, or no chain view, is not unspent.
-func (f *WalletFunder) unspent(ctx context.Context, txid chainhash.Hash, vout uint32) bool {
-	if f.Spends == nil {
+// unspent says every chain view shows txid:vout unspent as of the header
+// tip or later, with no unmined spend pending, and that the journal, read
+// again after the views answered, still has no live entry spending op (a
+// void undone meanwhile). No answer, no view or no tip is not unspent.
+func (f *WalletFunder) unspent(ctx context.Context, txid chainhash.Hash, vout uint32, op string) bool {
+	if len(f.Spends) == 0 || f.Tip == nil {
 		return false
 	}
-	a, err := f.Spends.Spend(ctx, borgrec.Outpoint([32]byte(txid), vout))
-	return err == nil && !a.Spent && !a.Pending
+	tip, err := f.Tip(ctx)
+	if err != nil || tip == 0 {
+		return false
+	}
+	o := borgrec.Outpoint([32]byte(txid), vout)
+	for _, s := range f.Spends {
+		if s == nil {
+			return false
+		}
+		a, err := s.Spend(ctx, o)
+		if err != nil || a.Spent || a.Pending || a.AsOfHeight < tip {
+			return false
+		}
+	}
+	spent, _ := f.spent()
+	return !spent[op]
 }
 
 // change is the largest unspent fee coin of a mined journal entry, at
@@ -291,7 +310,7 @@ func (f *WalletFunder) change(ctx context.Context, lock *script.Script) (*transa
 			if o.Satoshis < f.min() || o.Satoshis <= bestSats {
 				continue
 			}
-			if voided[op] && !f.unspent(ctx, *tx.TxID(), uint32(v)) { //nolint:gosec // outputs are few
+			if voided[op] && !f.unspent(ctx, *tx.TxID(), uint32(v), op) { //nolint:gosec // outputs are few
 				continue
 			}
 			best, bestVout, bestSats = tx, uint32(v), o.Satoshis //nolint:gosec // outputs are few

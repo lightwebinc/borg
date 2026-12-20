@@ -2,16 +2,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/script"
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/internal/engine2"
 	"github.com/lightwebinc/borg/internal/state2"
+	"github.com/lightwebinc/borg/reader"
 )
 
 // walletRig is a rig whose homes pay fees as a real home does: a
@@ -28,7 +33,7 @@ func walletRig(t *testing.T) (*rig, *payWallet) {
 	openWallet = func(string, time.Duration) (wallet.Interface, error) { return w, nil }
 	openBackends = func(_ context.Context, s settings, j *state2.Journal) (*backends, error) {
 		f := &WalletFunder{W: w, Originator: Originator, Amount: defaultFeeAmount, Journal: j,
-			Coins: filepath.Join(s.dir, coinsFile), Spends: x.w.Spends()}
+			Coins: filepath.Join(s.dir, coinsFile), Spends: []reader.Spends{x.w.Spends()}, Tip: x.w.Headers().CurrentHeight}
 		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: x.w.Spends(), funder: f}, nil
 	}
 	return r, w
@@ -71,7 +76,7 @@ func pool(t *testing.T, r *rig, w *payWallet, home string) map[string]bool {
 	}
 	defer func() { _ = j.Close() }()
 	f := &WalletFunder{W: w, Originator: Originator, Amount: defaultFeeAmount, Journal: j,
-		Coins: filepath.Join(home, coinsFile), Spends: r.x.w.Spends()}
+		Coins: filepath.Join(home, coinsFile), Spends: []reader.Spends{r.x.w.Spends()}, Tip: r.x.w.Headers().CurrentHeight}
 	out := map[string]bool{}
 	for pays := w.pays.Load(); w.pays.Load() == pays; {
 		in, _, err := f.Fee(context.Background())
@@ -117,8 +122,12 @@ func TestRaceLoserConfirms(t *testing.T) {
 	r.home = h1
 	r.want(exitOK, "confirmed", "confirm")
 
-	// the loser: void, then final, then confirm ends 0
+	// the loser: void, still counted while the winner is shallow, then
+	// final FinalDepth blocks on, and confirm ends 0
 	r.home = h2
+	r.want(exitIncomplete, "", "confirm")
+	r.want(exitIncomplete, "1 still unconfirmed", "confirm")
+	r.x.blocks(engine2.FinalDepth)
 	code := -1
 	for i := 0; i < 3 && code != exitOK; i++ {
 		code, _, _ = r.run("confirm")
@@ -157,5 +166,79 @@ func TestRaceLoserConfirms(t *testing.T) {
 	}
 	if n := len(voidTokens(t, h1)); n != 0 {
 		t.Fatalf("the winner holds %d void tokens", n)
+	}
+}
+
+// spendsAnswer answers every outpoint the same.
+type spendsAnswer struct {
+	a   reader.Spend
+	err error
+}
+
+func (s spendsAnswer) Spend(context.Context, [borgrec.OriginLen]byte) (reader.Spend, error) {
+	return s.a, s.err
+}
+
+// TestFunderVoidCoinNeedsTheChain: a kept coin that only a void entry
+// spent goes back to the pool only when every chain view answers it
+// unspent as of the tip or later with no spend pending. A stale answer, a
+// spent or pending one, an error, one view of two disagreeing, no view or
+// no tip keeps it out (the wallet pays a new coin instead).
+func TestFunderVoidCoinNeedsTheChain(t *testing.T) {
+	ctx := context.Background()
+	pw, err := wallet.NewCompletedProtoWallet(priv(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &payWallet{CompletedProtoWallet: pw}
+	dir := t.TempDir()
+	j, err := state2.Open(filepath.Join(dir, journalFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	coins := filepath.Join(dir, coinsFile)
+	first := &WalletFunder{W: w, Originator: "test", Amount: 2000, Journal: j, Coins: coins}
+	in, _, err := first.Fee(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a token spent the coin and was made void
+	spender := transaction.NewTransaction()
+	spender.AddInput(&transaction.TransactionInput{SourceTXID: in.Tx.TxID(), SourceTxOutIndex: in.Vout, SequenceNumber: 0xffffffff})
+	spender.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: &script.Script{script.OpTRUE}})
+	if err := j.Add(state2.Entry{Kind: state2.KindToken}, spender); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.MarkVoid(spender.TxID().String(), "lost a race", 100); err != nil {
+		t.Fatal(err)
+	}
+	tip := func(context.Context) (uint32, error) { return 100, nil }
+	fresh := spendsAnswer{a: reader.Spend{AsOfHeight: 100}}
+	for _, c := range []struct {
+		name   string
+		spends []reader.Spends
+		tip    func(context.Context) (uint32, error)
+		back   bool
+	}{
+		{"fresh unspent", []reader.Spends{fresh}, tip, true},
+		{"both views agree", []reader.Spends{fresh, fresh}, tip, true},
+		{"stale", []reader.Spends{spendsAnswer{a: reader.Spend{AsOfHeight: 99}}}, tip, false},
+		{"spent", []reader.Spends{spendsAnswer{a: reader.Spend{Spent: true}}}, tip, false},
+		{"pending", []reader.Spends{spendsAnswer{a: reader.Spend{AsOfHeight: 100, Pending: true}}}, tip, false},
+		{"error", []reader.Spends{spendsAnswer{err: errors.New("down")}}, tip, false},
+		{"one view of two spent", []reader.Spends{fresh, spendsAnswer{a: reader.Spend{Spent: true}}}, tip, false},
+		{"no view", nil, tip, false},
+		{"no tip", []reader.Spends{fresh}, nil, false},
+		{"tip down", []reader.Spends{fresh}, func(context.Context) (uint32, error) { return 0, errors.New("down") }, false},
+	} {
+		f := &WalletFunder{W: w, Originator: "test", Amount: 2000, Journal: j, Coins: coins, Spends: c.spends, Tip: c.tip}
+		got, _, err := f.Fee(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if back := *got.Tx.TxID() == *in.Tx.TxID() && got.Vout == in.Vout; back != c.back {
+			t.Fatalf("%s: the coin back %v, want %v", c.name, back, c.back)
+		}
 	}
 }
