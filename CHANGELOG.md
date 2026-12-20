@@ -5,6 +5,37 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-20
+
+### Changed
+- Discovery (`org show` on a home with no organization) records an
+  organization on its own only when this wallet made it: its root is the
+  wallet's key and so is the root of its seq 0 token. The hosts' origins
+  class lists every organization whose spine has had the key as a root,
+  and a recovery token names any root without that key's signature
+  (spec 8), so anyone holding a recovery key could put an organization
+  under the wallet's key, and discovery recorded it. One made by another
+  key is now listed and never recorded (exit 1 when it is the only one; a
+  warning when the wallet's own is recorded beside it). New
+  `reader.Org.Creator`: the seq 0 token's root key.
+- With `-name`, an origin proven past the node's retention no longer lets
+  discovery record the one readable organization of that name. A node keeps
+  a transaction only until all its outputs are spent, so a live
+  organization's origin is pruned like any other: the skipped one may be
+  the wallet's own. Discovery records nothing and lists each readable
+  origin with its maker and the pruned ones (exit 1); `borg org use ORIGIN`
+  follows the operator's choice.
+- An organization whose read does not show its maker (the seq 0 token) is
+  treated as one another key made: listed, never recorded on its own.
+- `org use -yes` (new flag): `org use` refuses an organization rooted at
+  this wallet's key that the wallet did not make, or whose maker the read
+  does not show, unless `-yes` is given, since whoever holds its recovery
+  key can recover it away from the home. A device's home following the
+  organization it signs for, and an organization the wallet made, need no
+  `-yes`.
+- `org use` on the root's own home says `using … as its root`, and notes
+  the key that made the organization when it is not this wallet's.
+
 ## 0.15.2 - 2026-12-20
 
 ### Changed

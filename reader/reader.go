@@ -346,6 +346,24 @@ func descends(held Held, next *borgrec.Walked, v borgrec.View) bool {
 	return prefix(held.Steps, next.Steps)
 }
 
+// Creator is the root key of the organization's seq 0 token: the key that
+// made it, whose field signature that token carries (spec 7.1). A later
+// root came by a handover or a recovery, and a recovery token names any key
+// it likes without that key's signature (spec 8), so the tip's root does not
+// say who made the organization; this does. ok is false when the read holds
+// no record of the seq 0 token.
+func (o *Org) Creator() ([]byte, bool) {
+	if o.Walk == nil || len(o.Walk.Spine) == 0 {
+		return nil, false
+	}
+	for _, t := range o.path {
+		if t.txid == o.Walk.Spine[0] && t.org != nil {
+			return t.org.Org, true
+		}
+	}
+	return nil, false
+}
+
 // Roots are the root keys the canonical spine has had, oldest first, each
 // once: the tip's root last. Tooling reads the custody keys of earlier
 // roots from them (spec 11.5).

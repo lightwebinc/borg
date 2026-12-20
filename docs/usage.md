@@ -43,7 +43,7 @@ The home is `-home`, else `$BORG_HOME`, else `~/.borg`.
 | `org resume [-base TXID] [-drop-signer KEY]...` | the root takes back a halted chain (or drops steps after base): a root token on the anchor alone; a dropped signer also leaves every group (a new epoch each) and the roll |
 | `org recover -recovery-wallet URL [-from TXID] [-to-wallet URL] [-new-recovery KEY]` | a recovery token: recover-to-self (a new recovery key), or a new root; readers act on it 6 blocks deep |
 | `org handover -to-wallet URL` | the root moves to another wallet's key; the home takes that wallet |
-| `org use <origin>` | on a device's own home (its own wallet, `init` with the same hall): the organization it signs for |
+| `org use <origin>` | on a device's own home (its own wallet, `init` with the same hall): the organization it signs for; on a root's home, the organization to follow when `org show` names several or one this wallet did not make. `-yes` is required for one rooted at this wallet's key that it did not make (a handover or a recovery to it), or whose maker the read does not show |
 | `org step -drop-signer KEY...` | on a device's home: a signer's step (quorum 1) dropping signers, itself too, within `borg/drop/signer`; the root then rotates the groups the dropped key was in |
 | `org halt -confirm HALT` | on a device's home: spend the tip's token output to no token (quorum 1 only). Every signer stops; the root resumes with `org resume [-drop-signer KEY]` |
 | `role define <role> -permission P...` | a role (policy kind 0) |

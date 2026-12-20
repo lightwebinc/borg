@@ -8,6 +8,7 @@ import (
 
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/internal/engine2"
+	"github.com/lightwebinc/borg/reader"
 )
 
 // The signer verbs run on a device's own home and wallet: the device is a
@@ -17,15 +18,18 @@ import (
 const haltWord = "HALT"
 
 // cmdOrgUse points this home at an organization another home made, by its
-// origin: a device's home, to act as a signer.
+// origin: a device's home, to act as a signer; or a root's home, to follow
+// one discovery did not record (-yes for one rooted at this wallet's key
+// that it did not make).
 func cmdOrgUse(ctx context.Context, g *global, args []string) error {
 	fs := newFlags(g, "org use")
+	yes := fs.Bool("yes", false, "follow an organization rooted at this wallet's key that another key made, or whose maker the read does not show")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
-		return usage("org use <origin>")
+		return usage("org use [-yes] <origin>")
 	}
 	raw, err := hex.DecodeString(pos[0])
 	if err != nil || len(raw) != borgrec.OriginLen {
@@ -55,13 +59,35 @@ func cmdOrgUse(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return err
 	}
+	// An organization rooted at this wallet's key that it did not make
+	// (a handover or a recovery to the key, which needs no consent from
+	// it: spec 8) is followed only on -yes. A device's home follows an
+	// organization another key made by design, so the gate is on the root.
+	c, made := creatorOf(org)
+	if made {
+		made = bytes.Equal(c, e.root.Pub())
+	}
+	maker := "maker not shown"
+	if c != nil {
+		maker = fmt.Sprintf("made by key %x", c)
+	}
+	if !made && rootedAt(org, e.root.Pub()) && !*yes {
+		return refused("%s is rooted at this wallet's key but this wallet did not make it (%s): whoever holds its recovery key can recover it away from this home. Check, then give -yes to follow it", pos[0], maker)
+	}
 	if err := e.keep(hall, o); err != nil {
 		return err
 	}
-	if p := engine2.Position(org.Walk.TipOrg.Signers, e.root.Pub()); p == 0 {
+	if bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()) {
+		_, _ = fmt.Fprintf(e.stdout, "using %s as its root, key %x\n", pos[0], e.root.Pub())
+	} else if p := engine2.Position(org.Walk.TipOrg.Signers, e.root.Pub()); p == 0 {
 		_, _ = fmt.Fprintf(e.stdout, "using %s; this wallet's key %x is not a signer yet\n", pos[0], e.root.Pub())
 	} else {
 		_, _ = fmt.Fprintf(e.stdout, "using %s as signer %d, key %x\n", pos[0], p, e.root.Pub())
+	}
+	// After the using line, which stays the first line and names this
+	// wallet's key.
+	if !made {
+		_, _ = fmt.Fprintf(e.stdout, "note: %s was not made by this wallet (%s)\n", pos[0], maker)
 	}
 	return nil
 }
@@ -207,4 +233,19 @@ func cmdOrgStep(ctx context.Context, g *global, args []string) error {
 		return incomplete(unmined)
 	}
 	return nil
+}
+
+// creatorOf is reader.Org.Creator; tests replace it to read an
+// organization whose path lacks the seq 0 token.
+var creatorOf = (*reader.Org).Creator
+
+// rootedAt says the organization's canonical spine has had key as a root
+// key: what the hosts' origins class lists under it.
+func rootedAt(org *reader.Org, key []byte) bool {
+	for _, r := range org.Roots() {
+		if bytes.Equal(r, key) {
+			return true
+		}
+	}
+	return false
 }
