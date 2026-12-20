@@ -623,7 +623,7 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 		}
 		// one line, however many: a wallet with years of old
 		// organizations past the node's retention has many
-		_, _ = fmt.Fprintf(e.stderr, "borg: warning: skipped %d origin(s) past the node's retention; chose %x, named %s; the first skipped: %x\n", len(maybePruned), found[0], e.find, maybePruned[0].o)
+		_, _ = fmt.Fprintf(e.stderr, "borg: warning: skipped %d origin(s) past the node's retention; chose %x, named %s; the first skipped: %x. This home follows the chosen origin from now on, never a skipped one; to follow another, start a new home (borg init) and run borg org use ORIGIN there\n", len(maybePruned), found[0], e.find, maybePruned[0].o)
 	} else if len(maybePruned) > 0 && len(found) == 0 {
 		return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, maybePruned[0].o, maybePruned[0].err)
 	}

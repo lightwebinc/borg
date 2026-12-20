@@ -335,7 +335,9 @@ Exit 1, by message:
   deep or more, and the node serves the other organization's tip, mined
   after the old origin's spender) is
   skipped with a warning naming the origin chosen, when
-  exactly one other origin has that name. Any other origin that cannot be
+  exactly one other origin has that name. The home follows the chosen
+  origin from then on; to follow another, start a new home (`borg init`)
+  and run `borg org use ORIGIN` there. Any other origin that cannot be
   read now stops the search with exit 3, and nothing is recorded: run it
   again later.
 - a rollback, or a proof that does not verify against your headers: a

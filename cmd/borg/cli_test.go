@@ -73,6 +73,9 @@ type world struct {
 	// txDown, the node serves none (a route miss, a node down)
 	txGone map[[32]byte]bool
 	txDown bool
+	// txErr, when set for a transaction, is the node's answer to its fetch
+	// (a 500, a timeout)
+	txErr map[[32]byte]error
 }
 
 // worldTx is the node's transaction source: what the world mined, but
@@ -84,6 +87,9 @@ func (w worldTx) TxRaw(_ context.Context, txid string) ([]byte, error) {
 	defer w.x.mu.Unlock()
 	h, err := chainhash.NewHashFromHex(txid)
 	if err != nil {
+		return nil, err
+	}
+	if err := w.x.txErr[[32]byte(*h)]; err != nil {
 		return nil, err
 	}
 	tx, ok := w.x.txs[[32]byte(*h)]
@@ -620,7 +626,7 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	}
 	notFound := fmt.Errorf("%w: %w", nodeapi.ErrSpendUnknown, &nodeapi.HTTPError{Method: "GET", Path: "/api/v1/utxos/x/json", Status: 404, Body: "NOT_FOUND"})
 	timeout := errors.New("host timeout")
-	t.Cleanup(func() { r.x.spendFault, r.x.txGone, r.x.txDown = nil, nil, false })
+	t.Cleanup(func() { r.x.spendFault, r.x.txGone, r.x.txDown, r.x.txErr = nil, nil, false, nil })
 	gone := map[[32]byte]bool{[32]byte(old[:32]): true}
 	second, err := r.x.w.Spends().Spend(context.Background(), borgrec.Outpoint(first.Txid, borgrec.VoutToken))
 	if err != nil || !second.Spent {
@@ -631,6 +637,10 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	liveFirst, err := r.x.w.Spends().Spend(context.Background(), live)
 	if err != nil || !liveFirst.Spent {
 		t.Fatalf("the live origin's spender: %+v %v", liveFirst, err)
+	}
+	// the live organization is one token: its token output unspent
+	if tip, err := r.x.w.Spends().Spend(context.Background(), borgrec.Outpoint(liveFirst.Txid, borgrec.VoutToken)); err != nil || tip.Spent {
+		t.Fatalf("the live tip is not the origin's spender: %+v %v", tip, err)
 	}
 	tipGone := map[[32]byte]bool{[32]byte(old[:32]): true, liveFirst.Txid: true}
 	type faults = map[[borgrec.OriginLen]byte]error
@@ -645,6 +655,8 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		{"a transient error on the live origin, the old one readable", faults{live: timeout}, nil, false, []string{"-name", "acme"}},
 		{"a 404 on the shallow live origin", faults{live: notFound}, nil, false, []string{"-name", "acme"}},
 		{"a 404 on the old origin's spend, its transaction still served", faults{old: notFound}, nil, false, []string{"-name", "acme"}},
+		{"a 404 on the old origin's spend, its transaction fetch a 500", faults{old: notFound}, nil, false, []string{"-name", "acme", "-tx-err"}},
+		{"a 404 on the old origin's spend, its transaction fetch timing out", faults{old: notFound}, nil, false, []string{"-name", "acme", "-tx-timeout"}},
 		{"a 404 on the old origin from a node that serves nothing", faults{old: notFound}, gone, true, []string{"-name", "acme"}},
 		{"a 404 on the old origin from a node that does not serve the live tip", faults{old: notFound}, tipGone, false, []string{"-name", "acme"}},
 		{"a 404 on an origin not past retention, its transaction gone", faults{old: notFound, shallow: notFound}, map[[32]byte]bool{[32]byte(old[:32]): true, [32]byte(shallow[:32]): true}, false, []string{"-name", "acme"}},
@@ -653,8 +665,18 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	} {
 		r.home = filepath.Join(t.TempDir(), "restored")
 		r.must("-hall", testHall, "init")
-		r.x.spendFault, r.x.txGone, r.x.txDown = c.fault, c.gone, c.down
-		r.want(exitIncomplete, "this home has no organization", append([]string{"org", "show"}, c.args...)...)
+		r.x.spendFault, r.x.txGone, r.x.txDown, r.x.txErr = c.fault, c.gone, c.down, nil
+		args := c.args
+		if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "-tx-") {
+			// the origin's transaction answered with an error not a 404
+			txErr := error(&nodeapi.HTTPError{Method: "GET", Path: "/api/v1/tx/x", Status: 500, Body: "internal"})
+			if args[n-1] == "-tx-timeout" {
+				txErr = context.DeadlineExceeded
+			}
+			r.x.txErr = map[[32]byte]error{[32]byte(old[:32]): txErr}
+			args = args[:n-1]
+		}
+		r.want(exitIncomplete, "this home has no organization", append([]string{"org", "show"}, args...)...)
 		if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
 			t.Fatalf("%s: recorded %v %v", c.why, s.Orgs, err)
 		}
@@ -665,9 +687,9 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	for _, g := range []map[[32]byte]bool{gone, spenderGone, historyGone} {
 		r.home = filepath.Join(t.TempDir(), "restored")
 		r.must("-hall", testHall, "init")
-		r.x.spendFault, r.x.txGone, r.x.txDown = faults{old: notFound}, g, false
+		r.x.spendFault, r.x.txGone, r.x.txDown, r.x.txErr = faults{old: notFound}, g, false, nil
 		c, o, e := r.run("org", "show", "-name", "acme")
-		if c != exitOK || !strings.Contains(e, fmt.Sprintf("skipped 1 origin(s) past the node's retention; chose %x, named acme", live)) {
+		if c != exitOK || !strings.Contains(e, fmt.Sprintf("skipped 1 origin(s) past the node's retention; chose %x, named acme", live)) || !strings.Contains(e, "borg org use ORIGIN") {
 			t.Fatalf("org show -name acme past a pruned origin: exit %d\n%s%s", c, o, e)
 		}
 		if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(live[:]) {
@@ -688,6 +710,45 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		t.Fatalf("two matches: recorded %v %v", s.Orgs, err)
 	}
 	r.x.spendFault, r.x.txGone = nil, nil
+}
+
+// TestRestoreRetentionBoundary: an origin whose spender is 2015 blocks
+// below the header tip is not past retention (exit 3); at 2016 it is.
+func TestRestoreRetentionBoundary(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	old := originOf(t, r.must("org", "create", "acme"))
+	r.home = filepath.Join(t.TempDir(), "live")
+	r.must("-hall", testHall, "init")
+	live := originOf(t, r.must("org", "create", "acme"))
+	ctx := context.Background()
+	sp, err := r.x.w.Spends().Spend(ctx, old)
+	if err != nil || !sp.Spent {
+		t.Fatalf("the old origin's spender: %+v %v", sp, err)
+	}
+	h := r.x.w.Height(sp.Txid)
+	if h == 0 {
+		t.Fatalf("spender not mined")
+	}
+	notFound := fmt.Errorf("%w: %w", nodeapi.ErrSpendUnknown, &nodeapi.HTTPError{Method: "GET", Path: "/api/v1/utxos/x/json", Status: 404, Body: "NOT_FOUND"})
+	t.Cleanup(func() { r.x.spendFault, r.x.txGone = nil, nil })
+	r.x.spendFault = map[[borgrec.OriginLen]byte]error{old: notFound}
+	r.x.txGone = map[[32]byte]bool{[32]byte(old[:32]): true}
+	r.home = filepath.Join(t.TempDir(), "at2015")
+	r.must("-hall", testHall, "init")
+	if r.x.w.Tip > h+retentionDepth-1 {
+		t.Fatalf("spender at %d, tip %d", h, r.x.w.Tip)
+	}
+	r.x.blocks(h + retentionDepth - 1 - r.x.w.Tip)
+	if r.x.w.Tip-h != retentionDepth-1 {
+		t.Fatalf("depth %d", r.x.w.Tip-h)
+	}
+	r.want(exitIncomplete, "this home has no organization", "org", "show", "-name", "acme")
+	r.x.blocks(1)
+	c, o, e := r.run("org", "show", "-name", "acme")
+	if c != exitOK || !strings.Contains(e, fmt.Sprintf("chose %x", live)) {
+		t.Fatalf("at depth %d: exit %d\n%s%s", r.x.w.Tip-h, c, o, e)
+	}
 }
 
 // TestRestoreLiveTipOlder: the old origin pruned, but the live

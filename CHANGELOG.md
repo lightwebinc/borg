@@ -31,7 +31,8 @@ until 1.0, a minor release may change the configuration.
   with no unmined spend pending, and no live entry spends it. Before, it
   went back at once, whatever the chain said.
 - `org show -name NAME` on a new home skips, with a warning that names the
-  origin chosen, an origin past the node's retention when exactly one
+  origin chosen and says how to follow another (a new home and
+  `org use ORIGIN`), an origin past the node's retention when exactly one
   other origin can be read and has that name. Past retention means proven
   on every configured node: its spend answer for the origin is a 404 and
   it does not serve the origin's transaction (404), while a host gives
