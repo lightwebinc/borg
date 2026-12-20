@@ -208,8 +208,9 @@ its root; the home records one only when this wallet made it (its first
 token's root). `org show -name NAME` picks one when the wallet roots
 several. When an origin of that name is past the node's retention, or the
 only match was made by another key and handed or recovered to this one,
-nothing is recorded: the command lists the origins, and `borg org use
-ORIGIN` follows the one you choose.
+nothing is recorded: the command lists the origins with their makers,
+and `borg org use ORIGIN` follows the one you choose (`-yes` for one
+another key made).
 
 ## 12. An application's index
 

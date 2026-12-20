@@ -338,15 +338,22 @@ Exit 1, by message:
   more, and the node serves the readable organization's tip, mined after
   that spender). A node keeps a transaction only until all its outputs are
   spent, so a live organization's origin is pruned too: the skipped one
-  may be yours. borg records nothing; check which one you mean and run
-  `borg org use ORIGIN`.
+  may be yours. borg records nothing and lists each readable origin with
+  its maker (`made by this wallet`, `made by key …`, or `maker not
+  shown`); check which one you mean and run `borg org use ORIGIN`.
 - `… no organization … that this wallet made` (exit 1), or a warning
   `rooted at this wallet's key that another key made, not followed`: the
   hosts list every organization whose spine has had your key as a root,
   and a recovery token can name any key as the new root without that
   key's consent. borg records on its own only an organization your wallet
-  made itself. Follow one handed to you on purpose with `borg org use
-  ORIGIN`; it says which key made it.
+  made itself; one whose maker the read does not show counts as made by
+  another key. Follow one handed to you on purpose with `borg org use
+  -yes ORIGIN`: without `-yes` it is refused, because whoever holds that
+  organization's recovery key can recover it away from your home.
+  Anyone holding a recovery key can also put organizations under your key
+  with your organization's name. They are never followed, but they make
+  discovery list them, and with a pruned origin of yours they join the
+  list it refuses with, so you choose by origin.
 - a rollback, or a proof that does not verify against your headers: a
   host or a source answered something that fails a check. Waiting does
   not mend it; look at the named host or source.

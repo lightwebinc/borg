@@ -22,10 +22,18 @@ until 1.0, a minor release may change the configuration.
   discovery record the one readable organization of that name. A node keeps
   a transaction only until all its outputs are spent, so a live
   organization's origin is pruned like any other: the skipped one may be
-  the wallet's own. Discovery records nothing and lists the readable origin
-  and the pruned ones (exit 1); `borg org use ORIGIN` follows the
-  operator's choice.
-- `org use` on the root's own home says `using … as its root`, and names
+  the wallet's own. Discovery records nothing and lists each readable
+  origin with its maker and the pruned ones (exit 1); `borg org use ORIGIN`
+  follows the operator's choice.
+- An organization whose read does not show its maker (the seq 0 token) is
+  treated as one another key made: listed, never recorded on its own.
+- `org use -yes` (new flag): `org use` refuses an organization rooted at
+  this wallet's key that the wallet did not make, or whose maker the read
+  does not show, unless `-yes` is given, since whoever holds its recovery
+  key can recover it away from the home. A device's home following the
+  organization it signs for, and an organization the wallet made, need no
+  `-yes`.
+- `org use` on the root's own home says `using … as its root`, and notes
   the key that made the organization when it is not this wallet's.
 
 ## 0.15.2 - 2026-12-20

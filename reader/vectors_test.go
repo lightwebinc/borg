@@ -1,6 +1,7 @@
 package reader_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -131,6 +132,7 @@ func mineKeyed(t *testing.T, hexes map[string]string) (*readertest.World, map[st
 // spend source, each transaction held to the headers.
 func TestSpineVectors(t *testing.T) {
 	n := 0
+	moved := map[string]bool{}
 	for _, c := range append(loadCases(t, "spine-v2"), loadCases(t, "recovery-v2")...) {
 		var want walkWant
 		if err := json.Unmarshal(c.Expect, &want); err != nil || want.Status == "" {
@@ -148,10 +150,17 @@ func TestSpineVectors(t *testing.T) {
 			}
 			o, err := readFirst(t, w.Reader(), first)
 			checkWalk(t, o, err, want)
+			if want.Status != borgrec.StatusUnverified {
+				moved[c.Name] = checkCreator(t, o, c.Hex)
+			}
 		})
 	}
 	if n == 0 {
 		t.Fatal("no walk vectors")
+	}
+	// the creator stays the seq 0 key past a handover
+	if !moved["handover"] || !moved["after-handover"] || moved["steps"] {
+		t.Fatalf("creator against the tip's root: %v", moved)
 	}
 }
 
@@ -210,8 +219,16 @@ func TestRecoveryVectors(t *testing.T) {
 				rec.Tip = e.RecoveredHeights["tip"]
 				r2 := rec.Reader()
 				r2.Memory = r.Memory
+				held1, _ := o.Creator()
 				o, err = readFirst(t, r2, first)
 				checkWalk(t, o, err, *e.Recovered)
+				// the creator stays the seq 0 key past a recovery
+				if !checkCreator(t, o, c.Hex) {
+					t.Fatal("the recovered root is the creator: the case moves no root")
+				}
+				if cr, _ := o.Creator(); !bytes.Equal(held1, cr) {
+					t.Fatal("the recovery changed the creator")
+				}
 			})
 		}
 	}

@@ -622,10 +622,76 @@ func TestRestoreNotMadeByWallet(t *testing.T) {
 		t.Fatalf("recorded %v %v, want %x", s.Orgs, err, own)
 	}
 
-	// an explicit choice follows the planted one, saying who made it
+	// an explicit choice follows the planted one only on -yes, saying who
+	// made it
 	r.home = filepath.Join(t.TempDir(), "chosen")
 	r.must("-hall", testHall, "init")
-	r.want(exitOK, "was made by key "+key(5), "org", "use", hex.EncodeToString(planted[:]))
+	ph := hex.EncodeToString(planted[:])
+	r.want(exitRefused, "made by key "+key(5)+"): whoever holds its recovery key can recover it away", "org", "use", ph)
+	if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+		t.Fatalf("org use without -yes: recorded %v %v", s.Orgs, err)
+	}
+	r.want(exitOK, "not made by this wallet (made by key "+key(5)+")", "org", "use", "-yes", ph)
+	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != ph {
+		t.Fatalf("org use -yes: recorded %v %v", s.Orgs, err)
+	}
+	// the wallet's own needs no -yes
+	r.home = filepath.Join(t.TempDir(), "chosen-own")
+	r.must("-hall", testHall, "init")
+	c, o, e = r.run("org", "use", hex.EncodeToString(own[:]))
+	if c != exitOK || strings.Contains(o+e, "not made by this wallet") {
+		t.Fatalf("org use own: exit %d\n%s%s", c, o, e)
+	}
+}
+
+// TestRestoreHandedOver: an organization another wallet made and handed
+// over to this wallet's key is rooted at the key but not made by it, so a
+// restored home refuses it like a planted one, and org use takes -yes.
+func TestRestoreHandedOver(t *testing.T) {
+	r := newRig(t)
+	r.home = filepath.Join(t.TempDir(), "other")
+	r.must("-wallet", "w:5", "-hall", testHall, "init")
+	given := originOf(t, r.must("-wallet", "w:5", "org", "create", "acme"))
+	r.must("-wallet", "w:5", "org", "handover", "-to-wallet", "w:1")
+	r.x.blocks(1)
+
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	c, o, e := r.run("org", "show", "-name", "acme")
+	if c != exitRefused || !strings.Contains(e, "that this wallet made") ||
+		!strings.Contains(e, fmt.Sprintf("%x acme (made by key %s)", given, key(5))) {
+		t.Fatalf("handed over: exit %d\n%s%s", c, o, e)
+	}
+	if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+		t.Fatalf("handed over: recorded %v %v", s.Orgs, err)
+	}
+	r.want(exitRefused, "give -yes", "org", "use", hex.EncodeToString(given[:]))
+	r.want(exitOK, "as its root", "org", "use", "-yes", hex.EncodeToString(given[:]))
+}
+
+// TestRestoreMakerNotShown: a read whose path lacks the seq 0 token shows
+// no maker; discovery never records such an organization, and org use
+// takes -yes for it, as for one another key made.
+func TestRestoreMakerNotShown(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	own := originOf(t, r.must("org", "create", "acme"))
+	t.Cleanup(func() { creatorOf = (*reader.Org).Creator })
+	creatorOf = func(*reader.Org) ([]byte, bool) { return nil, false }
+
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	for _, args := range [][]string{nil, {"-name", "acme"}} {
+		c, o, e := r.run(append([]string{"org", "show"}, args...)...)
+		if c != exitRefused || !strings.Contains(e, fmt.Sprintf("%x acme (maker not shown)", own)) {
+			t.Fatalf("org show %v, maker not shown: exit %d\n%s%s", args, c, o, e)
+		}
+		if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+			t.Fatalf("maker not shown: recorded %v %v", s.Orgs, err)
+		}
+	}
+	r.want(exitRefused, "(maker not shown): whoever holds its recovery key", "org", "use", hex.EncodeToString(own[:]))
+	r.want(exitOK, "not made by this wallet (maker not shown)", "org", "use", "-yes", hex.EncodeToString(own[:]))
 }
 
 // originOf is the origin a command printed.
@@ -741,6 +807,7 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		r.x.spendFault, r.x.txGone, r.x.txDown, r.x.txErr = faults{old: notFound}, g, false, nil
 		c, o, e := r.run("org", "show", "-name", "acme")
 		if c != exitRefused || !strings.Contains(e, fmt.Sprintf("the one readable organization named acme is %x", live)) ||
+			!strings.Contains(e, fmt.Sprintf("%x acme (readable, made by this wallet)", live)) ||
 			!strings.Contains(e, fmt.Sprintf("%x (pruned)", old)) || !strings.Contains(e, "borg org use ORIGIN") {
 			t.Fatalf("org show -name acme past a pruned origin: exit %d\n%s%s", c, o, e)
 		}
@@ -752,6 +819,37 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(live[:]) {
 			t.Fatalf("org use: recorded %v %v, want %x", s.Orgs, err, live)
 		}
+	}
+
+	// an acme planted under this wallet's key (recovered to it) as well:
+	// with the live one readable, the refusal lists this wallet's own,
+	// then the planted one with its maker, then the pruned origin
+	r.x.spendFault, r.x.txGone = nil, nil
+	r.home = filepath.Join(t.TempDir(), "other")
+	r.must("-wallet", "w:5", "-hall", testHall, "init")
+	planted := originOf(t, r.must("-wallet", "w:5", "org", "create", "acme", "-recovery", key(6)))
+	r.must("-wallet", "w:5", "org", "recover", "-recovery-wallet", "w:6", "-to-wallet", "w:1")
+	r.x.blocks(borgrec.RecoveryConfirmations)
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	r.x.spendFault, r.x.txGone = faults{old: notFound}, gone
+	c, o, e := r.run("org", "show", "-name", "acme")
+	iOwn := strings.Index(e, fmt.Sprintf("%x acme (readable, made by this wallet)", live))
+	iPlanted := strings.Index(e, fmt.Sprintf("%x acme (readable, made by key %s)", planted, key(5)))
+	iPruned := strings.Index(e, fmt.Sprintf("%x (pruned)", old))
+	if c != exitRefused || iOwn < 0 || iPlanted < iOwn || iPruned < iPlanted {
+		t.Fatalf("planted and pruned: exit %d\n%s%s", c, o, e)
+	}
+	// without this wallet's own readable, the planted one proves nothing
+	// about the unread origins: a retry (exit 3), never the not-made
+	// refusal
+	r.x.spendFault, r.x.txGone = faults{old: notFound, live: notFound}, map[[32]byte]bool{[32]byte(old[:32]): true, [32]byte(live[:32]): true}
+	c, o, e = r.run("org", "show", "-name", "acme")
+	if c != exitIncomplete || strings.Contains(e, "that this wallet made") {
+		t.Fatalf("planted, the rest unread: exit %d\n%s%s", c, o, e)
+	}
+	if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+		t.Fatalf("planted and pruned: recorded %v %v", s.Orgs, err)
 	}
 
 	// two readable origins of the name: refused, pruned one or not

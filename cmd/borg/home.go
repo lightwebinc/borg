@@ -558,7 +558,8 @@ func (e *env) origin(ctx context.Context, hall string) ([borgrec.OriginLen]byte,
 // root, and a recovery token names any root it likes without that key's
 // signature (spec 8), so anyone holding a recovery key can put an
 // organization under this wallet's key; one this wallet did not make is
-// listed, never recorded on its own (borg org use ORIGIN follows it).
+// listed, never recorded on its own (borg org use -yes ORIGIN follows it),
+// and so is one whose read does not show its maker.
 // Exactly one is recorded in the home; none, or more than one (narrow with
 // org show -name), is refused. An origin that cannot be read may be this
 // wallet's own, so it stops discovery (exit 3, nothing recorded). With
@@ -581,6 +582,7 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 	var found [][borgrec.OriginLen]byte
 	var names []string
 	var notMade []string // rooted at this wallet's key, made by another
+	var makers []string  // each of notMade's origin, name and maker, for the pruned list
 	var unread []error
 	type maybe struct {
 		o   [borgrec.OriginLen]byte
@@ -612,12 +614,13 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 		if e.find != "" && org.Walk.TipOrg.Name != e.find {
 			continue
 		}
-		if c, ok := org.Creator(); !ok || !bytes.Equal(c, e.root.Pub()) {
-			made := "a key the read does not show"
+		if c, ok := creatorOf(org); !ok || !bytes.Equal(c, e.root.Pub()) {
+			maker := "maker not shown"
 			if ok {
-				made = fmt.Sprintf("key %x", c)
+				maker = fmt.Sprintf("made by key %x", c)
 			}
-			notMade = append(notMade, fmt.Sprintf("%x %s (made by %s)", o, org.Walk.TipOrg.Name, made))
+			notMade = append(notMade, fmt.Sprintf("%x %s (%s)", o, org.Walk.TipOrg.Name, maker))
+			makers = append(makers, fmt.Sprintf("%x %s (readable, %s)", o, org.Walk.TipOrg.Name, maker))
 			continue
 		}
 		found = append(found, o)
@@ -639,20 +642,26 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 		}
 		// a skipped origin may be this wallet's live organization (its
 		// origin pruned like any other spent output): record nothing,
-		// the operator chooses
-		skipped := make([]string, 0, len(maybePruned))
+		// the operator chooses, from each readable origin with its maker
+		// (this wallet's own told from one planted under its key)
+		list := []string{fmt.Sprintf("%x %s (readable, made by this wallet)", found[0], e.find)}
+		list = append(list, makers...)
 		for _, m := range maybePruned {
-			skipped = append(skipped, fmt.Sprintf("%x", m.o))
+			list = append(list, fmt.Sprintf("%x (pruned)", m.o))
 		}
-		return none, refused("this home has no organization in %s, and records none on its own: the one readable organization named %s is %x, and %d origin(s) of this wallet past the node's retention (pruned) could not be read, any of which may be a live organization of that name. Check, then follow one with borg org use ORIGIN:\n  %x %s (readable)\n  %s (pruned)",
-			hall, e.find, found[0], len(maybePruned), found[0], e.find, strings.Join(skipped, " (pruned)\n  "))
+		return none, refused("this home has no organization in %s, and records none on its own: the one readable organization named %s is %x, made by this wallet, and %d origin(s) of this wallet past the node's retention (pruned) could not be read, any of which may be a live organization of that name. Check, then follow one with borg org use ORIGIN:\n  %s",
+			hall, e.find, found[0], len(maybePruned), strings.Join(list, "\n  "))
 	} else if len(maybePruned) > 0 && len(found) == 0 {
+		// with no readable organization of this wallet's own (one planted
+		// under its key is no proof the node answers for this wallet),
+		// an unread origin may be its own: a retry, never the not-made
+		// refusal
 		return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, maybePruned[0].o, maybePruned[0].err)
 	}
 	switch len(found) {
 	case 0:
 		if len(notMade) > 0 {
-			return none, refused("this home has no organization in %s that this wallet made; the hosts verify %d rooted at its key that another key made (a handover or a recovery to this key), never recorded on their own. Check, then follow one with borg org use ORIGIN:\n  %s", hall, len(notMade), strings.Join(notMade, "\n  "))
+			return none, refused("this home has no organization in %s that this wallet made; the hosts verify %d rooted at its key that another key made (a handover or a recovery to this key), never recorded on their own: whoever holds one's recovery key can recover it away from this home. Check, then follow one with borg org use -yes ORIGIN:\n  %s", hall, len(notMade), strings.Join(notMade, "\n  "))
 		}
 		return none, usage("this home has no organization in %s, and the hosts verify none under this wallet: run borg org create", hall)
 	case 1:
