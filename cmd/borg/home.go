@@ -646,13 +646,17 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 const retentionDepth = 2016
 
 // pruned says the origin o is past the node's retention, positively, on
-// every configured node: its spend source answers o with a 404; a host
-// gives a token spending o whose proof checks against this home's
-// headers at least retentionDepth blocks below their tip, and the same
-// node does not serve that token (404: it pruned it); and the same node
-// serves known, a transaction it must hold (a live tip token), so the 404s
-// are not a route miss, a dead node or one without the index. Anything
-// else is not.
+// every configured node: its spend source answers o with a 404; the node
+// does not serve the origin's transaction (404); a host gives a token
+// spending o whose proof checks against this home's headers at least
+// retentionDepth blocks below their tip, and the same node serves that
+// token; and it serves known, a transaction it must hold (a live tip
+// token). A node prunes a transaction once all its outputs are spent and
+// it is past retention, as the origin's chain tree is; the spender, which
+// still has unspent outputs, it keeps. Serving the deep spender and the
+// tip but not the transaction the spender spends rules out a route miss,
+// a node down or lagging, or one without the index. Anything else is not
+// proof.
 func (e *env) pruned(ctx context.Context, hall string, o [borgrec.OriginLen]byte, known [32]byte) bool {
 	if len(e.nodes) == 0 || e.headers == nil {
 		return false
@@ -661,6 +665,7 @@ func (e *env) pruned(ctx context.Context, hall string, o [borgrec.OriginLen]byte
 	if !ok {
 		return false
 	}
+	origin := chainhash.Hash([32]byte(o[:32])).String()
 	for _, nd := range e.nodes {
 		if nd.spends == nil || nd.tx == nil {
 			return false
@@ -668,11 +673,13 @@ func (e *env) pruned(ctx context.Context, hall string, o [borgrec.OriginLen]byte
 		if _, err := nd.spends.Spend(ctx, o); err == nil || !nodeapi.IsHTTP(err, http.StatusNotFound) {
 			return false
 		}
-		if _, err := nd.tx.TxRaw(ctx, chainhash.Hash(spender).String()); err == nil || !nodeapi.IsNotFound(err) {
+		if _, err := nd.tx.TxRaw(ctx, origin); err == nil || !nodeapi.IsNotFound(err) {
 			return false
 		}
-		if _, err := nd.tx.TxRaw(ctx, chainhash.Hash(known).String()); err != nil {
-			return false
+		for _, id := range [][32]byte{spender, known} {
+			if _, err := nd.tx.TxRaw(ctx, chainhash.Hash(id).String()); err != nil {
+				return false
+			}
 		}
 	}
 	return true

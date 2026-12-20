@@ -593,8 +593,9 @@ func originOf(t *testing.T, out string) [borgrec.OriginLen]byte {
 // An origin whose read fails stops discovery (exit 3, nothing recorded),
 // unless -name is given, exactly one readable origin has the name, the
 // read failed at the spend source, and the node is shown to have pruned
-// the origin: a 404 for its spend, a 404 for its spender (a host's,
-// proven that deep), and the readable match's tip served. Then it is
+// the origin: a 404 for its spend and for its transaction, while it
+// serves the origin's spender (a host's, proven that deep) and the
+// readable match's tip. Then it is
 // skipped with a warning naming the origin chosen. Every other case is
 // exit 3: a home must never record the other origin for good because of
 // a read that may pass. Two readable matches are refused, as ever.
@@ -613,7 +614,13 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	notFound := fmt.Errorf("%w: %w", nodeapi.ErrSpendUnknown, &nodeapi.HTTPError{Method: "GET", Path: "/api/v1/utxos/x/json", Status: 404, Body: "NOT_FOUND"})
 	timeout := errors.New("host timeout")
 	t.Cleanup(func() { r.x.spendFault, r.x.txGone, r.x.txDown = nil, nil, false })
-	gone := map[[32]byte]bool{first.Txid: true}
+	gone := map[[32]byte]bool{[32]byte(old[:32]): true}
+	spenderGone := map[[32]byte]bool{[32]byte(old[:32]): true, first.Txid: true}
+	liveFirst, err := r.x.w.Spends().Spend(context.Background(), live)
+	if err != nil || !liveFirst.Spent {
+		t.Fatalf("the live origin's spender: %+v %v", liveFirst, err)
+	}
+	tipGone := map[[32]byte]bool{[32]byte(old[:32]): true, liveFirst.Txid: true}
 	type faults = map[[borgrec.OriginLen]byte]error
 	for _, c := range []struct {
 		why   string
@@ -625,8 +632,10 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		{"a transient error on the old origin", faults{old: timeout}, gone, false, []string{"-name", "acme"}},
 		{"a transient error on the live origin, the old one readable", faults{live: timeout}, nil, false, []string{"-name", "acme"}},
 		{"a 404 on the shallow live origin", faults{live: notFound}, nil, false, []string{"-name", "acme"}},
-		{"a 404 on the old origin whose spender the node still serves", faults{old: notFound}, nil, false, []string{"-name", "acme"}},
+		{"a 404 on the old origin's spend, its transaction still served", faults{old: notFound}, nil, false, []string{"-name", "acme"}},
+		{"a 404 on the old origin, its spender not served either", faults{old: notFound}, spenderGone, false, []string{"-name", "acme"}},
 		{"a 404 on the old origin from a node that serves nothing", faults{old: notFound}, gone, true, []string{"-name", "acme"}},
+		{"a 404 on the old origin from a node that does not serve the live tip", faults{old: notFound}, tipGone, false, []string{"-name", "acme"}},
 		{"a pruned origin without -name", faults{old: notFound}, gone, false, nil},
 		{"every origin unread", faults{old: notFound, live: timeout}, gone, false, []string{"-name", "acme"}},
 	} {

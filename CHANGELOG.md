@@ -33,11 +33,13 @@ until 1.0, a minor release may change the configuration.
 - `org show -name NAME` on a new home skips, with a warning that names the
   origin chosen, an origin past the node's retention when exactly one
   other origin can be read and has that name. Past retention means proven
-  on every configured node: its spend answer for the origin is a 404, a
-  host gives the origin's spender with a proof at least 2016 blocks deep
-  and the node does not serve that spender (404), and the node does serve
-  the chosen organization's tip token, so the 404s are not a route miss
-  or a node that is down. It stopped with exit 3 before. Any other failed
+  on every configured node: its spend answer for the origin is a 404 and
+  it does not serve the origin's transaction (404), while it does serve
+  the origin's spender, which a host gives with a proof at least 2016
+  blocks deep, and the chosen organization's tip token. A node prunes a
+  transaction whose outputs are all spent, as the origin's is, and keeps
+  the spender, whose outputs are not; serving those two rules out a route
+  miss, a node that is down or lagging, or one without the index. It stopped with exit 3 before. Any other failed
   read, or no `-name`, still stops with exit 3 and records nothing: a read
   that may pass must never leave the home on the other origin. Two
   readable origins of the name are refused as before.
