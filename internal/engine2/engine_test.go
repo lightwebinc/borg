@@ -2548,6 +2548,9 @@ func TestVoidFinalOnMinedSpender(t *testing.T) {
 	if en, _, _ := e.J.Get(first); en.Final || e.Outstanding(ctx) == 0 {
 		t.Fatalf("%+v: final one block deep", en)
 	}
+	if n := e.Shallow(); n != 1 {
+		t.Fatalf("shallow %d, want the one void waiting for depth", n)
+	}
 	d.height += FinalDepth
 	if _, err := e.Confirm(ctx); err != nil {
 		t.Fatalf("confirm: %v", err)

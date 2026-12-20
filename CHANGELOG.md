@@ -16,7 +16,9 @@ until 1.0, a minor release may change the configuration.
   counting once the chain proves it dead: an input spent by another mined
   transaction, or a replacement mined in its place, at least 6 blocks deep;
   or a parent proven dead the same way, which covers the entries that rode
-  it. Such a void is final and no longer asked about. A void with no such
+  it. Such a void is final and no longer asked about. While the proof is
+  not yet that deep, `confirm` says it is waiting for the winning
+  transaction to be 6 blocks deep. A void with no such
   proof counts until it is 144 blocks old (`VoidAge`), the point after
   which the confirmation pass already stopped asking the chain about it.
   Before, `confirm` counted it for ever.
@@ -29,12 +31,16 @@ until 1.0, a minor release may change the configuration.
   with no unmined spend pending, and no live entry spends it. Before, it
   went back at once, whatever the chain said.
 - `org show -name NAME` on a new home skips, with a warning that names the
-  origin chosen, an origin past the node's retention when another origin
-  has that name. Past retention means proven: the spend source does not
-  serve the origin (404) and a host gives its spender with a proof at
-  least 2016 blocks deep. It stopped with exit 3 before. Any other failed
+  origin chosen, an origin past the node's retention when exactly one
+  other origin can be read and has that name. Past retention means proven
+  on every configured node: its spend answer for the origin is a 404, a
+  host gives the origin's spender with a proof at least 2016 blocks deep
+  and the node does not serve that spender (404), and the node does serve
+  the chosen organization's tip token, so the 404s are not a route miss
+  or a node that is down. It stopped with exit 3 before. Any other failed
   read, or no `-name`, still stops with exit 3 and records nothing: a read
-  that may pass must never leave the home on the other origin.
+  that may pass must never leave the home on the other origin. Two
+  readable origins of the name are refused as before.
 
 ## 0.15.0 - 2026-12-19
 

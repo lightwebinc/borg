@@ -69,6 +69,28 @@ type world struct {
 	// spendFault, when set for an outpoint, is the spend source's answer
 	// to it in the homes' backends (the reader's and discovery's)
 	spendFault map[[borgrec.OriginLen]byte]error
+	// txGone are mined transactions the node no longer serves (pruned);
+	// txDown, the node serves none (a route miss, a node down)
+	txGone map[[32]byte]bool
+	txDown bool
+}
+
+// worldTx is the node's transaction source: what the world mined, but
+// world.txGone and everything while world.txDown, a 404.
+type worldTx struct{ x *world }
+
+func (w worldTx) TxRaw(_ context.Context, txid string) ([]byte, error) {
+	w.x.mu.Lock()
+	defer w.x.mu.Unlock()
+	h, err := chainhash.NewHashFromHex(txid)
+	if err != nil {
+		return nil, err
+	}
+	tx, ok := w.x.txs[[32]byte(*h)]
+	if !ok || w.x.txDown || w.x.txGone[[32]byte(*h)] {
+		return nil, &nodeapi.HTTPError{Method: "GET", Path: "/api/v1/tx/" + txid, Status: 404, Body: "NOT_FOUND"}
+	}
+	return tx.Bytes(), nil
 }
 
 // faultSpends is the world's spend source with world.spendFault on top.
@@ -332,7 +354,9 @@ func newRig(t *testing.T) *rig {
 		if err != nil {
 			return nil, err
 		}
-		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: faultSpends{x, x.w.Spends()}, funder: &coins{k: priv(9), x: x}}, nil
+		sp := faultSpends{x, x.w.Spends()}
+		return &backends{w: w, net: x, hosts: x.clients(), headers: x.w.Headers(), spends: sp,
+			nodes: []spendNode{{spends: sp, tx: worldTx{x}}}, funder: &coins{k: priv(9), x: x}}, nil
 	}
 	return &rig{t: t, x: x, home: filepath.Join(t.TempDir(), "home")}
 }
@@ -567,13 +591,13 @@ func originOf(t *testing.T, out string) [borgrec.OriginLen]byte {
 // TestRestoreReadFailsRecordsNothing: two organizations of one name
 // under the wallet, the old one made more than retentionDepth blocks ago.
 // An origin whose read fails stops discovery (exit 3, nothing recorded),
-// unless -name is given and the origin is shown past the node's
-// retention: a 404 from the spend source and a host's spender of it
-// proven that deep. Then it is skipped with a warning naming the origin
-// chosen. A failure of any other kind, a 404 on a shallow origin, a
-// failure on the live origin with the old one readable, or no -name, is
+// unless -name is given, exactly one readable origin has the name, the
+// read failed at the spend source, and the node is shown to have pruned
+// the origin: a 404 for its spend, a 404 for its spender (a host's,
+// proven that deep), and the readable match's tip served. Then it is
+// skipped with a warning naming the origin chosen. Every other case is
 // exit 3: a home must never record the other origin for good because of
-// a read that may pass.
+// a read that may pass. Two readable matches are refused, as ever.
 func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
@@ -582,37 +606,43 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	r.home = filepath.Join(t.TempDir(), "second")
 	r.must("-hall", testHall, "init")
 	live := originOf(t, r.must("org", "create", "acme"))
+	first, err := r.x.w.Spends().Spend(context.Background(), old)
+	if err != nil || !first.Spent {
+		t.Fatalf("the old origin's spender: %+v %v", first, err)
+	}
 	notFound := fmt.Errorf("%w: %w", nodeapi.ErrSpendUnknown, &nodeapi.HTTPError{Method: "GET", Path: "/api/v1/utxos/x/json", Status: 404, Body: "NOT_FOUND"})
 	timeout := errors.New("host timeout")
-	t.Cleanup(func() { r.x.spendFault = nil })
-	nothingKept := func(why string) {
-		t.Helper()
-		if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
-			t.Fatalf("%s: recorded %v %v", why, s.Orgs, err)
-		}
-	}
+	t.Cleanup(func() { r.x.spendFault, r.x.txGone, r.x.txDown = nil, nil, false })
+	gone := map[[32]byte]bool{first.Txid: true}
+	type faults = map[[borgrec.OriginLen]byte]error
 	for _, c := range []struct {
 		why   string
-		fault map[[borgrec.OriginLen]byte]error
+		fault faults
+		gone  map[[32]byte]bool
+		down  bool
 		args  []string
 	}{
-		{"a transient error on the old origin", map[[borgrec.OriginLen]byte]error{old: timeout}, []string{"-name", "acme"}},
-		{"a transient error on the live origin, the old one readable", map[[borgrec.OriginLen]byte]error{live: timeout}, []string{"-name", "acme"}},
-		{"a 404 on the shallow live origin", map[[borgrec.OriginLen]byte]error{live: notFound}, []string{"-name", "acme"}},
-		{"a pruned origin without -name", map[[borgrec.OriginLen]byte]error{old: notFound}, nil},
-		{"every origin unread", map[[borgrec.OriginLen]byte]error{old: notFound, live: timeout}, []string{"-name", "acme"}},
+		{"a transient error on the old origin", faults{old: timeout}, gone, false, []string{"-name", "acme"}},
+		{"a transient error on the live origin, the old one readable", faults{live: timeout}, nil, false, []string{"-name", "acme"}},
+		{"a 404 on the shallow live origin", faults{live: notFound}, nil, false, []string{"-name", "acme"}},
+		{"a 404 on the old origin whose spender the node still serves", faults{old: notFound}, nil, false, []string{"-name", "acme"}},
+		{"a 404 on the old origin from a node that serves nothing", faults{old: notFound}, gone, true, []string{"-name", "acme"}},
+		{"a pruned origin without -name", faults{old: notFound}, gone, false, nil},
+		{"every origin unread", faults{old: notFound, live: timeout}, gone, false, []string{"-name", "acme"}},
 	} {
 		r.home = filepath.Join(t.TempDir(), "restored")
 		r.must("-hall", testHall, "init")
-		r.x.spendFault = c.fault
+		r.x.spendFault, r.x.txGone, r.x.txDown = c.fault, c.gone, c.down
 		r.want(exitIncomplete, "this home has no organization", append([]string{"org", "show"}, c.args...)...)
-		nothingKept(c.why)
+		if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+			t.Fatalf("%s: recorded %v %v", c.why, s.Orgs, err)
+		}
 	}
 
-	// the old origin past the node's retention: skipped, the live one kept
+	// the old origin pruned: skipped, the live one kept
 	r.home = filepath.Join(t.TempDir(), "restored")
 	r.must("-hall", testHall, "init")
-	r.x.spendFault = map[[borgrec.OriginLen]byte]error{old: notFound}
+	r.x.spendFault, r.x.txGone, r.x.txDown = faults{old: notFound}, gone, false
 	c, o, e := r.run("org", "show", "-name", "acme")
 	if c != exitOK || !strings.Contains(e, fmt.Sprintf("skipped 1 origin(s) past the node's retention; chose %x, named acme", live)) {
 		t.Fatalf("org show -name acme past a pruned origin: exit %d\n%s%s", c, o, e)
@@ -620,7 +650,20 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(live[:]) {
 		t.Fatalf("recorded %v %v, want %x", s.Orgs, err, live)
 	}
-	r.x.spendFault = nil
+
+	// two readable origins of the name: refused, pruned one or not
+	r.x.spendFault, r.x.txGone = nil, nil
+	r.home = filepath.Join(t.TempDir(), "third")
+	r.must("-hall", testHall, "init")
+	r.must("org", "create", "acme")
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	r.x.spendFault, r.x.txGone = faults{old: notFound}, gone
+	r.want(exitRefused, "name one with org show -name", "org", "show", "-name", "acme")
+	if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+		t.Fatalf("two matches: recorded %v %v", s.Orgs, err)
+	}
+	r.x.spendFault, r.x.txGone = nil, nil
 }
 
 // TestRotateEvery: a new group's record carries the epoch age limit of

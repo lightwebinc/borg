@@ -110,6 +110,9 @@ type Engine struct {
 	Carrier func(ctx context.Context, hall string, origin [borgrec.OriginLen]byte, txid [32]byte) (*transaction.Transaction, error)
 
 	mu sync.Mutex // one tree choice at a time
+
+	smu     sync.Mutex
+	shallow map[string]bool // voids the last Confirm found proven, not yet FinalDepth deep
 }
 
 // ErrNoNet is a send with no Net.
@@ -494,6 +497,9 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 		errs = append(errs, err)
 	}
 	ends := chains(e.J.List(nil))
+	e.smu.Lock()
+	e.shallow = map[string]bool{}
+	e.smu.Unlock()
 	for _, ent := range e.J.Unconfirmed(tip) {
 		if pending[ent.Txid] {
 			continue
@@ -582,11 +588,11 @@ func (e *Engine) finalize(ctx context.Context, ent state2.Entry, tx *transaction
 	if !haveTip {
 		return nil
 	}
-	deep := func(h uint32) bool { return h > 0 && h+FinalDepth <= tip+1 }
-	final := false
+	isDeep := func(h uint32) bool { return h > 0 && h+FinalDepth <= tip+1 }
+	final, deep := false, true
 	switch end, ok := ends[ent.Txid]; {
 	case ok && end.Status == state2.Mined:
-		final = deep(end.Height)
+		final, deep = true, isDeep(end.Height)
 	case ent.Orphan:
 		for _, in := range tx.Inputs {
 			if in.SourceTXID == nil {
@@ -603,12 +609,27 @@ func (e *Engine) finalize(ctx context.Context, ent state2.Entry, tx *transaction
 			return nil //nolint:nilerr // no answer is no proof
 		}
 		st, err := e.Net.Status(ctx, by)
-		final = err == nil && st.Mined && deep(st.Height)
+		final = err == nil && st.Mined
+		deep = final && isDeep(st.Height)
 	}
 	if !final {
 		return nil
 	}
+	if !deep {
+		e.smu.Lock()
+		e.shallow[ent.Txid] = true
+		e.smu.Unlock()
+		return nil
+	}
 	return e.J.MarkFinal(ent.Txid)
+}
+
+// Shallow is how many voids the last Confirm found proven dead by a mined
+// transaction not yet FinalDepth blocks deep: they count until it is.
+func (e *Engine) Shallow() int {
+	e.smu.Lock()
+	defer e.smu.Unlock()
+	return len(e.shallow)
 }
 
 // Outstanding is how many journaled entries still wait on the network or

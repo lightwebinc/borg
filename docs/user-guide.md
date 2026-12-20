@@ -331,10 +331,12 @@ Exit 1, by message:
 - `the organization has no recovery key: no signer is named without one`.
 - `this wallet roots N organizations in …`: give `org show -name NAME`.
   With `-name`, an old organization past the node's retention (the node
-  no longer serves its origin, and a host proves it 2016 blocks deep or
-  more) is skipped with a warning naming the origin chosen, when another
-  origin has that name. Any other origin that cannot be read now stops
-  the search with exit 3, and nothing is recorded: run it again later.
+  no longer serves its origin or its first token, a host proves that token
+  2016 blocks deep or more, and the node still serves the other
+  organization) is skipped with a warning naming the origin chosen, when
+  exactly one other origin has that name. Any other origin that cannot be
+  read now stops the search with exit 3, and nothing is recorded: run it
+  again later.
 - a rollback, or a proof that does not verify against your headers: a
   host or a source answered something that fails a check. Waiting does
   not mend it; look at the named host or source.

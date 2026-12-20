@@ -126,7 +126,7 @@ func TestRaceLoserConfirms(t *testing.T) {
 	// final FinalDepth blocks on, and confirm ends 0
 	r.home = h2
 	r.want(exitIncomplete, "", "confirm")
-	r.want(exitIncomplete, "1 still unconfirmed", "confirm")
+	r.want(exitIncomplete, "1 still unconfirmed: waiting for the winning transaction to be 6 blocks deep", "confirm")
 	r.x.blocks(engine2.FinalDepth)
 	code := -1
 	for i := 0; i < 3 && code != exitOK; i++ {
@@ -228,6 +228,8 @@ func TestFunderVoidCoinNeedsTheChain(t *testing.T) {
 		{"pending", []reader.Spends{spendsAnswer{a: reader.Spend{AsOfHeight: 100, Pending: true}}}, tip, false},
 		{"error", []reader.Spends{spendsAnswer{err: errors.New("down")}}, tip, false},
 		{"one view of two spent", []reader.Spends{fresh, spendsAnswer{a: reader.Spend{Spent: true}}}, tip, false},
+		{"one view of two lagging", []reader.Spends{fresh, spendsAnswer{a: reader.Spend{AsOfHeight: 98}}}, tip, false},
+		{"one view of two erring", []reader.Spends{spendsAnswer{err: errors.New("down")}, fresh}, tip, false},
 		{"no view", nil, tip, false},
 		{"no tip", []reader.Spends{fresh}, nil, false},
 		{"tip down", []reader.Spends{fresh}, func(context.Context) (uint32, error) { return 0, errors.New("down") }, false},
