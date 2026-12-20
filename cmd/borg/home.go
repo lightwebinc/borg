@@ -577,9 +577,9 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 		if e.find == "" || len(found) == 0 {
 			return none, incomplete("this home has no organization in %s, and %v", hall, unread[0])
 		}
-		for _, u := range unread {
-			_, _ = fmt.Fprintf(e.stderr, "borg: warning: %v; skipped, another origin is named %s\n", u, e.find)
-		}
+		// one line, however many: a wallet with years of old
+		// organizations past the node's retention has many
+		_, _ = fmt.Fprintf(e.stderr, "borg: warning: skipped %d origin(s) that cannot be read now, since another is named %s; the first: %v\n", len(unread), e.find, unread[0])
 	}
 	switch len(found) {
 	case 0:

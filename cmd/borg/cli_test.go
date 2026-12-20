@@ -565,7 +565,7 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		t.Fatalf("recorded %v %v", s.Orgs, err)
 	}
 	c, o, e := r.run("org", "show", "-name", "old")
-	if c != exitOK || !strings.Contains(o, "name     old") || !strings.Contains(e, "warning: the origin "+a+" could not be read now") {
+	if c != exitOK || !strings.Contains(o, "name     old") || !strings.Contains(e, "warning: skipped 1 origin(s) that cannot be read now, since another is named old; the first: the origin "+a+" could not be read now") {
 		t.Fatalf("org show -name old past an unread origin: exit %d\n%s%s", c, o, e)
 	}
 	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] == a || s.Orgs[testHall] == "" {
