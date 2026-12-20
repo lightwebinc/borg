@@ -330,16 +330,23 @@ Exit 1, by message:
   org resume`, with `-drop-signer` for the key that halted it.
 - `the organization has no recovery key: no signer is named without one`.
 - `this wallet roots N organizations in …`: give `org show -name NAME`.
-  With `-name`, an old organization past the node's retention (the node
-  no longer serves its origin, a host proves the origin spent 2016 blocks
-  deep or more, and the node serves the other organization's tip, mined
-  after the old origin's spender) is
-  skipped with a warning naming the origin chosen, when
-  exactly one other origin has that name. The home follows the chosen
-  origin from then on; to follow another, start a new home (`borg init`)
-  and run `borg org use ORIGIN` there. Any other origin that cannot be
-  read now stops the search with exit 3, and nothing is recorded: run it
-  again later.
+  Any origin that cannot be read now stops the search with exit 3, and
+  nothing is recorded: run it again later.
+- `… records none on its own: the one readable organization named …`
+  (exit 1): with `-name`, an old origin is past the node's retention (the
+  node no longer serves it, a host proves it spent 2016 blocks deep or
+  more, and the node serves the readable organization's tip, mined after
+  that spender). A node keeps a transaction only until all its outputs are
+  spent, so a live organization's origin is pruned too: the skipped one
+  may be yours. borg records nothing; check which one you mean and run
+  `borg org use ORIGIN`.
+- `… no organization … that this wallet made` (exit 1), or a warning
+  `rooted at this wallet's key that another key made, not followed`: the
+  hosts list every organization whose spine has had your key as a root,
+  and a recovery token can name any key as the new root without that
+  key's consent. borg records on its own only an organization your wallet
+  made itself. Follow one handed to you on purpose with `borg org use
+  ORIGIN`; it says which key made it.
 - a rollback, or a proof that does not verify against your headers: a
   host or a source answered something that fails a check. Waiting does
   not mend it; look at the named host or source.

@@ -58,7 +58,12 @@ func cmdOrgUse(ctx context.Context, g *global, args []string) error {
 	if err := e.keep(hall, o); err != nil {
 		return err
 	}
-	if p := engine2.Position(org.Walk.TipOrg.Signers, e.root.Pub()); p == 0 {
+	if c, ok := org.Creator(); ok && !bytes.Equal(c, e.root.Pub()) {
+		_, _ = fmt.Fprintf(e.stdout, "note: %s was made by key %x, not this wallet's\n", pos[0], c)
+	}
+	if bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()) {
+		_, _ = fmt.Fprintf(e.stdout, "using %s as its root, key %x\n", pos[0], e.root.Pub())
+	} else if p := engine2.Position(org.Walk.TipOrg.Signers, e.root.Pub()); p == 0 {
 		_, _ = fmt.Fprintf(e.stdout, "using %s; this wallet's key %x is not a signer yet\n", pos[0], e.root.Pub())
 	} else {
 		_, _ = fmt.Fprintf(e.stdout, "using %s as signer %d, key %x\n", pos[0], p, e.root.Pub())

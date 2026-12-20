@@ -579,6 +579,55 @@ func TestRestoreFindsOrg(t *testing.T) {
 	r.want(exitOK, "name     beta", "org", "show", "-name", "beta")
 }
 
+// TestRestoreNotMadeByWallet: a recovery token names any root it likes
+// without that key's signature (spec 8), so another wallet can put an
+// organization under this wallet's key. Discovery records only one this
+// wallet made (its seq 0 token's root): one made by another key is listed
+// and never recorded on its own, and cannot crowd out the wallet's own.
+func TestRestoreNotMadeByWallet(t *testing.T) {
+	r := newRig(t)
+	// another wallet (w:5) makes an organization named acme with a
+	// recovery key it holds (w:6), then recovers it to this wallet's key
+	r.home = filepath.Join(t.TempDir(), "other")
+	r.must("-wallet", "w:5", "-hall", testHall, "init")
+	planted := originOf(t, r.must("-wallet", "w:5", "org", "create", "acme", "-recovery", key(6)))
+	r.must("-wallet", "w:5", "org", "recover", "-recovery-wallet", "w:6", "-to-wallet", "w:1")
+	r.x.blocks(borgrec.RecoveryConfirmations)
+
+	// this wallet (w:1), restored: the planted one alone is never recorded
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	for _, args := range [][]string{nil, {"-name", "acme"}} {
+		c, o, e := r.run(append([]string{"org", "show"}, args...)...)
+		if c != exitRefused || !strings.Contains(e, "that this wallet made") ||
+			!strings.Contains(e, fmt.Sprintf("%x acme (made by key %s)", planted, key(5))) {
+			t.Fatalf("org show %v, planted only: exit %d\n%s%s", args, c, o, e)
+		}
+		if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+			t.Fatalf("planted only: recorded %v %v", s.Orgs, err)
+		}
+	}
+
+	// the wallet's own acme: recorded, the planted one named, not followed
+	r.home = filepath.Join(t.TempDir(), "own")
+	r.must("-hall", testHall, "init")
+	own := originOf(t, r.must("org", "create", "acme"))
+	r.home = filepath.Join(t.TempDir(), "restored2")
+	r.must("-hall", testHall, "init")
+	c, o, e := r.run("org", "show", "-name", "acme")
+	if c != exitOK || !strings.Contains(e, fmt.Sprintf("found the organization %x", own)) || !strings.Contains(e, "not followed") {
+		t.Fatalf("own and planted: exit %d\n%s%s", c, o, e)
+	}
+	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(own[:]) {
+		t.Fatalf("recorded %v %v, want %x", s.Orgs, err, own)
+	}
+
+	// an explicit choice follows the planted one, saying who made it
+	r.home = filepath.Join(t.TempDir(), "chosen")
+	r.must("-hall", testHall, "init")
+	r.want(exitOK, "was made by key "+key(5), "org", "use", hex.EncodeToString(planted[:]))
+}
+
 // originOf is the origin a command printed.
 func originOf(t *testing.T, out string) [borgrec.OriginLen]byte {
 	t.Helper()
@@ -602,10 +651,12 @@ func originOf(t *testing.T, out string) [borgrec.OriginLen]byte {
 // the origin: a 404 for its spend and for its transaction, while it
 // serves a transaction of its chain that a host proves that deep (the
 // spender, or a later token when the spender is pruned too) and the
-// readable match's tip. Then it is
-// skipped with a warning naming the origin chosen. Every other case is
-// exit 3: a home must never record the other origin for good because of
-// a read that may pass. Two readable matches are refused, as ever.
+// readable match's tip. Then the pruned origin may still be a live
+// organization, so nothing is recorded either: exit 1, naming the
+// readable origin and the pruned ones, and borg org use ORIGIN follows
+// the operator's choice. Every other case is exit 3: a home must never
+// record the other origin for good because of a read that may pass. Two
+// readable matches are refused, as ever.
 func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
@@ -689,11 +740,17 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		r.must("-hall", testHall, "init")
 		r.x.spendFault, r.x.txGone, r.x.txDown, r.x.txErr = faults{old: notFound}, g, false, nil
 		c, o, e := r.run("org", "show", "-name", "acme")
-		if c != exitOK || !strings.Contains(e, fmt.Sprintf("skipped 1 origin(s) past the node's retention; chose %x, named acme", live)) || !strings.Contains(e, "borg org use ORIGIN") {
+		if c != exitRefused || !strings.Contains(e, fmt.Sprintf("the one readable organization named acme is %x", live)) ||
+			!strings.Contains(e, fmt.Sprintf("%x (pruned)", old)) || !strings.Contains(e, "borg org use ORIGIN") {
 			t.Fatalf("org show -name acme past a pruned origin: exit %d\n%s%s", c, o, e)
 		}
+		if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+			t.Fatalf("past a pruned origin: recorded %v %v", s.Orgs, err)
+		}
+		// the operator's choice
+		r.want(exitOK, "as its root", "org", "use", hex.EncodeToString(live[:]))
 		if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(live[:]) {
-			t.Fatalf("recorded %v %v, want %x", s.Orgs, err, live)
+			t.Fatalf("org use: recorded %v %v, want %x", s.Orgs, err, live)
 		}
 	}
 
@@ -713,7 +770,8 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 }
 
 // TestRestoreRetentionBoundary: an origin whose spender is 2015 blocks
-// below the header tip is not past retention (exit 3); at 2016 it is.
+// below the header tip is not past retention (exit 3); at 2016 it is
+// (exit 1: proven pruned, the operator chooses).
 func TestRestoreRetentionBoundary(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
@@ -746,7 +804,7 @@ func TestRestoreRetentionBoundary(t *testing.T) {
 	r.want(exitIncomplete, "this home has no organization", "org", "show", "-name", "acme")
 	r.x.blocks(1)
 	c, o, e := r.run("org", "show", "-name", "acme")
-	if c != exitOK || !strings.Contains(e, fmt.Sprintf("chose %x", live)) {
+	if c != exitRefused || !strings.Contains(e, fmt.Sprintf("named acme is %x", live)) {
 		t.Fatalf("at depth %d: exit %d\n%s%s", r.x.w.Tip-h, c, o, e)
 	}
 }
@@ -754,7 +812,8 @@ func TestRestoreRetentionBoundary(t *testing.T) {
 // TestRestoreLiveTipOlder: the old origin pruned, but the live
 // organization's tip mined before the old origin's spender. The node
 // serving that tip shows nothing of the blocks after it: exit 3, nothing
-// recorded. Mined after, the old origin is skipped.
+// recorded. Mined after, the old origin is proven pruned (exit 1, the
+// operator chooses).
 func TestRestoreLiveTipOlder(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
@@ -792,7 +851,7 @@ func TestRestoreLiveTipOlder(t *testing.T) {
 	r.home = filepath.Join(t.TempDir(), "restored2")
 	r.must("-hall", testHall, "init")
 	c, o, e := r.run("org", "show", "-name", "acme")
-	if c != exitOK || !strings.Contains(e, fmt.Sprintf("chose %x", live)) {
+	if c != exitRefused || !strings.Contains(e, fmt.Sprintf("named acme is %x", live)) {
 		t.Fatalf("live tip mined after: exit %d\n%s%s", c, o, e)
 	}
 }

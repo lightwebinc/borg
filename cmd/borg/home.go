@@ -552,16 +552,23 @@ func (e *env) origin(ctx context.Context, hall string) ([borgrec.OriginLen]byte,
 // wallet restored into an empty home): the hosts' origins class for the
 // wallet's identity key, at least Min of them answering, each origin then
 // read and verified through the hosts (the reader's rule: two or more
-// agreeing) and kept only when its root is this wallet's. Exactly one is
-// recorded in the home; none, or more than one (narrow with org show
-// -name), is refused. An origin that cannot be read may be this wallet's
-// own, so it stops discovery (exit 3, nothing recorded), with one
-// exception: with -name and exactly one readable origin of that name, an
-// origin whose spend source did not answer and that is proven past the
-// node's retention (pruned) is skipped, with a warning naming the origin
-// chosen. A read that fails for any other reason
-// (a host behind or down, an answer not yet fresh) may pass, and a home
-// that recorded the other origin would keep it for good.
+// agreeing) and kept only when this wallet made it: its root is this
+// wallet's key and so is the root of its seq 0 token (reader Creator). The
+// origins class lists every organization whose spine has had the key as a
+// root, and a recovery token names any root it likes without that key's
+// signature (spec 8), so anyone holding a recovery key can put an
+// organization under this wallet's key; one this wallet did not make is
+// listed, never recorded on its own (borg org use ORIGIN follows it).
+// Exactly one is recorded in the home; none, or more than one (narrow with
+// org show -name), is refused. An origin that cannot be read may be this
+// wallet's own, so it stops discovery (exit 3, nothing recorded). With
+// -name and exactly one readable origin of that name, an origin whose spend
+// source did not answer and that is proven past the node's retention
+// (pruned) is not a read that may pass, but it may still be this wallet's
+// live organization (a node keeps a transaction only until all its outputs
+// are spent, so a live organization's origin is pruned too): discovery then
+// records nothing either, and names the readable origin and the skipped
+// ones for the operator to choose with borg org use ORIGIN (exit 1).
 func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byte, error) {
 	var none [borgrec.OriginLen]byte
 	if len(e.hosts) == 0 {
@@ -573,6 +580,7 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 	}
 	var found [][borgrec.OriginLen]byte
 	var names []string
+	var notMade []string // rooted at this wallet's key, made by another
 	var unread []error
 	type maybe struct {
 		o   [borgrec.OriginLen]byte
@@ -604,6 +612,14 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 		if e.find != "" && org.Walk.TipOrg.Name != e.find {
 			continue
 		}
+		if c, ok := org.Creator(); !ok || !bytes.Equal(c, e.root.Pub()) {
+			made := "a key the read does not show"
+			if ok {
+				made = fmt.Sprintf("key %x", c)
+			}
+			notMade = append(notMade, fmt.Sprintf("%x %s (made by %s)", o, org.Walk.TipOrg.Name, made))
+			continue
+		}
 		found = append(found, o)
 		tips = append(tips, org.Walk.Tip)
 		names = append(names, fmt.Sprintf("%x %s", o, org.Walk.TipOrg.Name))
@@ -621,20 +637,32 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 				return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, m.o, m.err)
 			}
 		}
-		// one line, however many: a wallet with years of old
-		// organizations past the node's retention has many
-		_, _ = fmt.Fprintf(e.stderr, "borg: warning: skipped %d origin(s) past the node's retention; chose %x, named %s; the first skipped: %x. This home follows the chosen origin from now on, never a skipped one; to follow another, start a new home (borg init) and run borg org use ORIGIN there\n", len(maybePruned), found[0], e.find, maybePruned[0].o)
+		// a skipped origin may be this wallet's live organization (its
+		// origin pruned like any other spent output): record nothing,
+		// the operator chooses
+		skipped := make([]string, 0, len(maybePruned))
+		for _, m := range maybePruned {
+			skipped = append(skipped, fmt.Sprintf("%x", m.o))
+		}
+		return none, refused("this home has no organization in %s, and records none on its own: the one readable organization named %s is %x, and %d origin(s) of this wallet past the node's retention (pruned) could not be read, any of which may be a live organization of that name. Check, then follow one with borg org use ORIGIN:\n  %x %s (readable)\n  %s (pruned)",
+			hall, e.find, found[0], len(maybePruned), found[0], e.find, strings.Join(skipped, " (pruned)\n  "))
 	} else if len(maybePruned) > 0 && len(found) == 0 {
 		return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, maybePruned[0].o, maybePruned[0].err)
 	}
 	switch len(found) {
 	case 0:
+		if len(notMade) > 0 {
+			return none, refused("this home has no organization in %s that this wallet made; the hosts verify %d rooted at its key that another key made (a handover or a recovery to this key), never recorded on their own. Check, then follow one with borg org use ORIGIN:\n  %s", hall, len(notMade), strings.Join(notMade, "\n  "))
+		}
 		return none, usage("this home has no organization in %s, and the hosts verify none under this wallet: run borg org create", hall)
 	case 1:
 		if err := e.keep(hall, found[0]); err != nil {
 			return none, err
 		}
 		_, _ = fmt.Fprintf(e.stderr, "borg: found the organization %x in %s through the hosts; recorded in this home\n", found[0], hall)
+		if len(notMade) > 0 {
+			_, _ = fmt.Fprintf(e.stderr, "borg: warning: %d more rooted at this wallet's key that another key made, not followed:\n  %s\n", len(notMade), strings.Join(notMade, "\n  "))
+		}
 		return found[0], nil
 	}
 	return none, refused("this wallet roots %d organizations in %s; name one with org show -name:\n  %s", len(found), hall, strings.Join(names, "\n  "))

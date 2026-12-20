@@ -204,9 +204,12 @@ borg: found the organization 9a3e…00000000 in example_qzxkvbmwtr through the h
 ```
 
 The hosts name the organizations whose spine has had the wallet's key as
-its root; `org show -name NAME` picks one when the wallet roots several,
-and skips, with a warning, an origin past the node's retention once
-another one has that name.
+its root; the home records one only when this wallet made it (its first
+token's root). `org show -name NAME` picks one when the wallet roots
+several. When an origin of that name is past the node's retention, or the
+only match was made by another key and handed or recovered to this one,
+nothing is recorded: the command lists the origins, and `borg org use
+ORIGIN` follows the one you choose.
 
 ## 12. An application's index
 
