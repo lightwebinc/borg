@@ -120,6 +120,14 @@ later command) sends what is unsent and confirms what was sent. A
 transaction no node takes for 6 blocks is given up, with a notice, and so
 is what rests on it.
 
+**Two homes, one change at a time.** When two homes of one wallet change
+the organization at once, both build on the same tip and only one is
+mined. The other home's token is refused and given up (`borg: void …`).
+Once the winner is 6 blocks deep, `borg confirm` on that home ends 0;
+run the change again there (at once, if you like) and it lands on the new
+tip. The fee coin the lost token spent goes back to the home's fees only
+once the chain shows it unspent.
+
 **Fees.** When the home has no fee coin, borg asks the wallet to pay
 `-fee-amount` satoshis (2000 by default); the wallet asks its user first.
 Fees are the network's 100 sat per 1000 bytes with a 100-sat floor
@@ -322,6 +330,16 @@ Exit 1, by message:
   org resume`, with `-drop-signer` for the key that halted it.
 - `the organization has no recovery key: no signer is named without one`.
 - `this wallet roots N organizations in …`: give `org show -name NAME`.
+  With `-name`, an old organization past the node's retention (the node
+  no longer serves its origin, a host proves the origin spent 2016 blocks
+  deep or more, and the node serves the other organization's tip, mined
+  after the old origin's spender) is
+  skipped with a warning naming the origin chosen, when
+  exactly one other origin has that name. The home follows the chosen
+  origin from then on; to follow another, start a new home (`borg init`)
+  and run `borg org use ORIGIN` there. Any other origin that cannot be
+  read now stops the search with exit 3, and nothing is recorded: run it
+  again later.
 - a rollback, or a proof that does not verify against your headers: a
   host or a source answered something that fails a check. Waiting does
   not mend it; look at the named host or source.

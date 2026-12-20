@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -199,12 +200,15 @@ type env struct {
 	hosts   []*hostclient.Client
 	headers reader.Headers
 	spends  reader.Spends
-	funder  engine2.Funder
-	rd      map[string]*reader.Reader
-	now     func() time.Time
-	unlock  func()
-	stdout  io.Writer
-	stderr  io.Writer
+	// nodes are the spend sources, each with the transaction source of
+	// the same node: discovery's proof that an origin is pruned
+	nodes  []spendNode
+	funder engine2.Funder
+	rd     map[string]*reader.Reader
+	now    func() time.Time
+	unlock func()
+	stdout io.Writer
+	stderr io.Writer
 	// find narrows discovery to an organization of this name
 	find string
 }
@@ -225,8 +229,16 @@ type backends struct {
 	hosts   []*hostclient.Client
 	headers reader.Headers
 	spends  reader.Spends
+	nodes   []spendNode
 	funder  engine2.Funder
 	now     func() time.Time
+}
+
+// spendNode is one configured spend source and the transaction source of
+// the same node.
+type spendNode struct {
+	spends reader.Spends
+	tx     nodeapi.TxSource
 }
 
 // openWallet opens a BRC-100 wallet by URL. Tests replace it.
@@ -372,8 +384,22 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	if amount == 0 {
 		amount = defaultFeeAmount
 	}
-	f := &WalletFunder{W: w, Originator: Originator, Amount: amount, Journal: j, Coins: filepath.Join(s.dir, coinsFile)}
-	return &backends{w: w, net: n, hosts: hosts, headers: hdr, spends: src, funder: f}, nil
+	// every configured spend source, each with its own node's transactions
+	// (one -chain today: its spend view, which serves transactions too)
+	var nodes []spendNode
+	if tx, ok := chain.Spends.(nodeapi.TxSource); ok {
+		nodes = append(nodes, spendNode{spends: src, tx: tx})
+	}
+	views := make([]reader.Spends, 0, len(nodes))
+	for _, nd := range nodes {
+		views = append(views, nd.spends)
+	}
+	if len(views) == 0 {
+		views = []reader.Spends{src}
+	}
+	f := &WalletFunder{W: w, Originator: Originator, Amount: amount, Journal: j, Coins: filepath.Join(s.dir, coinsFile),
+		Spends: views, Tip: hdr.CurrentHeight}
+	return &backends{w: w, net: n, hosts: hosts, headers: hdr, spends: src, nodes: nodes, funder: f}, nil
 }
 
 // headerChain is the reader's header chain over a header source. The hash
@@ -476,7 +502,7 @@ func (g *global) open(ctx context.Context) (*env, error) {
 		e.close()
 		return nil, err
 	}
-	e.w, e.net, e.hosts, e.headers, e.spends, e.funder, e.now = b.w, b.net, b.hosts, b.headers, b.spends, b.funder, b.now
+	e.w, e.net, e.hosts, e.headers, e.spends, e.nodes, e.funder, e.now = b.w, b.net, b.hosts, b.headers, b.spends, b.nodes, b.funder, b.now
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -528,7 +554,14 @@ func (e *env) origin(ctx context.Context, hall string) ([borgrec.OriginLen]byte,
 // read and verified through the hosts (the reader's rule: two or more
 // agreeing) and kept only when its root is this wallet's. Exactly one is
 // recorded in the home; none, or more than one (narrow with org show
-// -name), is refused.
+// -name), is refused. An origin that cannot be read may be this wallet's
+// own, so it stops discovery (exit 3, nothing recorded), with one
+// exception: with -name and exactly one readable origin of that name, an
+// origin whose spend source did not answer and that is proven past the
+// node's retention (pruned) is skipped, with a warning naming the origin
+// chosen. A read that fails for any other reason
+// (a host behind or down, an answer not yet fresh) may pass, and a home
+// that recorded the other origin would keep it for good.
 func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byte, error) {
 	var none [borgrec.OriginLen]byte
 	if len(e.hosts) == 0 {
@@ -540,22 +573,31 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 	}
 	var found [][borgrec.OriginLen]byte
 	var names []string
+	var unread []error
+	type maybe struct {
+		o   [borgrec.OriginLen]byte
+		err error
+	}
+	var maybePruned []maybe
+	var tips [][32]byte
 	for _, o := range os {
 		org, err := e.reader(hall).Read(ctx, hall, o)
-		if discoverFault != nil {
-			if ferr := discoverFault(o); ferr != nil {
-				org, err = nil, ferr
-			}
-		}
 		switch {
 		case errors.Is(err, reader.ErrNoOrg):
 			continue // a host named an origin no chain stands behind
+		case err != nil && e.find != "" && errors.Is(err, reader.ErrNoAnswer):
+			// the spend source did not answer: perhaps pruned, proven
+			// below once the readable match is known
+			maybePruned = append(maybePruned, maybe{o, err})
+			continue
 		case err != nil:
 			// a read that fails for now may be this wallet's own: record
 			// nothing rather than another organization
-			return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, o, err)
+			unread = append(unread, fmt.Errorf("the origin %x could not be read now: %w", o, err))
+			continue
 		case org.Walk == nil || org.Walk.TipOrg == nil:
-			return none, incomplete("this home has no organization in %s, and the origin %x has no verified state yet", hall, o)
+			unread = append(unread, fmt.Errorf("the origin %x has no verified state yet", o))
+			continue
 		case !bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()):
 			continue
 		}
@@ -563,7 +605,27 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 			continue
 		}
 		found = append(found, o)
+		tips = append(tips, org.Walk.Tip)
 		names = append(names, fmt.Sprintf("%x %s", o, org.Walk.TipOrg.Name))
+	}
+	if len(unread) > 0 {
+		return none, incomplete("this home has no organization in %s, and %v", hall, unread[0])
+	}
+	if len(maybePruned) > 0 && len(found) == 1 {
+		// one readable match: an unread origin is skipped only when
+		// proven past the node's retention, the match's tip (a token
+		// whose output is unspent, so every node serves it) the proof
+		// the node answers at all
+		for _, m := range maybePruned {
+			if !e.pruned(ctx, hall, m.o, found[0], tips[0]) {
+				return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, m.o, m.err)
+			}
+		}
+		// one line, however many: a wallet with years of old
+		// organizations past the node's retention has many
+		_, _ = fmt.Fprintf(e.stderr, "borg: warning: skipped %d origin(s) past the node's retention; chose %x, named %s; the first skipped: %x. This home follows the chosen origin from now on, never a skipped one; to follow another, start a new home (borg init) and run borg org use ORIGIN there\n", len(maybePruned), found[0], e.find, maybePruned[0].o)
+	} else if len(maybePruned) > 0 && len(found) == 0 {
+		return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, maybePruned[0].o, maybePruned[0].err)
 	}
 	switch len(found) {
 	case 0:
@@ -578,8 +640,95 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 	return none, refused("this wallet roots %d organizations in %s; name one with org show -name:\n  %s", len(found), hall, strings.Join(names, "\n  "))
 }
 
-// discoverFault, set by tests, fails the read of an origin.
-var discoverFault func(o [borgrec.OriginLen]byte) error
+// retentionDepth is the depth, in blocks, past which a node may have
+// pruned an organization's origin: the retention the documentation asks
+// of a spend source (docs/host.md), 2016 blocks.
+const retentionDepth = 2016
+
+// pruned says the origin o is past the node's retention, positively, on
+// every configured node: a host gives a token spending o, its proof
+// checked against this home's headers at least retentionDepth blocks below
+// their tip; the node's spend source answers o with a 404; the node does
+// not serve the origin's transaction (404 from the transaction fetch, which
+// needs no spend index); and the same node serves known, a transaction it
+// must hold (the tip token known of the live organization live, whose
+// output is unspent), a host proving known mined, against this home's
+// headers, no lower than the spender of o (so no lower than o itself).
+// Serving a tip mined past o but not o rules out a route miss, a node down
+// or lagging behind o, or one without the index. The node may serve the
+// rest of the chain or none of it: it prunes a transaction once all its
+// outputs are spent, and the lab shows both. Anything else is not proof.
+func (e *env) pruned(ctx context.Context, hall string, o, live [borgrec.OriginLen]byte, known [32]byte) bool {
+	if len(e.nodes) == 0 || e.headers == nil {
+		return false
+	}
+	tip, err := e.headers.CurrentHeight(ctx)
+	if err != nil || tip < retentionDepth {
+		return false
+	}
+	spender, ok := e.proven(ctx, hall, o, func(tx *transaction.Transaction) bool { return spendsOutpoint(tx, o) })
+	if !ok || spender+retentionDepth > tip {
+		return false
+	}
+	mined, ok := e.proven(ctx, hall, live, func(tx *transaction.Transaction) bool { return [32]byte(*tx.TxID()) == known })
+	if !ok || mined < spender {
+		return false
+	}
+	origin := chainhash.Hash([32]byte(o[:32])).String()
+	for _, nd := range e.nodes {
+		if nd.spends == nil || nd.tx == nil {
+			return false
+		}
+		if _, err := nd.spends.Spend(ctx, o); err == nil || !nodeapi.IsHTTP(err, http.StatusNotFound) {
+			return false
+		}
+		if _, err := nd.tx.TxRaw(ctx, origin); err == nil || !nodeapi.IsNotFound(err) {
+			return false
+		}
+		if _, err := nd.tx.TxRaw(ctx, chainhash.Hash(known).String()); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// proven is the lowest height at which a host gives a transaction of the
+// chain on o that match picks, its proof checked against this home's
+// headers; ok when there is one.
+func (e *env) proven(ctx context.Context, hall string, o [borgrec.OriginLen]byte, match func(*transaction.Transaction) bool) (uint32, bool) {
+	var height uint32
+	ok := false
+	for _, h := range e.hosts {
+		txs, err := h.ForHall(hall).Chain(ctx, hall, o)
+		if err != nil {
+			continue
+		}
+		for _, tx := range txs {
+			mp := tx.MerklePath
+			if mp == nil || !match(tx) || (ok && mp.BlockHeight >= height) {
+				continue
+			}
+			root, err := mp.ComputeRoot(tx.TxID())
+			if err != nil {
+				continue
+			}
+			if valid, err := e.headers.IsValidRootForHeight(ctx, root, mp.BlockHeight); err == nil && valid {
+				height, ok = mp.BlockHeight, true
+			}
+		}
+	}
+	return height, ok
+}
+
+// spendsOutpoint says tx spends o.
+func spendsOutpoint(tx *transaction.Transaction, o [borgrec.OriginLen]byte) bool {
+	for _, in := range tx.Inputs {
+		if in.SourceTXID != nil && borgrec.Outpoint([32]byte(*in.SourceTXID), in.SourceTxOutIndex) == o {
+			return true
+		}
+	}
+	return false
+}
 
 // keep records the organization's origin in the home.
 func (e *env) keep(hall string, o [borgrec.OriginLen]byte) error {
@@ -704,9 +853,12 @@ func cmdConfirm(ctx context.Context, g *global, args []string) error {
 	if err := e.takeWallet(g); err != nil {
 		return err
 	}
-	left := len(e.j.Unconfirmed(0))
+	left := e.e.Outstanding(ctx)
 	if err := errors.Join(rerr, cerr); err != nil {
 		return incomplete("%d still unconfirmed: %v", left, err)
+	}
+	if left > 0 && left == e.e.Shallow() {
+		return incomplete("%d still unconfirmed: waiting for the winning transaction to be %d blocks deep", left, engine2.FinalDepth)
 	}
 	if left > 0 {
 		return incomplete("%d still unconfirmed", left)

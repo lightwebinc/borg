@@ -68,7 +68,7 @@ func openIndex(ctx context.Context, g *global, appHome, name string) (*indexEnv,
 	if w, ok := f.(*WalletFunder); ok {
 		// the spine's fees are its own: their coins and their spends are
 		// in the application home
-		wf = &WalletFunder{W: w.W, Originator: w.Originator, Amount: w.Amount, Min: w.Min,
+		wf = &WalletFunder{W: w.W, Originator: w.Originator, Amount: w.Amount, Min: w.Min, Spends: w.Spends, Tip: w.Tip,
 			Coins: filepath.Join(appHome, indexCoinsFile)}
 		f = wf
 	}

@@ -5,6 +5,48 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.15.1 - 2026-12-20
+
+### Fixed
+- `borg confirm` on the home that lost a race now ends 0. Two homes of one
+  wallet that change the organization at once build on the same tip; one
+  token is mined and the other is refused and made void. That void stayed
+  counted as unconfirmed for ever, so `confirm` on the losing home exited 3
+  after its change, run again, had landed (lab run R20). A void now stops
+  counting once the chain proves it dead: an input spent by another mined
+  transaction, or a replacement mined in its place, at least 6 blocks deep;
+  or a parent proven dead the same way, which covers the entries that rode
+  it. Such a void is final and no longer asked about. While the proof is
+  not yet that deep, `confirm` says it is waiting for the winning
+  transaction to be 6 blocks deep. A void with no such
+  proof counts until it is 144 blocks old (`VoidAge`), the point after
+  which the confirmation pass already stopped asking the chain about it.
+  Before, `confirm` counted it for ever.
+- `confirm` also counts what is still to be sent: a transaction built and
+  not yet taken, or a mined token its hosts have not yet taken, exits 3
+  until it is sent. Before, such an entry could end `confirm` with 0 while
+  the hosts still read the organization as it was before it.
+- A fee coin that only a void transaction spent goes back to the home's
+  fees only once every chain view shows it unspent as of the header tip,
+  with no unmined spend pending, and no live entry spends it. Before, it
+  went back at once, whatever the chain said.
+- `org show -name NAME` on a new home skips, with a warning that names the
+  origin chosen and says how to follow another (a new home and
+  `org use ORIGIN`), an origin past the node's retention when exactly one
+  other origin can be read and has that name. Past retention means proven
+  on every configured node: its spend answer for the origin is a 404 and
+  it does not serve the origin's transaction (404), while a host gives
+  the origin's spender with a proof at least 2016 blocks deep, and the
+  same node serves the chosen organization's tip token (an unspent
+  output, which a node keeps), which a host proves mined no lower than
+  the old origin's spender. The transaction fetch needs no spend index,
+  and serving a tip mined after the old origin rules out a route miss, or
+  a node that is down or behind. The node may serve the rest of the old chain or none of it: it
+  prunes a transaction once its outputs are all spent. It stopped with exit 3 before. Any other failed
+  read, or no `-name`, still stops with exit 3 and records nothing: a read
+  that may pass must never leave the home on the other origin. Two
+  readable origins of the name are refused as before.
+
 ## 0.15.0 - 2026-12-19
 
 ### Added

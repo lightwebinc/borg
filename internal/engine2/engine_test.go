@@ -2497,3 +2497,130 @@ func TestUnsentVoidedAfterBlocks(t *testing.T) {
 		t.Fatalf("still unsent: %+v", e.J.Unsent())
 	}
 }
+
+// downNet is a chain view that does not answer spends or statuses.
+type downNet struct{ *dev }
+
+func (n downNet) SpentBy(context.Context, chainhash.Hash, uint32) (chainhash.Hash, bool, error) {
+	return chainhash.Hash{}, false, errors.New("down")
+}
+
+func (n downNet) Status(context.Context, chainhash.Hash) (TxStatus, error) {
+	return TxStatus{}, errors.New("down")
+}
+
+// noSpends is a chain view whose spend source alone does not answer.
+type noSpends struct{ *dev }
+
+func (n noSpends) SpentBy(context.Context, chainhash.Hash, uint32) (chainhash.Hash, bool, error) {
+	return chainhash.Hash{}, false, errors.New("down")
+}
+
+// TestVoidFinalOnMinedSpender (R20, the race loser): a token voided
+// because another transaction spends its input is final once that
+// spender is FinalDepth blocks deep, and so is every orphan that rode it;
+// nothing is outstanding after. Shallower, the void is not final and is
+// still outstanding; so is a void whose spender is not mined, or whose
+// chain view does not answer.
+func TestVoidFinalOnMinedSpender(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	e.Tip = d.tip
+	c := newCascade(ctx, t, d, e) // c.twin, mined, spends c.first's inputs
+	first := c.first.TxID().String()
+	if err := e.J.MarkVoid(first, "spent by the winner", d.height); err != nil {
+		t.Fatal(err)
+	}
+	// the chain view down: no proof, no error, not final
+	e.Net = downNet{d}
+	d.height += FinalDepth
+	_, _ = e.Confirm(ctx) // the other entries' statuses fail too
+	if en, _, _ := e.J.Get(first); en.Final {
+		t.Fatalf("%+v: final with the chain view down", en)
+	}
+	e.Net = d
+	d.height -= FinalDepth
+	// the spender mined at d.height-1 is one block deep: not yet
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if en, _, _ := e.J.Get(first); en.Final || e.Outstanding(ctx) == 0 {
+		t.Fatalf("%+v: final one block deep", en)
+	}
+	if n := e.Shallow(); n != 1 {
+		t.Fatalf("shallow %d, want the one void waiting for depth", n)
+	}
+	d.height += FinalDepth
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	for _, id := range []string{first, c.step.TxID().String(), c.rs.TxID().String()} {
+		if en, _, _ := e.J.Get(id); en.Status != state2.Void || !en.Final {
+			t.Fatalf("%s %+v, want a final void", id, en)
+		}
+	}
+	if n := e.Outstanding(ctx); n != 0 {
+		t.Fatalf("outstanding %d after the voids are final", n)
+	}
+
+	d2 := newDev()
+	d2.hold = true
+	e2 := newEngine(t, d2)
+	e2.Tip = d2.tip
+	tree, err := e2.ChainTree(ctx, keys(t, 1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(d2.pool, borgrec.Txid(tree))
+	id := tree.TxID().String()
+	if err := e2.J.MarkVoid(id, "no node took it", d2.height); err != nil {
+		t.Fatal(err)
+	}
+	in := tree.Inputs[0]
+	d2.spentBy[fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex)] = [32]byte{9} // not mined
+	d2.height += FinalDepth
+	if _, err := e2.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if en, _, _ := e2.J.Get(id); en.Final {
+		t.Fatalf("%+v: final with no mined spender", en)
+	}
+	if n := e2.Outstanding(ctx); n != 1 {
+		t.Fatalf("outstanding %d, want the void not yet final", n)
+	}
+}
+
+// TestVoidFinalOnMinedReplacement: a token voided for a twin adopted in
+// its place is final once the twin is FinalDepth blocks deep.
+func TestVoidFinalOnMinedReplacement(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	e.Tip = d.tip
+	ctree, first, origin := firstToken(ctx, t, e)
+	twin, err := transaction.NewTransactionFromHex(first.Hex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := twin.Inputs[0].UnlockingScript.Bytes()
+	twin.Inputs[0].UnlockingScript = script.NewFromBytes(append([]byte{0x4c}, b...))
+	d.mineOne(twin)
+	e.Net = &refusing{dev: d, refuse: map[string]bool{first.TxID().String(): true}, hostRefuse: map[string]bool{}, subs: map[string]int{}}
+	_ = e.SendToken(ctx, hall, origin, first, ctree)
+	id := first.TxID().String()
+	if en, _, _ := e.J.Get(id); en.Status != state2.Void || en.Final {
+		t.Fatalf("ours %+v, want void, not final", en)
+	}
+	// the spend source down: only the replacement can prove it
+	e.Net = noSpends{d}
+	_, _ = e.Confirm(ctx)
+	if en, _, _ := e.J.Get(id); en.Final {
+		t.Fatalf("ours %+v: final before the twin is deep", en)
+	}
+	d.height += FinalDepth
+	_, _ = e.Confirm(ctx) // the other entries' statuses fail too
+	if en, _, _ := e.J.Get(id); !en.Final {
+		t.Fatalf("ours %+v, want final once the twin is deep", en)
+	}
+}
