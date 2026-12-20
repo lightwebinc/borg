@@ -475,6 +475,7 @@ func (e *Engine) voidCarrier(ctx context.Context, ent state2.Entry, id string) e
 // is undone (back to broadcast). Unknown, and broadcast at least
 // RebroadcastAfter blocks ago (a mempool eviction): resolved against the
 // chain first (a twin adopted, a proven conflict void), else sent again.
+// Void and unknown: made final once the chain proves it dead (finalize).
 // With no tip it neither rebroadcasts nor starts a clock. It returns how
 // many it marked mined.
 func (e *Engine) Confirm(ctx context.Context) (int, error) {
@@ -492,6 +493,7 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	ends := chains(e.J.List(nil))
 	for _, ent := range e.J.Unconfirmed(tip) {
 		if pending[ent.Txid] {
 			continue
@@ -526,7 +528,11 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 					return mined, err
 				}
 			}
-		case ent.Status == state2.Void || !haveTip:
+		case ent.Status == state2.Void:
+			if err := e.finalize(ctx, ent, tx, ends); err != nil {
+				return mined, err
+			}
+		case !haveTip:
 		case ent.At == 0:
 			// broadcast with no tip known then: the clock starts now
 			if err := e.J.MarkAt(ent.Txid, ent.Status, tip); err != nil {
@@ -555,6 +561,60 @@ func (e *Engine) Confirm(ctx context.Context) (int, error) {
 		}
 	}
 	return mined, errors.Join(errs...)
+}
+
+// finalize marks a void entry final (state2.Entry.Final) once the chain
+// proves it dead for good: a replacement (a twin adopted, a rebuild) mined
+// in its place; an input spent by another transaction that is mined (a
+// race another home won); or, for an orphan, a parent that is final. A
+// final void is not asked about again and nothing waits on it, so the
+// entry, and every entry that rode it, stops holding confirm back. A void
+// with no such proof stays, to be undone if it mines, until VoidAge; a
+// chain view that does not answer (an outpoint it no longer holds, say)
+// is no proof, and no error: only a journal write fails it.
+func (e *Engine) finalize(ctx context.Context, ent state2.Entry, tx *transaction.Transaction, ends map[string]state2.Entry) error {
+	final := false
+	switch end, ok := ends[ent.Txid]; {
+	case ok && end.Status == state2.Mined:
+		final = true
+	case ent.Orphan:
+		for _, in := range tx.Inputs {
+			if in.SourceTXID == nil {
+				continue
+			}
+			if p, _, ok := e.J.Get(in.SourceTXID.String()); ok && p.Status == state2.Void && p.Final {
+				final = true
+				break
+			}
+		}
+	default:
+		by, conflict, err := e.conflicted(ctx, tx)
+		if err != nil || !conflict {
+			return nil //nolint:nilerr // no answer is no proof
+		}
+		st, err := e.Net.Status(ctx, by)
+		final = err == nil && st.Mined
+	}
+	if !final {
+		return nil
+	}
+	return e.J.MarkFinal(ent.Txid)
+}
+
+// Outstanding is how many journaled entries still wait on the network or
+// the hosts: what Resend would send again (state2.Journal.Unsent), and what
+// a confirmation pass at the tip asks the chain about, a void until it is
+// final or state2.VoidAge blocks old (state2.Journal.Unconfirmed). Zero is a
+// journal with nothing left to settle.
+func (e *Engine) Outstanding(ctx context.Context) int {
+	seen := map[string]bool{}
+	for _, x := range e.J.Unconfirmed(e.tipOr0(ctx)) {
+		seen[x.Txid] = true
+	}
+	for _, x := range e.J.Unsent() {
+		seen[x.Txid] = true
+	}
+	return len(seen)
 }
 
 // Resend sends every transaction journaled and not known sent, in journal

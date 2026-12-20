@@ -21,8 +21,10 @@ import (
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/walletfund"
 
+	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/internal/engine2"
 	"github.com/lightwebinc/borg/internal/state2"
+	"github.com/lightwebinc/borg/reader"
 )
 
 // FeeProtocol is the BRC-42 protocol of the key borg's fee coins lock to:
@@ -44,7 +46,10 @@ var yes = true
 //
 // The coins are found in the journal, which holds every transaction the
 // engine built: an output to the fee script, of a mined entry, that no
-// journaled transaction spends and this funder has not handed out.
+// live journaled transaction spends and this funder has not handed out.
+// A coin that only a void entry spent (a race lost, a rebuild) goes back
+// to the pool once the chain shows it unspent (Spends): each coin is
+// counted once, by the chain, never by the journal's guess.
 type WalletFunder struct {
 	W          wallet.Interface
 	Originator string
@@ -59,6 +64,11 @@ type WalletFunder struct {
 	// crash, a build that failed) is found there and used again, never
 	// paid for twice.
 	Coins string
+	// Spends is the chain view a coin a void entry spent is asked about:
+	// such a coin is used again only when it answers unspent, no unmined
+	// spend pending (the void transaction may still be in a mempool, or
+	// mined after all). Nil keeps every such coin out.
+	Spends reader.Spends
 
 	mu     sync.Mutex
 	lock   *script.Script
@@ -122,9 +132,9 @@ func (f *WalletFunder) Fee(ctx context.Context) (mint.Input, *script.Script, err
 	if f.handed == nil {
 		f.handed = map[string]bool{}
 	}
-	tx, vout, ok := f.change(lock)
+	tx, vout, ok := f.change(ctx, lock)
 	if !ok {
-		tx, vout, ok = f.kept(lock)
+		tx, vout, ok = f.kept(ctx, lock)
 	}
 	if !ok {
 		if f.Amount == 0 {
@@ -189,7 +199,7 @@ func (f *WalletFunder) keep(tx *transaction.Transaction) error {
 
 // kept is the largest wallet payment in the Coins file that no live
 // journal entry spends and this process has not handed out.
-func (f *WalletFunder) kept(lock *script.Script) (*transaction.Transaction, uint32, bool) {
+func (f *WalletFunder) kept(ctx context.Context, lock *script.Script) (*transaction.Transaction, uint32, bool) {
 	if f.Coins == "" {
 		return nil, 0, false
 	}
@@ -197,7 +207,7 @@ func (f *WalletFunder) kept(lock *script.Script) (*transaction.Transaction, uint
 	if err != nil {
 		return nil, 0, false
 	}
-	spent := f.spent()
+	spent, voided := f.spent()
 	var best *transaction.Transaction
 	var bestVout uint32
 	var bestSats uint64
@@ -215,7 +225,7 @@ func (f *WalletFunder) kept(lock *script.Script) (*transaction.Transaction, uint
 			continue
 		}
 		op := outpoint(*tx.TxID(), v)
-		if spent[op] || f.handed[op] {
+		if spent[op] || f.handed[op] || (voided[op] && !f.unspent(ctx, *tx.TxID(), v)) {
 			continue
 		}
 		if s := tx.Outputs[v].Satoshis; s > bestSats {
@@ -225,52 +235,52 @@ func (f *WalletFunder) kept(lock *script.Script) (*transaction.Transaction, uint
 	return best, bestVout, best != nil
 }
 
-// spent is every outpoint a live journal entry spends.
-func (f *WalletFunder) spent() map[string]bool {
-	spent := map[string]bool{}
+// spent is every outpoint a live journal entry spends, and every one a
+// void entry spends (which the chain is asked about before it is used).
+func (f *WalletFunder) spent() (spent, voided map[string]bool) {
+	spent, voided = map[string]bool{}, map[string]bool{}
 	if f.Journal == nil {
-		return spent
+		return spent, voided
 	}
-	for _, e := range f.Journal.List(func(e state2.Entry) bool { return e.Status != state2.Void && e.Hex != "" }) {
+	for _, e := range f.Journal.List(func(e state2.Entry) bool { return e.Hex != "" }) {
 		if _, tx, ok := f.Journal.Get(e.Txid); ok && tx != nil {
+			m := spent
+			if e.Status == state2.Void {
+				m = voided
+			}
 			for _, in := range tx.Inputs {
 				if in.SourceTXID != nil {
-					spent[outpoint(*in.SourceTXID, in.SourceTxOutIndex)] = true
+					m[outpoint(*in.SourceTXID, in.SourceTxOutIndex)] = true
 				}
 			}
 		}
 	}
-	return spent
+	return spent, voided
+}
+
+// unspent says the chain shows txid:vout unspent, with no unmined spend
+// pending. No answer, or no chain view, is not unspent.
+func (f *WalletFunder) unspent(ctx context.Context, txid chainhash.Hash, vout uint32) bool {
+	if f.Spends == nil {
+		return false
+	}
+	a, err := f.Spends.Spend(ctx, borgrec.Outpoint([32]byte(txid), vout))
+	return err == nil && !a.Spent && !a.Pending
 }
 
 // change is the largest unspent fee coin of a mined journal entry, at
 // least Min.
-func (f *WalletFunder) change(lock *script.Script) (*transaction.Transaction, uint32, bool) {
+func (f *WalletFunder) change(ctx context.Context, lock *script.Script) (*transaction.Transaction, uint32, bool) {
 	if f.Journal == nil {
 		return nil, 0, false
 	}
-	live := f.Journal.List(func(e state2.Entry) bool { return e.Status != state2.Void && e.Hex != "" })
-	spent := map[string]bool{}
-	var txs []*transaction.Transaction
-	var mined []bool
-	for _, e := range live {
-		_, tx, ok := f.Journal.Get(e.Txid)
-		if !ok || tx == nil {
-			continue
-		}
-		for _, in := range tx.Inputs {
-			if in.SourceTXID != nil {
-				spent[outpoint(*in.SourceTXID, in.SourceTxOutIndex)] = true
-			}
-		}
-		txs = append(txs, tx)
-		mined = append(mined, e.Status == state2.Mined)
-	}
+	spent, voided := f.spent()
 	var best *transaction.Transaction
 	var bestVout uint32
 	var bestSats uint64
-	for i, tx := range txs {
-		if !mined[i] {
+	for _, e := range f.Journal.List(func(e state2.Entry) bool { return e.Status == state2.Mined && e.Hex != "" }) {
+		_, tx, ok := f.Journal.Get(e.Txid)
+		if !ok || tx == nil {
 			continue
 		}
 		for v, o := range tx.Outputs {
@@ -278,9 +288,13 @@ func (f *WalletFunder) change(lock *script.Script) (*transaction.Transaction, ui
 			if o.LockingScript == nil || !bytes.Equal(*o.LockingScript, *lock) || spent[op] || f.handed[op] {
 				continue
 			}
-			if o.Satoshis >= f.min() && o.Satoshis > bestSats {
-				best, bestVout, bestSats = tx, uint32(v), o.Satoshis //nolint:gosec // outputs are few
+			if o.Satoshis < f.min() || o.Satoshis <= bestSats {
+				continue
 			}
+			if voided[op] && !f.unspent(ctx, *tx.TxID(), uint32(v)) { //nolint:gosec // outputs are few
+				continue
+			}
+			best, bestVout, bestSats = tx, uint32(v), o.Satoshis //nolint:gosec // outputs are few
 		}
 	}
 	return best, bestVout, best != nil

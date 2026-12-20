@@ -531,8 +531,11 @@ func TestRestoreFindsOrg(t *testing.T) {
 }
 
 // TestRestoreReadFailsRecordsNothing: with two organizations under the
-// wallet, a read of one that fails for now (not "no organization") stops
-// discovery: exit 3 and nothing recorded, never the other one.
+// wallet, a read of one that fails for now (not "no organization", say an
+// old origin past the node's retention) stops discovery without -name,
+// and with a -name only the unread one could match: exit 3 and nothing
+// recorded, never the other one. With -name another origin matches, the
+// unread one is skipped with a warning and the match recorded.
 func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
@@ -555,11 +558,24 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	}
 	r.home = filepath.Join(t.TempDir(), "restored")
 	r.must("-hall", testHall, "init")
-	r.want(exitIncomplete, "could not be read now", "org", "show", "-name", "old")
+	r.want(exitIncomplete, "could not be read now", "org", "show")
+	r.want(exitIncomplete, "could not be read now", "org", "show", "-name", "acme")
 	s, err := readSettings(r.home)
 	if err != nil || len(s.Orgs) != 0 {
 		t.Fatalf("recorded %v %v", s.Orgs, err)
 	}
+	c, o, e := r.run("org", "show", "-name", "old")
+	if c != exitOK || !strings.Contains(o, "name     old") || !strings.Contains(e, "warning: the origin "+a+" could not be read now") {
+		t.Fatalf("org show -name old past an unread origin: exit %d\n%s%s", c, o, e)
+	}
+	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] == a || s.Orgs[testHall] == "" {
+		t.Fatalf("recorded %v %v", s.Orgs, err)
+	}
+	// every origin unread: nothing to choose
+	r.home = filepath.Join(t.TempDir(), "none")
+	r.must("-hall", testHall, "init")
+	discoverFault = func([borgrec.OriginLen]byte) error { return errors.New("host timeout") }
+	r.want(exitIncomplete, "could not be read now", "org", "show", "-name", "old")
 	discoverFault = nil
 	r.want(exitOK, "name     old", "org", "show", "-name", "old")
 }

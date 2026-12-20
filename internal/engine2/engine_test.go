@@ -2497,3 +2497,58 @@ func TestUnsentVoidedAfterBlocks(t *testing.T) {
 		t.Fatalf("still unsent: %+v", e.J.Unsent())
 	}
 }
+
+// TestVoidFinalOnMinedSpender (R20, the race loser): a token voided
+// because another transaction spends its input is final once that
+// spender is mined, and so is every orphan that rode it; nothing is
+// outstanding after. A void whose spender is not mined, or whose inputs
+// nothing spends, is not final and is still outstanding.
+func TestVoidFinalOnMinedSpender(t *testing.T) {
+	ctx := context.Background()
+	d := newDev()
+	e := newEngine(t, d)
+	e.Tip = d.tip
+	c := newCascade(ctx, t, d, e) // c.twin, mined, spends c.first's inputs
+	if err := e.J.MarkVoid(c.first.TxID().String(), "spent by the winner", d.height); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	for _, id := range []string{c.first.TxID().String(), c.step.TxID().String(), c.rs.TxID().String()} {
+		if en, _, _ := e.J.Get(id); en.Status != state2.Void || !en.Final {
+			t.Fatalf("%s %+v, want a final void", id, en)
+		}
+	}
+	if n := e.Outstanding(ctx); n != 0 {
+		t.Fatalf("outstanding %d after the voids are final", n)
+	}
+
+	d2 := newDev()
+	d2.hold = true
+	e2 := newEngine(t, d2)
+	e2.Tip = d2.tip
+	tree, err := e2.ChainTree(ctx, keys(t, 1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(d2.pool, borgrec.Txid(tree))
+	id := tree.TxID().String()
+	if err := e2.J.MarkVoid(id, "no node took it", d2.height); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e2.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	in := tree.Inputs[0]
+	d2.spentBy[fmt.Sprintf("%s:%d", in.SourceTXID, in.SourceTxOutIndex)] = [32]byte{9} // not mined
+	if _, err := e2.Confirm(ctx); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if en, _, _ := e2.J.Get(id); en.Final {
+		t.Fatalf("%+v: final with no mined spender", en)
+	}
+	if n := e2.Outstanding(ctx); n != 1 {
+		t.Fatalf("outstanding %d, want the void not yet final", n)
+	}
+}

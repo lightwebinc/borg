@@ -73,6 +73,11 @@ type Entry struct {
 	// Orphan is set on a void entry whose parent will never be mined: what
 	// spends it is void too.
 	Orphan bool `json:"orphan,omitempty"`
+	// Final is set on a void entry the chain proves dead for good: an
+	// input spent by another mined transaction, a replacement mined in
+	// its place, or a parent that is final itself. A final void is no
+	// longer asked about, and nothing waits on it.
+	Final bool `json:"final,omitempty"`
 }
 
 // Journal is the home's spine file.
@@ -167,6 +172,12 @@ func (j *Journal) fold(e Entry) {
 	}
 	if e.Orphan {
 		old.Orphan = true
+	}
+	if e.Final {
+		old.Final = true
+	}
+	if e.Status != "" && e.Status != Void {
+		old.Final = false // a void undone
 	}
 }
 
@@ -301,16 +312,34 @@ func (j *Journal) MarkOrphan(txid, note string, at uint32) error {
 	return j.append(Entry{Txid: txid, Status: Void, Note: note, VoidAt: at, Orphan: true})
 }
 
+// MarkFinal records that a void entry is dead for good (Entry.Final), its
+// note kept. An entry that is not void is refused.
+func (j *Journal) MarkFinal(txid string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.txs[txid]
+	if !ok {
+		return fmt.Errorf("state2: %s is not journaled", txid)
+	}
+	if e.Status != Void {
+		return fmt.Errorf("state2: %s is %s, not void", txid, e.Status)
+	}
+	return j.append(Entry{Txid: txid, Status: Void, Final: true})
+}
+
 // Unconfirmed is every mineable entry (a tree, a token, a halt) not yet known
-// mined, void ones included until their void is VoidAge blocks old at
-// tip: what a confirmation pass asks the chain about. A tip of 0 keeps
-// every void.
+// mined, void ones included until their void is final or VoidAge blocks
+// old at tip: what a confirmation pass asks the chain about. A tip of 0
+// keeps every void that is not final.
 func (j *Journal) Unconfirmed(tip uint32) []Entry {
 	return j.List(func(e Entry) bool {
 		if e.Kind != KindTree && e.Kind != KindToken && e.Kind != KindHalt {
 			return false
 		}
 		if e.Status == Void {
+			if e.Final {
+				return false
+			}
 			return tip == 0 || e.VoidAt == 0 || tip < e.VoidAt+VoidAge
 		}
 		return e.Status == Broadcast || e.Status == Sent

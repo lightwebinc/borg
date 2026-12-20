@@ -263,3 +263,51 @@ func TestOneWriter(t *testing.T) {
 		t.Fatalf("%d entries after reopen, want 2", n)
 	}
 }
+
+// TestFinalVoid: a void made final keeps its note, leaves Unconfirmed at
+// any tip (0 included) and stays final across a reopen; an entry not void
+// cannot be made final, and a void undone (mined after all) is final no
+// longer.
+func TestFinalVoid(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "j")
+	j := open(t, p)
+	a, b := tx(1), tx(2)
+	for _, x := range []*transaction.Transaction{a, b} {
+		if err := j.Add(Entry{Kind: KindToken, Hall: "h", Origin: "o", Status: Broadcast}, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ia, ib := a.TxID().String(), b.TxID().String()
+	if err := j.MarkFinal(ia); err == nil {
+		t.Fatal("a broadcast entry made final")
+	}
+	for _, id := range []string{ia, ib} {
+		if err := j.MarkVoid(id, "spent by w", 50); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(j.Unconfirmed(0)); n != 2 {
+		t.Fatalf("unconfirmed %d, want both voids", n)
+	}
+	if err := j.MarkFinal(ia); err != nil {
+		t.Fatal(err)
+	}
+	_ = j.Close()
+	j = open(t, p)
+	defer func() { _ = j.Close() }()
+	e, _, _ := j.Get(ia)
+	if !e.Final || e.Status != Void || e.Note != "spent by w" {
+		t.Fatalf("after reopen %+v", e)
+	}
+	for _, tip := range []uint32{0, 60} {
+		if u := j.Unconfirmed(tip); len(u) != 1 || u[0].Txid != ib {
+			t.Fatalf("unconfirmed at %d: %v, want the void not final", tip, u)
+		}
+	}
+	if err := j.Mark(ia, Mined, 51); err != nil {
+		t.Fatal(err)
+	}
+	if e, _, _ := j.Get(ia); e.Final || e.Status != Mined {
+		t.Fatalf("a void undone: %+v", e)
+	}
+}

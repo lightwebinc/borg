@@ -5,6 +5,28 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.15.1 - 2026-12-20
+
+### Fixed
+- `borg confirm` on the home that lost a race now ends 0. Two homes of one
+  wallet that change the organization at once build on the same tip; one
+  token is mined and the other is refused and made void. That void stayed
+  counted as unconfirmed for ever, so `confirm` on the losing home exited 3
+  after its change, run again, had landed (lab run R20). A void is now
+  final once the chain proves it dead: an input spent by another mined
+  transaction, a replacement mined in its place, or a parent that is final
+  itself, which also covers the entries that rode it. A final void is no
+  longer asked about. `confirm` counts what is still unsent as well as what
+  is unconfirmed at the tip.
+- A fee coin that only a void transaction spent goes back to the home's
+  fees only once the chain view shows it unspent with no unmined spend
+  pending. Before, it went back at once, whatever the chain said.
+- `org show -name NAME` on a new home skips, with a warning, an origin
+  that cannot be read now (an organization past the node's retention, for
+  example) when another origin has that name. It stopped with exit 3
+  before. Without `-name`, or when no other origin matches, it still stops
+  with exit 3 and records nothing.
+
 ## 0.15.0 - 2026-12-19
 
 ### Added

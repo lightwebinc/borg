@@ -372,7 +372,7 @@ var openBackends = func(_ context.Context, s settings, j *state2.Journal) (*back
 	if amount == 0 {
 		amount = defaultFeeAmount
 	}
-	f := &WalletFunder{W: w, Originator: Originator, Amount: amount, Journal: j, Coins: filepath.Join(s.dir, coinsFile)}
+	f := &WalletFunder{W: w, Originator: Originator, Amount: amount, Journal: j, Coins: filepath.Join(s.dir, coinsFile), Spends: src}
 	return &backends{w: w, net: n, hosts: hosts, headers: hdr, spends: src, funder: f}, nil
 }
 
@@ -528,7 +528,11 @@ func (e *env) origin(ctx context.Context, hall string) ([borgrec.OriginLen]byte,
 // read and verified through the hosts (the reader's rule: two or more
 // agreeing) and kept only when its root is this wallet's. Exactly one is
 // recorded in the home; none, or more than one (narrow with org show
-// -name), is refused.
+// -name), is refused. An origin that cannot be read now (a host behind,
+// an old organization past the node's retention) may be this wallet's
+// own: without -name it stops discovery (exit 3, nothing recorded); with
+// -name it is skipped, with a warning, once another origin matches the
+// name, and stops discovery only when none does.
 func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byte, error) {
 	var none [borgrec.OriginLen]byte
 	if len(e.hosts) == 0 {
@@ -540,6 +544,7 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 	}
 	var found [][borgrec.OriginLen]byte
 	var names []string
+	var unread []error
 	for _, o := range os {
 		org, err := e.reader(hall).Read(ctx, hall, o)
 		if discoverFault != nil {
@@ -552,10 +557,13 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 			continue // a host named an origin no chain stands behind
 		case err != nil:
 			// a read that fails for now may be this wallet's own: record
-			// nothing rather than another organization
-			return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, o, err)
+			// nothing rather than another organization, unless -name
+			// finds its match among the rest
+			unread = append(unread, fmt.Errorf("the origin %x could not be read now: %w", o, err))
+			continue
 		case org.Walk == nil || org.Walk.TipOrg == nil:
-			return none, incomplete("this home has no organization in %s, and the origin %x has no verified state yet", hall, o)
+			unread = append(unread, fmt.Errorf("the origin %x has no verified state yet", o))
+			continue
 		case !bytes.Equal(org.Walk.TipOrg.Org, e.root.Pub()):
 			continue
 		}
@@ -564,6 +572,14 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 		}
 		found = append(found, o)
 		names = append(names, fmt.Sprintf("%x %s", o, org.Walk.TipOrg.Name))
+	}
+	if len(unread) > 0 {
+		if e.find == "" || len(found) == 0 {
+			return none, incomplete("this home has no organization in %s, and %v", hall, unread[0])
+		}
+		for _, u := range unread {
+			_, _ = fmt.Fprintf(e.stderr, "borg: warning: %v; skipped, another origin is named %s\n", u, e.find)
+		}
 	}
 	switch len(found) {
 	case 0:
@@ -704,7 +720,7 @@ func cmdConfirm(ctx context.Context, g *global, args []string) error {
 	if err := e.takeWallet(g); err != nil {
 		return err
 	}
-	left := len(e.j.Unconfirmed(0))
+	left := e.e.Outstanding(ctx)
 	if err := errors.Join(rerr, cerr); err != nil {
 		return incomplete("%d still unconfirmed: %v", left, err)
 	}
