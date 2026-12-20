@@ -594,7 +594,8 @@ func originOf(t *testing.T, out string) [borgrec.OriginLen]byte {
 // unless -name is given, exactly one readable origin has the name, the
 // read failed at the spend source, and the node is shown to have pruned
 // the origin: a 404 for its spend and for its transaction, while it
-// serves the origin's spender (a host's, proven that deep) and the
+// serves a transaction of its chain that a host proves that deep (the
+// spender, or a later token when the spender is pruned too) and the
 // readable match's tip. Then it is
 // skipped with a warning naming the origin chosen. Every other case is
 // exit 3: a home must never record the other origin for good because of
@@ -603,6 +604,7 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	r := newRig(t)
 	r.must("-hall", testHall, "init")
 	old := originOf(t, r.must("org", "create", "acme"))
+	r.must("group", "create", "team")
 	r.x.blocks(retentionDepth + 1)
 	r.home = filepath.Join(t.TempDir(), "second")
 	r.must("-hall", testHall, "init")
@@ -615,7 +617,12 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	timeout := errors.New("host timeout")
 	t.Cleanup(func() { r.x.spendFault, r.x.txGone, r.x.txDown = nil, nil, false })
 	gone := map[[32]byte]bool{[32]byte(old[:32]): true}
+	second, err := r.x.w.Spends().Spend(context.Background(), borgrec.Outpoint(first.Txid, borgrec.VoutToken))
+	if err != nil || !second.Spent {
+		t.Fatalf("the old chain's second token: %+v %v", second, err)
+	}
 	spenderGone := map[[32]byte]bool{[32]byte(old[:32]): true, first.Txid: true}
+	historyGone := map[[32]byte]bool{[32]byte(old[:32]): true, first.Txid: true, second.Txid: true}
 	liveFirst, err := r.x.w.Spends().Spend(context.Background(), live)
 	if err != nil || !liveFirst.Spent {
 		t.Fatalf("the live origin's spender: %+v %v", liveFirst, err)
@@ -633,7 +640,7 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		{"a transient error on the live origin, the old one readable", faults{live: timeout}, nil, false, []string{"-name", "acme"}},
 		{"a 404 on the shallow live origin", faults{live: notFound}, nil, false, []string{"-name", "acme"}},
 		{"a 404 on the old origin's spend, its transaction still served", faults{old: notFound}, nil, false, []string{"-name", "acme"}},
-		{"a 404 on the old origin, its spender not served either", faults{old: notFound}, spenderGone, false, []string{"-name", "acme"}},
+		{"a 404 on the old origin, no deep transaction of its chain served", faults{old: notFound}, historyGone, false, []string{"-name", "acme"}},
 		{"a 404 on the old origin from a node that serves nothing", faults{old: notFound}, gone, true, []string{"-name", "acme"}},
 		{"a 404 on the old origin from a node that does not serve the live tip", faults{old: notFound}, tipGone, false, []string{"-name", "acme"}},
 		{"a pruned origin without -name", faults{old: notFound}, gone, false, nil},
@@ -648,16 +655,19 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		}
 	}
 
-	// the old origin pruned: skipped, the live one kept
-	r.home = filepath.Join(t.TempDir(), "restored")
-	r.must("-hall", testHall, "init")
-	r.x.spendFault, r.x.txGone, r.x.txDown = faults{old: notFound}, gone, false
-	c, o, e := r.run("org", "show", "-name", "acme")
-	if c != exitOK || !strings.Contains(e, fmt.Sprintf("skipped 1 origin(s) past the node's retention; chose %x, named acme", live)) {
-		t.Fatalf("org show -name acme past a pruned origin: exit %d\n%s%s", c, o, e)
-	}
-	if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(live[:]) {
-		t.Fatalf("recorded %v %v, want %x", s.Orgs, err, live)
+	// the old origin pruned, its spender served or (pruned too) a later
+	// token: skipped, the live one kept
+	for _, g := range []map[[32]byte]bool{gone, spenderGone} {
+		r.home = filepath.Join(t.TempDir(), "restored")
+		r.must("-hall", testHall, "init")
+		r.x.spendFault, r.x.txGone, r.x.txDown = faults{old: notFound}, g, false
+		c, o, e := r.run("org", "show", "-name", "acme")
+		if c != exitOK || !strings.Contains(e, fmt.Sprintf("skipped 1 origin(s) past the node's retention; chose %x, named acme", live)) {
+			t.Fatalf("org show -name acme past a pruned origin: exit %d\n%s%s", c, o, e)
+		}
+		if s, err := readSettings(r.home); err != nil || s.Orgs[testHall] != hex.EncodeToString(live[:]) {
+			t.Fatalf("recorded %v %v, want %x", s.Orgs, err, live)
+		}
 	}
 
 	// two readable origins of the name: refused, pruned one or not
