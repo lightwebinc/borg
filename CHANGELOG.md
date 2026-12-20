@@ -5,6 +5,14 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.15.2 - 2026-12-20
+
+### Changed
+- bcommon v0.60.0 (Go and the host's TypeScript package), at or above the
+  version overlay-engine pins. 0.15.1 was tagged with bcommon v0.56.1, which
+  the release's pin check refused, so 0.15.1 has no release; 0.15.2 carries
+  its fixes, listed under 0.15.1 below.
+
 ## 0.15.1 - 2026-12-20
 
 ### Fixed

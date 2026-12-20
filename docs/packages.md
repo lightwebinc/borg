@@ -387,7 +387,7 @@ same versions and asserts them, as borg's `make deps-check` does.
 ## Importing the module
 
 ```console
-$ go get github.com/lightwebinc/borg@v0.15.1
+$ go get github.com/lightwebinc/borg@v0.15.2
 ```
 
 The module is fetched through the public Go proxy and checked against the
