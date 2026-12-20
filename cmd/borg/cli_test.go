@@ -606,12 +606,14 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 	old := originOf(t, r.must("org", "create", "acme"))
 	r.must("group", "create", "team")
 	r.x.blocks(retentionDepth + 1)
-	r.home = filepath.Join(t.TempDir(), "second")
-	r.must("-hall", testHall, "init")
-	live := originOf(t, r.must("org", "create", "acme"))
+	// shallow first: the live tip mined after it, so only depth tells
 	r.home = filepath.Join(t.TempDir(), "shallow")
 	r.must("-hall", testHall, "init")
 	shallow := originOf(t, r.must("org", "create", "beta"))
+	r.x.blocks(1)
+	r.home = filepath.Join(t.TempDir(), "second")
+	r.must("-hall", testHall, "init")
+	live := originOf(t, r.must("org", "create", "acme"))
 	first, err := r.x.w.Spends().Spend(context.Background(), old)
 	if err != nil || !first.Spent {
 		t.Fatalf("the old origin's spender: %+v %v", first, err)
@@ -686,6 +688,52 @@ func TestRestoreReadFailsRecordsNothing(t *testing.T) {
 		t.Fatalf("two matches: recorded %v %v", s.Orgs, err)
 	}
 	r.x.spendFault, r.x.txGone = nil, nil
+}
+
+// TestRestoreLiveTipOlder: the old origin pruned, but the live
+// organization's tip mined before the old origin's spender. The node
+// serving that tip shows nothing of the blocks after it: exit 3, nothing
+// recorded. Mined after, the old origin is skipped.
+func TestRestoreLiveTipOlder(t *testing.T) {
+	r := newRig(t)
+	r.must("-hall", testHall, "init")
+	live := originOf(t, r.must("org", "create", "acme"))
+	liveHome := r.home
+	r.x.blocks(5)
+	r.home = filepath.Join(t.TempDir(), "old")
+	r.must("-hall", testHall, "init")
+	old := originOf(t, r.must("org", "create", "acme"))
+	r.x.blocks(retentionDepth + 1)
+	ctx := context.Background()
+	a, err := r.x.w.Spends().Spend(ctx, live)
+	if err != nil || !a.Spent {
+		t.Fatalf("the live origin's spender: %+v %v", a, err)
+	}
+	b, err := r.x.w.Spends().Spend(ctx, old)
+	if err != nil || !b.Spent || r.x.w.Height(a.Txid) == 0 || r.x.w.Height(a.Txid) >= r.x.w.Height(b.Txid) {
+		t.Fatalf("want the live tip mined below the old spender: %d %d %v", r.x.w.Height(a.Txid), r.x.w.Height(b.Txid), err)
+	}
+	notFound := fmt.Errorf("%w: %w", nodeapi.ErrSpendUnknown, &nodeapi.HTTPError{Method: "GET", Path: "/api/v1/utxos/x/json", Status: 404, Body: "NOT_FOUND"})
+	t.Cleanup(func() { r.x.spendFault, r.x.txGone = nil, nil })
+	r.x.spendFault = map[[borgrec.OriginLen]byte]error{old: notFound}
+	r.x.txGone = map[[32]byte]bool{[32]byte(old[:32]): true}
+	r.home = filepath.Join(t.TempDir(), "restored")
+	r.must("-hall", testHall, "init")
+	r.want(exitIncomplete, "this home has no organization", "org", "show", "-name", "acme")
+	if s, err := readSettings(r.home); err != nil || len(s.Orgs) != 0 {
+		t.Fatalf("recorded %v %v", s.Orgs, err)
+	}
+
+	// a step on the live organization, mined after the old spender
+	r.home = liveHome
+	r.must("group", "create", "team")
+	r.x.blocks(1)
+	r.home = filepath.Join(t.TempDir(), "restored2")
+	r.must("-hall", testHall, "init")
+	c, o, e := r.run("org", "show", "-name", "acme")
+	if c != exitOK || !strings.Contains(e, fmt.Sprintf("chose %x", live)) {
+		t.Fatalf("live tip mined after: exit %d\n%s%s", c, o, e)
+	}
 }
 
 // TestRotateEvery: a new group's record carries the epoch age limit of

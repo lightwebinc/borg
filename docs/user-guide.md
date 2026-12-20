@@ -332,7 +332,8 @@ Exit 1, by message:
 - `this wallet roots N organizations in …`: give `org show -name NAME`.
   With `-name`, an old organization past the node's retention (the node
   no longer serves its origin, a host proves the origin spent 2016 blocks
-  deep or more, and the node serves the other organization's tip) is
+  deep or more, and the node serves the other organization's tip, mined
+  after the old origin's spender) is
   skipped with a warning naming the origin chosen, when
   exactly one other origin has that name. Any other origin that cannot be
   read now stops the search with exit 3, and nothing is recorded: run it

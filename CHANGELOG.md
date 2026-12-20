@@ -37,9 +37,10 @@ until 1.0, a minor release may change the configuration.
   it does not serve the origin's transaction (404), while a host gives
   the origin's spender with a proof at least 2016 blocks deep, and the
   same node serves the chosen organization's tip token (an unspent
-  output, which a node keeps). The transaction fetch needs no spend
-  index, and serving the tip rules out a route miss or a node that is
-  down. The node may serve the rest of the old chain or none of it: it
+  output, which a node keeps), which a host proves mined no lower than
+  the old origin's spender. The transaction fetch needs no spend index,
+  and serving a tip mined after the old origin rules out a route miss, or
+  a node that is down or behind. The node may serve the rest of the old chain or none of it: it
   prunes a transaction once its outputs are all spent. It stopped with exit 3 before. Any other failed
   read, or no `-name`, still stops with exit 3 and records nothing: a read
   that may pass must never leave the home on the other origin. Two

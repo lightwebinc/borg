@@ -617,7 +617,7 @@ func (e *env) discover(ctx context.Context, hall string) ([borgrec.OriginLen]byt
 		// whose output is unspent, so every node serves it) the proof
 		// the node answers at all
 		for _, m := range maybePruned {
-			if !e.pruned(ctx, hall, m.o, tips[0]) {
+			if !e.pruned(ctx, hall, m.o, found[0], tips[0]) {
 				return none, incomplete("this home has no organization in %s, and the origin %x could not be read now: %v", hall, m.o, m.err)
 			}
 		}
@@ -651,16 +651,27 @@ const retentionDepth = 2016
 // their tip; the node's spend source answers o with a 404; the node does
 // not serve the origin's transaction (404 from the transaction fetch, which
 // needs no spend index); and the same node serves known, a transaction it
-// must hold (a live tip token, whose output is unspent). Serving the tip
-// but not a transaction proven deeper than retention rules out a route
-// miss, a node down, or one without the index. The node may serve the
+// must hold (the tip token known of the live organization live, whose
+// output is unspent), a host proving known mined, against this home's
+// headers, no lower than the spender of o (so no lower than o itself).
+// Serving a tip mined past o but not o rules out a route miss, a node down
+// or lagging behind o, or one without the index. The node may serve the
 // rest of the chain or none of it: it prunes a transaction once all its
 // outputs are spent, and the lab shows both. Anything else is not proof.
-func (e *env) pruned(ctx context.Context, hall string, o [borgrec.OriginLen]byte, known [32]byte) bool {
+func (e *env) pruned(ctx context.Context, hall string, o, live [borgrec.OriginLen]byte, known [32]byte) bool {
 	if len(e.nodes) == 0 || e.headers == nil {
 		return false
 	}
-	if !e.deepSpender(ctx, hall, o) {
+	tip, err := e.headers.CurrentHeight(ctx)
+	if err != nil || tip < retentionDepth {
+		return false
+	}
+	spender, ok := e.proven(ctx, hall, o, func(tx *transaction.Transaction) bool { return spendsOutpoint(tx, o) })
+	if !ok || spender+retentionDepth > tip {
+		return false
+	}
+	mined, ok := e.proven(ctx, hall, live, func(tx *transaction.Transaction) bool { return [32]byte(*tx.TxID()) == known })
+	if !ok || mined < spender {
 		return false
 	}
 	origin := chainhash.Hash([32]byte(o[:32])).String()
@@ -681,14 +692,12 @@ func (e *env) pruned(ctx context.Context, hall string, o [borgrec.OriginLen]byte
 	return true
 }
 
-// deepSpender says a host gives a transaction spending o with a proof
-// checked against this home's headers at least retentionDepth blocks
-// below their tip.
-func (e *env) deepSpender(ctx context.Context, hall string, o [borgrec.OriginLen]byte) bool {
-	tip, err := e.headers.CurrentHeight(ctx)
-	if err != nil || tip < retentionDepth {
-		return false
-	}
+// proven is the lowest height at which a host gives a transaction of the
+// chain on o that match picks, its proof checked against this home's
+// headers; ok when there is one.
+func (e *env) proven(ctx context.Context, hall string, o [borgrec.OriginLen]byte, match func(*transaction.Transaction) bool) (uint32, bool) {
+	var height uint32
+	ok := false
 	for _, h := range e.hosts {
 		txs, err := h.ForHall(hall).Chain(ctx, hall, o)
 		if err != nil {
@@ -696,19 +705,19 @@ func (e *env) deepSpender(ctx context.Context, hall string, o [borgrec.OriginLen
 		}
 		for _, tx := range txs {
 			mp := tx.MerklePath
-			if mp == nil || !spendsOutpoint(tx, o) {
+			if mp == nil || !match(tx) || (ok && mp.BlockHeight >= height) {
 				continue
 			}
 			root, err := mp.ComputeRoot(tx.TxID())
-			if err != nil || mp.BlockHeight+retentionDepth > tip {
+			if err != nil {
 				continue
 			}
-			if ok, err := e.headers.IsValidRootForHeight(ctx, root, mp.BlockHeight); err == nil && ok {
-				return true
+			if valid, err := e.headers.IsValidRootForHeight(ctx, root, mp.BlockHeight); err == nil && valid {
+				height, ok = mp.BlockHeight, true
 			}
 		}
 	}
-	return false
+	return height, ok
 }
 
 // spendsOutpoint says tx spends o.
