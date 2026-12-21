@@ -435,6 +435,12 @@ func (n *Net) proof(ctx context.Context, txid chainhash.Hash) (*transaction.Merk
 	return nil, 0, errors.Join(errs...)
 }
 
+// Proof is txid's proof from the first proof source whose proof the
+// headers hold; nodeapi.ErrNotMined when every source answers not mined.
+func (n *Net) Proof(ctx context.Context, txid chainhash.Hash) (*transaction.MerklePath, uint32, error) {
+	return n.proof(ctx, txid)
+}
+
 // Status is mined (with its height) when a proof source gives a proof the
 // headers hold, else known when any Known source holds it, for KnownFor
 // blocks: a transaction a source holds but no block takes is let go, so

@@ -39,8 +39,10 @@ var yes = true
 // WalletFunder pays the engine's fees from a BRC-100 wallet: no key is
 // held here. A fee coin is a P2PKH output to a child of the wallet's
 // identity key (FeeProtocol); the change of every transaction goes back
-// to the same script, and the next fee spends that change once it has
-// mined. With no such coin left, the wallet pays Amount to the script
+// to the same script, and the next fee spends that change: mined change
+// first, else change the network took and has not mined yet, as long as
+// the chain of unmined transactions it ends stays within UnminedDepth.
+// With no such coin left, the wallet pays Amount to the script
 // (createAction, the user asked first, as bcommon walletfund.Pay does)
 // and that payment is the coin.
 //
@@ -72,6 +74,12 @@ type WalletFunder struct {
 	// as does no view or no tip.
 	Spends []reader.Spends
 	Tip    func(context.Context) (uint32, error)
+	// UnminedDepth caps the chain of unmined journaled transactions a fee
+	// input may end: change of a transaction the network took (broadcast
+	// or sent) is spent before it mines while that transaction and its
+	// unmined journaled ancestors number at most this many. Zero is
+	// DefaultUnminedDepth; below zero spends mined change only.
+	UnminedDepth int
 
 	mu     sync.Mutex
 	lock   *script.Script
@@ -115,6 +123,51 @@ func (f *WalletFunder) script(ctx context.Context) (*script.Script, error) {
 		return nil, err
 	}
 	return f.lock, nil
+}
+
+// DefaultUnminedDepth is the default UnminedDepth: well inside the 25
+// unconfirmed ancestors the most cautious node policy still relays, so a
+// chain borg builds never meets that limit, while a home that changes its
+// organization a few times between blocks does not ask the wallet each
+// time.
+const DefaultUnminedDepth = 10
+
+func (f *WalletFunder) unminedDepth() int {
+	if f.UnminedDepth == 0 {
+		return DefaultUnminedDepth
+	}
+	return f.UnminedDepth
+}
+
+// tooDeep stands for a chain that can never be a fee input's: one with a
+// journaled ancestor the network has not taken (built) or never will (void).
+const tooDeep = 1 << 30
+
+// depth is the length of the chain of unmined journaled transactions that
+// ends at txid: 0 when it is mined or not journaled (a wallet's payment),
+// tooDeep when it or an ancestor is built or void.
+func (f *WalletFunder) depth(txid string, memo map[string]int) int {
+	if d, ok := memo[txid]; ok {
+		return d
+	}
+	memo[txid] = tooDeep // a cycle, which no chain has, is never spent
+	e, tx, ok := f.Journal.Get(txid)
+	d := 0
+	switch {
+	case !ok || e.Status == state2.Mined:
+	case tx == nil || e.Kind == state2.KindCarrier || (e.Status != state2.Broadcast && e.Status != state2.Sent):
+		d = tooDeep
+	default:
+		up := 0
+		for _, in := range tx.Inputs {
+			if in.SourceTXID != nil {
+				up = max(up, f.depth(in.SourceTXID.String(), memo))
+			}
+		}
+		d = min(up+1, tooDeep)
+	}
+	memo[txid] = d
+	return d
 }
 
 func (f *WalletFunder) min() uint64 {
@@ -288,16 +341,35 @@ func (f *WalletFunder) unspent(ctx context.Context, txid chainhash.Hash, vout ui
 }
 
 // change is the largest unspent fee coin of a mined journal entry, at
-// least Min.
+// least Min; with none, the largest of an entry the network took and has
+// not mined, within UnminedDepth.
 func (f *WalletFunder) change(ctx context.Context, lock *script.Script) (*transaction.Transaction, uint32, bool) {
+	if tx, v, ok := f.changeOf(ctx, lock, 0); ok {
+		return tx, v, ok
+	}
+	if d := f.unminedDepth(); d > 0 {
+		return f.changeOf(ctx, lock, d)
+	}
+	return nil, 0, false
+}
+
+// changeOf is change over mined entries (depth 0), or over entries the
+// network took, whose unmined chain is at most depth long.
+func (f *WalletFunder) changeOf(ctx context.Context, lock *script.Script, depth int) (*transaction.Transaction, uint32, bool) {
 	if f.Journal == nil {
 		return nil, 0, false
 	}
 	spent, voided := f.spent()
+	memo := map[string]int{}
 	var best *transaction.Transaction
 	var bestVout uint32
 	var bestSats uint64
-	for _, e := range f.Journal.List(func(e state2.Entry) bool { return e.Status == state2.Mined && e.Hex != "" }) {
+	// List holds the journal's lock while it filters: the depth, which
+	// reads the journal, is taken after.
+	for _, e := range f.Journal.List(func(e state2.Entry) bool { return e.Hex != "" && (e.Status == state2.Mined) == (depth == 0) }) {
+		if depth > 0 && f.depth(e.Txid, memo) > depth {
+			continue
+		}
 		_, tx, ok := f.Journal.Get(e.Txid)
 		if !ok || tx == nil {
 			continue

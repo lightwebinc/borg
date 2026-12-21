@@ -5,6 +5,21 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.17.0 - 2026-12-21
+
+### Added
+- `borg fees return [-yes]` pays every mined, unspent fee coin back to
+  the wallet as one BRC-29 payment to its identity key and hands it over
+  (internalizeAction). It is journaled (kind `return`) before it is sent;
+  `-redeliver TXID` hands it over again. Before, no command gave fee
+  coins back.
+
+### Changed
+- The funder spends change the network took and has not mined yet as a
+  fee input when no mined change is left, while the chain of unmined
+  journaled transactions it ends is at most 10 long. Before, borg asked
+  the wallet for a new fee coin whenever its change was not mined.
+
 ## 0.16.0 - 2026-12-20
 
 ### Changed

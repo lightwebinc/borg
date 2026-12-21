@@ -784,6 +784,13 @@ func (e *Engine) Halt(ctx context.Context, parentTx *transaction.Transaction, pa
 	return tx, e.send(ctx, state2.Entry{Kind: state2.KindHalt}, tx, parentTx)
 }
 
+// Return journals and broadcasts tx, a payment of fee coins back to the
+// wallet: to the network only, sent again and confirmed as any mineable
+// entry, and its inputs are spent for the funder from the journal on.
+func (e *Engine) Return(ctx context.Context, tx *transaction.Transaction) error {
+	return e.send(ctx, state2.Entry{Kind: state2.KindReturn}, tx)
+}
+
 // free is issuer's first funding output that no carrier spends and no
 // reservation holds: only outputs locked to its funding script, never a
 // tree's change. It mints a new tree when every one is used. e.mu is held.

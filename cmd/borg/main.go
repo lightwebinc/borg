@@ -45,6 +45,8 @@ the home:
   hall new <name>               a hall: <name>_<random suffix> and its topic
   confirm                       send what the journal holds unsent, and confirm
                                 what was sent; run it now and then
+  fees return [-yes]            pay the unspent fee coins back to the wallet
+                                (BRC-29); -redeliver TXID hands one over again
 
 the organization (the wallet's identity key is its root):
   org create <name>             the chain's first token; opaque unless -public;
@@ -277,6 +279,11 @@ func dispatch(ctx context.Context, g *global, cmd string, args []string) error {
 		return cmdInit(ctx, g, args)
 	case "confirm":
 		return cmdConfirm(ctx, g, args)
+	case "fees":
+		s, rest := sub()
+		if s == "return" {
+			return cmdFeesReturn(ctx, g, rest)
+		}
 	case "hall":
 		s, rest := sub()
 		if s == "new" {
