@@ -13,6 +13,8 @@ until 1.0, a minor release may change the configuration.
   (internalizeAction). It is journaled (kind `return`) before it is sent;
   `-redeliver TXID` hands it over again. Before, no command gave fee
   coins back.
+  `-redeliver` hands over only a return the journal holds taken or mined,
+  to the wallet it pays; a return under the dust floor is refused.
 
 ### Changed
 - The funder spends change the network took and has not mined yet as a

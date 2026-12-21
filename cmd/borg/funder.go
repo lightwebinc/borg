@@ -145,7 +145,10 @@ const tooDeep = 1 << 30
 
 // depth is the length of the chain of unmined journaled transactions that
 // ends at txid: 0 when it is mined or not journaled (a wallet's payment),
-// tooDeep when it or an ancestor is built or void.
+// tooDeep when it or an ancestor is built or void. It counts journaled
+// transactions only: a chain rooted in a wallet payment not yet mined (and
+// whatever unmined parents the wallet built it on) is one or more longer
+// than counted, which the cap's margin under 25 allows for.
 func (f *WalletFunder) depth(txid string, memo map[string]int) int {
 	if d, ok := memo[txid]; ok {
 		return d

@@ -162,7 +162,7 @@ func cmdFeesReturn(ctx context.Context, g *global, args []string) error {
 	}
 	defer e.close()
 	if *redeliver != "" {
-		return handReturn(ctx, g, e.w, e.dir, *redeliver)
+		return handReturn(ctx, g, e.w, e.j, e.dir, *redeliver)
 	}
 	f, ok := e.funder.(*WalletFunder)
 	if !ok {
@@ -209,8 +209,8 @@ func cmdFeesReturn(ctx context.Context, g *global, args []string) error {
 	if err != nil {
 		return err
 	}
-	if total <= fee {
-		return refused("the fee coins, %d satoshis, do not pay their own fee of %d satoshis", total, fee)
+	if _, err := returnAmount(total, fee); err != nil {
+		return err
 	}
 	if !*yesFlag {
 		g.out("would pay %d satoshis from %d fee coin(s) to the wallet (identity %s) as a BRC-29 payment, fee about %d satoshis", total-fee, len(live), recipient, fee)
@@ -248,10 +248,11 @@ func cmdFeesReturn(ctx context.Context, g *global, args []string) error {
 	if fee, err = returnFees.For(tx.Size() + 2*len(live)); err != nil {
 		return err
 	}
-	if total <= fee {
-		return refused("the fee coins, %d satoshis, do not pay their own fee of %d satoshis", total, fee)
+	pay, err := returnAmount(total, fee)
+	if err != nil {
+		return err
 	}
-	tx.Outputs[0].Satoshis = total - fee
+	tx.Outputs[0].Satoshis = pay
 	if err := tx.Sign(); err != nil {
 		return err
 	}
@@ -260,14 +261,37 @@ func cmdFeesReturn(ctx context.Context, g *global, args []string) error {
 		return err
 	}
 	n.Txid, n.Satoshis, n.Beef = tx.TxID().String(), tx.Outputs[0].Satoshis, hex.EncodeToString(beef)
+	// the notice is written first, so a journaled return always has one;
+	// a return the journal did not take is spent nowhere, and its notice
+	// goes
 	if err := writeReturn(e.dir, &n); err != nil {
 		return fmt.Errorf("fee return %s: its notice: %w: nothing is spent", n.Txid, err)
 	}
-	if err := e.e.Return(ctx, tx); err != nil {
+	if err := sendReturn(ctx, e, tx); err != nil {
+		if _, _, ok := e.j.Get(n.Txid); !ok {
+			_ = os.Remove(returnPath(e.dir, n.Txid))
+			return fmt.Errorf("fee return %s was not journaled (%w): nothing is spent", n.Txid, err)
+		}
 		return incomplete("fee return %s is journaled and not yet taken by the network (%v): borg confirm sends it again; then borg fees return -redeliver %s", n.Txid, err, n.Txid)
 	}
 	g.out("%s: %d satoshis paid back to the wallet from %d fee coin(s), fee %d", n.Txid, n.Satoshis, len(live), fee)
-	return handReturn(ctx, g, e.w, e.dir, n.Txid)
+	return handReturn(ctx, g, e.w, e.j, e.dir, n.Txid)
+}
+
+// sendReturn journals and sends a return (a test replaces it).
+var sendReturn = func(ctx context.Context, e *env, tx *transaction.Transaction) error { return e.e.Return(ctx, tx) }
+
+// returnAmount is what a return of total pays after fee: refused below
+// the dust a payment output must reach.
+func returnAmount(total, fee uint64) (uint64, error) {
+	dust := returnFees.Dust
+	if dust == 0 {
+		dust = returnFees.Floor
+	}
+	if total <= fee || total-fee < dust {
+		return 0, refused("the fee coins, %d satoshis, do not pay their own fee of %d satoshis and an output of at least %d", total, fee, dust)
+	}
+	return total - fee, nil
 }
 
 // token is a BRC-29 derivation part: padded base64 of 16 random bytes.
@@ -319,8 +343,13 @@ func writeReturn(dir string, n *feeReturn) error {
 }
 
 // handReturn hands a return to the wallet: the one its notice names, held
-// to its own BEEF.
-func handReturn(ctx context.Context, g *global, w wallet.Interface, dir, txid string) error {
+// to its own BEEF, only when the journal holds it taken or mined (never one
+// void or not journaled), and only to the wallet it pays.
+func handReturn(ctx context.Context, g *global, w wallet.Interface, j *state2.Journal, dir, txid string) error {
+	ent, _, ok := j.Get(txid)
+	if !ok || ent.Kind != state2.KindReturn || (ent.Status != state2.Broadcast && ent.Status != state2.Sent && ent.Status != state2.Mined) {
+		return refused("fee return %s is not journaled, or not taken by the network, or void: nothing is handed over", txid)
+	}
 	b, err := os.ReadFile(returnPath(dir, txid))
 	if errors.Is(err, os.ErrNotExist) {
 		return usage("this home made no fee return %s", txid)
@@ -339,6 +368,20 @@ func handReturn(ctx context.Context, g *global, w wallet.Interface, dir, txid st
 	tx, err := transaction.NewTransactionFromBEEF(beef)
 	if err != nil || n.Txid != txid || tx.TxID().String() != txid || len(tx.Outputs) != 1 || tx.Outputs[0].Satoshis != n.Satoshis {
 		return refused("fee return %s: its notice does not hold its own payment: nothing is handed over", txid)
+	}
+	id, err := walletfund.Identity(ctx, w, Originator)
+	if err != nil {
+		return err
+	}
+	if id != n.Sender {
+		return usage("fee return %s pays the wallet whose identity key is %s, and this wallet answers %s: hand it to that wallet", txid, n.Sender, id)
+	}
+	dest, err := returnDestination(ctx, w, id, n.Prefix, n.Suffix)
+	if err != nil {
+		return err
+	}
+	if !tx.Outputs[0].LockingScript.Equals(dest) {
+		return refused("fee return %s: its output does not pay this wallet's BRC-29 key: nothing is handed over", txid)
 	}
 	if err := walletfund.Remit(ctx, w, Originator, beef, 0, n.Prefix, n.Suffix, n.Sender, "borg fee coins returned"); err != nil {
 		return incomplete("fee return %s is paid on chain and the wallet did not take it (%v): nothing is lost; borg fees return -redeliver %s hands it over again", txid, err, txid)

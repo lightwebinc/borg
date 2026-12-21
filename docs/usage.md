@@ -165,7 +165,9 @@ transaction only built, or void, or below one, or of a carrier (never
 mined), is never spent; if an unmined parent is later refused, the
 transaction on it is refused too and its fee coin freed, as for any void.
 So a home that changes its organization several times between blocks no
-longer asks the wallet for a coin each time. Each coin the wallet pays is written to
+longer asks the wallet for a coin each time. The cost: a refused or
+replaced unmined parent now voids every tree, token and halt built on its
+change after it, where before only what spent its own outputs was void. Each coin the wallet pays is written to
 `fee-coins.jsonl` in the home before it is used, so a coin whose spender
 never reached the journal (a crash) is used again, not paid for twice.
 With no coin left, the wallet is asked

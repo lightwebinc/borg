@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 
@@ -88,6 +89,16 @@ func TestFeesReturn(t *testing.T) {
 	r.want(exitUsage, "no -yes", "fees", "return", "-redeliver", "ab", "-yes")
 	pays := w.pays.Load()
 	r.want(exitOK, "would pay", "fees", "return")
+	// a return the journal did not take spends nothing and leaves no notice
+	sendReturn = func(context.Context, *env, *transaction.Transaction) error { return errors.New("disk full") }
+	c0, o0, e0 := r.run("fees", "return", "-yes")
+	sendReturn = func(ctx context.Context, e *env, tx *transaction.Transaction) error { return e.e.Return(ctx, tx) }
+	if c0 != exitUsage || !strings.Contains(e0, "was not journaled") || len(tookBy(w)) != 0 {
+		t.Fatalf("a failed journal: exit %d\n%s%s", c0, o0, e0)
+	}
+	if left, _ := filepath.Glob(filepath.Join(r.home, returnsDir, "*.json")); len(left) != 0 {
+		t.Fatalf("notices left: %v", left)
+	}
 	if len(tookBy(w)) != 0 {
 		t.Fatal("a preview paid")
 	}
@@ -107,6 +118,17 @@ func TestFeesReturn(t *testing.T) {
 	}
 	r.want(exitRefused, "no mined, unspent fee coin", "fees", "return", "-yes")
 	r.want(exitOK, "the wallet took fee return "+m[1], "fees", "return", "-redeliver", m[1])
+	r.want(exitRefused, "not journaled", "fees", "return", "-redeliver", strings.Repeat("ab", 32))
+	// a void return is never handed over
+	j, err = state2.Open(filepath.Join(r.home, journalFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.MarkVoid(m[1], "test", 1); err != nil {
+		t.Fatal(err)
+	}
+	_ = j.Close()
+	r.want(exitRefused, "void", "fees", "return", "-redeliver", m[1])
 	// the next change asks the wallet for a new coin
 	r.must("group", "create", "next")
 	if w.pays.Load() != pays+1 {
@@ -207,5 +229,19 @@ func TestFunderDepthVoid(t *testing.T) {
 	}
 	if d := f.depth(ids[2], map[string]int{}); d != tooDeep {
 		t.Fatalf("depth over a void ancestor %d, want tooDeep", d)
+	}
+}
+
+// A return pays at least the dust an output must reach after its fee.
+func TestReturnAmountDust(t *testing.T) {
+	dust := returnFees.Dust
+	for _, c := range []struct {
+		total, fee uint64
+		ok         bool
+	}{{100, 100, false}, {99, 100, false}, {100 + dust - 1, 100, false}, {100 + dust, 100, true}} {
+		got, err := returnAmount(c.total, c.fee)
+		if (err == nil) != c.ok || (c.ok && got != c.total-c.fee) {
+			t.Fatalf("returnAmount(%d, %d) = %d, %v", c.total, c.fee, got, err)
+		}
 	}
 }
