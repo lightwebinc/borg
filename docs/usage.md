@@ -17,6 +17,7 @@ The version 1 commands are retired; this command reads and writes version
 | --- | --- |
 | `borg.json` | the settings below, and the origin of each organization made, by hall |
 | `fee-coins.jsonl` | each fee coin the wallet paid, kept before it is spent |
+| `fee-returns/TXID.json` | each `fees return`: the payment handed to the wallet |
 | `journal.jsonl` | every transaction built, before it is sent (resent after a crash) |
 | `lock`, `lease` | one command at a time, one host at a time (`-take-lease` moves it) |
 
@@ -156,12 +157,34 @@ too short: set it to 2016 or more on a node borg reads.
 Fees come from the wallet. A fee coin is a P2PKH output to a child of the
 wallet's identity key (BRC-42, protocol `borg fee`), which only the wallet
 signs for. The change of each transaction goes back to that script, and
-the next fee spends it once mined. Each coin the wallet pays is written to
+the next fee spends it: mined change first; with none, change the network
+took (broadcast or sent) and has not mined yet, while the chain of
+unmined journaled transactions it ends is at most 10 long (well inside the
+25 unconfirmed ancestors the most cautious node policy relays). Change of a
+transaction only built, or void, or below one, or of a carrier (never
+mined), is never spent; if an unmined parent is later refused, the
+transaction on it is refused too and its fee coin freed, as for any void.
+So a home that changes its organization several times between blocks no
+longer asks the wallet for a coin each time. The cost: a refused or
+replaced unmined parent now voids every tree, token and halt built on its
+change after it, where before only what spent its own outputs was void. Each coin the wallet pays is written to
 `fee-coins.jsonl` in the home before it is used, so a coin whose spender
 never reached the journal (a crash) is used again, not paid for twice.
 With no coin left, the wallet is asked
 to pay `-fee-amount` to the script (createAction; the wallet asks its user
 first).
+
+`borg fees return` pays the home's unspent fee coins back to the wallet:
+one BRC-29 payment to the wallet's identity key, handed over with
+internalizeAction. Only mined coins that no journaled transaction holds
+are paid (run `borg confirm` first); change not mined yet, and a wallet
+payment with no block, wait for a later return. Without `-yes` it prints
+what it would pay. The payment is journaled (kind `return`) before it is
+sent, so `borg confirm` sends it again and confirms it, and the funder
+counts its coins spent; its notice is `fee-returns/TXID.json`, and
+`fees return -redeliver TXID` hands it to the wallet again. The next
+command that needs a fee asks the wallet for a new coin. An index spine's
+fee coins (in the application home) are not returned by it.
 
 ## On devchain
 

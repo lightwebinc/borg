@@ -131,7 +131,11 @@ once the chain shows it unspent.
 **Fees.** When the home has no fee coin, borg asks the wallet to pay
 `-fee-amount` satoshis (2000 by default); the wallet asks its user first.
 Fees are the network's 100 sat per 1000 bytes with a 100-sat floor
-([limits.md](limits.md#what-it-costs)). Members need no coin.
+([limits.md](limits.md#what-it-costs)). Members need no coin. What is left
+of a fee coin after each change stays with the home and pays the next one, even
+before it mines, so several changes between blocks use one coin. To take
+what is left back into the wallet, run `borg confirm`, then
+`borg fees return` to see the amount and `borg fees return -yes` to pay it.
 
 ## 6. Members
 
