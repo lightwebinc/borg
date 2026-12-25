@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+  <title id="t">borg: organizations and groups on Bitcoin</title>
+  <desc id="d">The borg command builds an organization's changes and has the root's BRC-100 wallet sign them. Each change is one mined token on the BSV blockchain, and grants, group records and key wraps go to overlay hosts that replicate them. An application reads the organization from the hosts and checks every answer against headers and spends.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#9aa3b5"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b93f5"/>
+    </marker>
+    <style>
+      .box { fill: #14171e; stroke: #4a5366; stroke-width: 1.5; }
+      .node { fill: #0b1426; stroke: #5b93f5; stroke-width: 1.5; }
+      .key { fill: #2f6fde; }
+      .h { font-size: 15px; font-weight: 650; fill: #eef1f7; }
+      .s { font-size: 12.5px; fill: #b4bccb; }
+      .w { font-size: 15px; font-weight: 650; fill: #ffffff; }
+      .wb { font-size: 12px; font-weight: 500; fill: #ffffff; }
+      .lab { font-size: 12px; fill: #b4bccb; }
+      .line { stroke: #9aa3b5; stroke-width: 1.6; fill: none; }
+      .plane { stroke: #5b93f5; stroke-width: 2.4; fill: none; }
+    </style>
+  </defs>
+  <rect width="960" height="400" fill="#000000"/>
+
+  <!-- wallet -->
+  <rect class="box" x="24" y="150" width="150" height="100" rx="12"/>
+  <text class="h" x="40" y="180">Root's wallet</text>
+  <text class="s" x="40" y="202">BRC-100: signs,</text>
+  <text class="s" x="40" y="219">wraps group keys,</text>
+  <text class="s" x="40" y="236">pays the fees</text>
+  <path class="line" d="M174 200H210" marker-end="url(#a)"/>
+
+  <!-- borg -->
+  <rect class="key" x="214" y="145" width="190" height="110" rx="12"/>
+  <text class="w" x="230" y="176">borg</text>
+  <text class="wb" x="230" y="199">the organization's tool:</text>
+  <text class="wb" x="230" y="216">members, groups, roles.</text>
+  <text class="wb" x="230" y="233">It holds no key of its own</text>
+
+  <path class="line" d="M404 180H445V96H486" marker-end="url(#a)"/>
+  <text class="lab" x="433" y="122" text-anchor="end">grants, group records, wraps</text>
+  <path class="line" d="M404 220H445V304H486" marker-end="url(#a)"/>
+  <text class="lab" x="433" y="282" text-anchor="end">one token per change</text>
+
+  <!-- hosts -->
+  <rect class="node" x="490" y="40" width="210" height="112" rx="14"/>
+  <text class="h" x="506" y="68">Overlay hosts</text>
+  <text class="s" x="506" y="92">replicas, not authorities:</text>
+  <text class="s" x="506" y="109">admit a removal only</text>
+  <text class="s" x="506" y="126">with a new group key</text>
+
+  <!-- chain -->
+  <rect class="box" x="490" y="248" width="210" height="112" rx="12"/>
+  <text class="h" x="506" y="276">BSV blockchain</text>
+  <text class="s" x="506" y="300">an organization is one</text>
+  <text class="s" x="506" y="317">chain of mined tokens</text>
+
+  <!-- members -->
+  <rect class="box" x="24" y="292" width="266" height="74" rx="12"/>
+  <text class="h" x="40" y="319">Members</text>
+  <text class="s" x="40" y="340">hold certificates the organization</text>
+  <text class="s" x="40" y="357">issues, and their groups' keys</text>
+  <path class="line" d="M260 255V288" marker-end="url(#a)"/>
+
+  <!-- application -->
+  <rect class="box" x="770" y="150" width="170" height="100" rx="12"/>
+  <text class="h" x="786" y="180">Application</text>
+  <text class="s" x="786" y="202">reads the roll and</text>
+  <text class="s" x="786" y="219">the groups, checks</text>
+  <text class="s" x="786" y="236">every answer itself</text>
+  <path class="line" d="M700 96H855V146" marker-end="url(#a)"/>
+  <text class="lab" x="716" y="86">tokens and records, with proofs</text>
+  <path class="line" d="M700 304H855V254" marker-end="url(#a)"/>
+  <text class="lab" x="716" y="296">headers, spends</text>
+
+  <text class="lab" x="24" y="390">Every removal from a group begins a new epoch, and the removed member never receives its key.</text>
+</svg>
