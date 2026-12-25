@@ -5,6 +5,10 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+- Pins bcommon v0.69.0 (was v0.60.0), the latest release, in the module,
+  the engine integration module and the host's TypeScript package.
+
 ## 0.17.0 - 2026-12-21
 
 ### Added
