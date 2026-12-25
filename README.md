@@ -19,24 +19,11 @@ wallet. Members hold certificates the organization issues, groups are
 records the chain commits, and every removal from a group begins a new
 epoch whose key the removed member never receives.
 
+![The borg command builds an organization's changes with the root's wallet, overlay hosts replicate them, and applications check every answer](docs/figures/organization.svg)
+
 > **The host.** The overlay host to run is [overlay-engine](https://github.com/lightwebinc/overlay-engine), the Go overlay host, from its image `ghcr.io/lightwebinc/overlay-engine:<version>` with `OVERLAY_MODULES=borg`: it mounts this repository's Go module, `module/`, as `borg` ([docs/host.md](docs/host.md)). The TypeScript host module under `host/` and the `borg-host` image carry version 1 only.
 
 ## How it works
-
-```mermaid
-flowchart LR
-  O["borg (the root's wallet)"] -->|"carriers: grants, group records, policy records, wraps"| H["overlay hosts<br/>tm_borg_&lt;name&gt;_&lt;suffix&gt;, ls_borg"]
-  O -->|"one token per change"| B[("BSV blockchain")]
-  A["applications (reader, enforce)"] -->|"lookups by [hall, origin]"| H
-  A -->|"headers, spends"| S["header source<br/>and spend source"]
-  B -.-> S
-  H -. "tokens + carriers with proofs" .-> A
-  %% The last node is an invisible spacer in the rightmost rank: the rendered
-  %% viewer places its zoom and pan controls over the bottom-right corner.
-  B ~~~ pad
-  pad["&nbsp;<br/>&nbsp;<br/>&nbsp;<br/>&nbsp;<br/>&nbsp;"]:::pad
-  classDef pad fill:none,stroke:none,color:transparent
-```
 
 - **One chain.** An organization is one chain of mined tokens. Each token
   carries the organization record, which commits four sets: the roll of
