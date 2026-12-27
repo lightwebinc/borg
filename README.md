@@ -122,8 +122,8 @@ TypeScript codec in `host/`, which is version 1, and the Go tests read it
 byte for byte. `make engine-test` runs the version 2 module in the
 overlay-engine host over HTTP; `make quickstart-check` runs
 [QUICKSTART.md](QUICKSTART.md) as written and needs Docker with Compose.
-`make e2e` and `make e2e-client` are version 1 and need a reference
-overlay host; see the Makefile.
+`make e2e` is version 1 and needs a reference overlay host; see the
+Makefile.
 
 The TypeScript codec ships as a package of its own for other applications'
 pages and helpers: `npm pack` in `host/`, from a clean clone at a tag,

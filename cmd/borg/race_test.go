@@ -90,7 +90,7 @@ func pool(t *testing.T, r *rig, w *payWallet, home string) map[string]bool {
 	return out
 }
 
-// TestRaceLoserConfirms (R20 part 2): two homes of one wallet change the
+// TestRaceLoserConfirms: two homes of one wallet change the
 // organization at once and exactly one lands. The loser's token is
 // refused and made void; the chain shows its input spent by the winner,
 // mined, so the void is final and borg confirm on the losing home ends 0

@@ -2516,7 +2516,7 @@ func (n noSpends) SpentBy(context.Context, chainhash.Hash, uint32) (chainhash.Ha
 	return chainhash.Hash{}, false, errors.New("down")
 }
 
-// TestVoidFinalOnMinedSpender (R20, the race loser): a token voided
+// TestVoidFinalOnMinedSpender (the race loser): a token voided
 // because another transaction spends its input is final once that
 // spender is FinalDepth blocks deep, and so is every orphan that rode it;
 // nothing is outstanding after. Shallower, the void is not final and is

@@ -6,7 +6,7 @@ this repository, written to bcommon's engine-neutral contract
 [overlay-engine](https://github.com/lightwebinc/overlay-engine) compiles it
 in and mounts it when `OVERLAY_MODULES` names `borg`: one topic manager
 `tm_borg_<name>_<suffix>` for each hall `BORG_HALLS` names, and the lookup
-service `ls_borg` for all of them ([spec.md](spec.md) sections 10 and 11).
+service `ls_borg` for all of them ([spec.md](spec.md) section 15).
 
 The TypeScript module under `host/` carries version 1 only and is frozen
 with it; it does not admit version 2 objects.

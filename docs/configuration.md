@@ -28,6 +28,7 @@ The home is `-home DIR`, else `$BORG_HOME`, else `~/.borg`.
 | `borg.json` | the settings below, the origin of each organization the home made (by hall), and a wallet waiting on a handover or recovery token |
 | `journal.jsonl` | every transaction built, before it is sent |
 | `fee-coins.jsonl` | each fee coin the wallet paid, kept before it is spent |
+| `fee-returns/TXID.json` | each `fees return`: the payment handed to the wallet |
 | `lock`, `lease` | one command at a time, and the host that uses the home ([usage.md](usage.md#the-home)) |
 
 The home holds no key: the root key is the identity key of the wallet.
@@ -109,6 +110,8 @@ which is then kept in `borg.json`). It never appears in output.
 
 | Command | Flag | Default | Meaning |
 | --- | --- | --- | --- |
+| `fees return` | `-yes` | off | pay; without it, print what would be paid and spend nothing |
+| `fees return` | `-redeliver TXID` | none | hand an earlier return to the wallet again |
 | `org create` | `-public` | off | a transparent organization: every grant carries its reveal |
 | `org create` | `-recovery KEY` | none | the recovery key (hex); without one no signer can be named |
 | `org show` | `-name NAME` | none | a home with no organization in the hall finds the one of this name |
@@ -122,6 +125,7 @@ which is then kept in `borg.json`). It never appears in output.
 | `org recover` | `-to-wallet URL` | this home's wallet | the wallet of the new root |
 | `org recover` | `-new-recovery KEY` | the one named now | the new recovery key |
 | `org handover` | `-to-wallet URL` | none | the wallet of the new root |
+| `org use` | `-yes` | off | follow an organization rooted at this wallet's key that another key made, or whose maker the read does not show |
 | `org halt` | `-confirm HALT` | none | must be the literal `HALT` |
 | `org due` | `-within DUR` | `720h` | also list grants that expire within this long |
 | `org due` | `-apply` | off | remove what is due now |

@@ -283,8 +283,10 @@ names the groups whose current epoch an older root began.
 The home is only a cache: the key is in the wallet, and the organization
 is on the hosts. Make a new home with the same settings and run `borg org
 show`: it asks the hosts for the organizations whose spine has had the
-wallet's key as its root, reads and verifies each, and records the one in
-the home (`-name NAME` picks one when the wallet roots several).
+wallet's key as its root, reads and verifies each, and records the one
+this wallet made in the home (`-name NAME` picks one when the wallet made
+several). One another key made and handed or recovered to this wallet is
+listed, never recorded: `borg org use -yes ORIGIN` follows it (section 15).
 
 A home is used by one process at a time, from one host at a time. A home
 moved to another host is refused there until one command runs with

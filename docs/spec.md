@@ -755,7 +755,7 @@ organization), **the whole group fails closed** (`group-line`): it has no
 members and keys nothing, for every reader. It is mended by removing
 entries until one line is left.
 
-The group's permission is the whole of the group (R7): its holder can add
+The group's permission is the whole of the group: its holder can add
 anyone and break the line, and it removes records only by starting the next
 epoch (section 6.2, rule 6). An add is not held to the line, so a holder
 can also add an entry at a high epoch, up to 2^32 - 1, with no carrier

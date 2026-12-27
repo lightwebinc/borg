@@ -8,7 +8,7 @@
 #
 #	make verify NODE=/path/to/node24
 
-.PHONY: verify test go-test ts-test ts-check ts-build module node-check vet fmt-check deps-check licences licences-update vectors vectors-check engine-test e2e e2e-client borg devchain docker-build docker-build-host docker-smoke docker-smoke-host quickstart-check
+.PHONY: verify test go-test ts-test ts-check ts-build module node-check vet fmt-check deps-check licences licences-update vectors vectors-check engine-test e2e borg devchain docker-build docker-build-host docker-smoke docker-smoke-host quickstart-check
 
 NODE ?= node
 TSC := $(NODE) node_modules/typescript/bin/tsc
@@ -121,25 +121,6 @@ ts-test: ts-build
 e2e: ts-build
 	@test -n "$(REFERENCE_HOST)" || { echo "set REFERENCE_HOST=/path/to/reference-host"; exit 1; }
 	cd host && $(NODE) dist/e2e.js $(abspath $(REFERENCE_HOST))
-
-# The borg command end to end against two local reference hosts loading
-# the bundle, over a local chain (internal/testchain) serving the node's API
-# and the header source: an organization, three members and a group with
-# wraps on a stand-in plane, every member opening the key, a removal and a
-# rotation the removed member cannot open, a revocation by sweep, both
-# hosts agreeing, a paid history question and the payee settling it, one
-# coin paying three priced questions inside one block, a host restarted and
-# restored, unicast with a host down and the persisted token published by
-# the next command, then a second home of the organization rebuilt from
-# the hosts (org signer, init -from, org sync), which rotates the group. Not part of verify: it
-# needs Docker (for MySQL) and a reference host directory holding its
-# compiled dist/index.js and its node_modules.
-#
-#	make e2e-client REFERENCE_HOST=/path/to/reference-host
-e2e-client: ts-build
-	@test -n "$(REFERENCE_HOST)" || { echo "set REFERENCE_HOST=/path/to/reference-host"; exit 1; }
-	BORG_E2E_REFERENCE_HOST=$(abspath $(REFERENCE_HOST)) BORG_E2E_NODE=$(NODE) \
-		GOWORK=off go test -tags e2e -count=1 -v -run 'TestClientE2E$$' ./cmd/borg/
 
 # Write both vector sets: the Go codec's under testdata/vectors, the
 # TypeScript codec's under testdata/ts. A change to either is a change to
