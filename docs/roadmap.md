@@ -14,7 +14,7 @@ with no operator in the middle: every change is a mined transaction on the
 organization's own chain, every reader verifies against its own block
 headers, and overlay hosts replicate state without deciding anything.
 
-## In this version (0.14, contract version 2)
+## In this version (contract version 2)
 
 - An organization as one chain of mined tokens, named `[hall, origin]`,
   whose root key is a BRC-100 wallet's identity key; membership as a
@@ -44,14 +44,20 @@ headers, and overlay hosts replicate state without deciding anything.
 
 Ordered by what unblocks the most.
 
-1. **Consumers.** Two decide with the `enforce` package today:
+1. **Consumers.** Five decide with the `enforce` package today:
    [bdns](https://github.com/lightwebinc/bdns)'s renderer admits writers an
-   organization grants (`Decider`), and
-   [bweb](https://github.com/lightwebinc/bweb)'s `site anchor` applies a
-   delegate's entries only while the organization allows them (`Enforcer`). bstore's gateway is next,
-   through an interface of its own with the `enforce` package behind it;
-   then any service that admits a writer who is not the owner of what it
-   writes to.
+   organization grants (`Decider`);
+   [bweb](https://github.com/lightwebinc/bweb)'s `site anchor` and
+   [bstore](https://github.com/lightwebinc/bstore)'s `anchor` apply a
+   delegate's or a writer's entries only while the organization allows
+   them (`Enforcer`);
+   [bsecret](https://github.com/lightwebinc/bsecret) releases a secret's
+   value to a member only on an allow (`Enforcer`, strict); and
+   [beefcat](https://github.com/lightwebinc/beefcat) takes a sender that
+   holds a permission the receiver names (`Decider`). bstore's gateway is
+   next, through an interface of its own with the `enforce` package behind
+   it; then any service that admits a writer who is not the owner of what
+   it writes to.
 2. **Delegation.** A member letting a service act for it, for some of what
    it holds and for a bounded time, as a record of its own on the chain.
    The requester still authenticates at every hop; what travels is the

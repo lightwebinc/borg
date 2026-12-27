@@ -30,8 +30,9 @@ The home is `-home`, else `$BORG_HOME`, else `~/.borg`.
 | `init` | create the home; keeps the global flags given with it |
 | `hall new <name>` | a hall `<name>_<suffix>`, its topic and the `BORG_HALLS` line; the home's hall if it has none |
 | `confirm` | send what the journal holds unsent, confirm what was sent; exit 3 while any is unconfirmed |
+| `fees return [-yes] [-redeliver TXID]` | pay the home's mined, unspent fee coins back to the wallet ([Fees](#fees)); without `-yes` it prints what it would pay |
 | `org create <name> [-public] [-recovery KEY]` | the chain tree and the first token; opaque unless `-public` |
-| `org show [-name NAME]` | the organization as the reader verifies it. A home with none in the hall (a wallet restored into an empty home) finds it through the hosts: the origins under the wallet's identity key, each read and verified, kept only when the wallet is its root; one is recorded in the home, several are refused until `-name` picks one |
+| `org show [-name NAME]` | the organization as the reader verifies it. A home with none in the hall (a wallet restored into an empty home) finds it through the hosts: the origins under the wallet's identity key, each read and verified, kept only when the wallet is its root and made it (the root of its first token); one is recorded in the home, several are refused until `-name` picks one, and one another key made is listed, never recorded (`org use -yes` follows it) |
 | `org add <key>... -group G [-expiry DUR]` | grant each key not yet a member (default one year), add it to G in a new epoch |
 | `org remove <key>... [-group G]` | leave G in a new epoch; without `-group`, every group and the roll |
 | `group create <name> [-member KEY]... [-rotate-on-join=false] [-rotate-every BLOCKS]` | a group with a fresh epoch key wrapped to each member; its epoch age limit is 4,320 blocks (about 30 days) unless `-rotate-every` says otherwise, 0 for none. The name `index` is reserved: a principal chain finds its index group by it |
@@ -44,7 +45,7 @@ The home is `-home`, else `$BORG_HOME`, else `~/.borg`.
 | `org resume [-base TXID] [-drop-signer KEY]...` | the root takes back a halted chain (or drops steps after base): a root token on the anchor alone; a dropped signer also leaves every group (a new epoch each) and the roll |
 | `org recover -recovery-wallet URL [-from TXID] [-to-wallet URL] [-new-recovery KEY]` | a recovery token: recover-to-self (a new recovery key), or a new root; readers act on it 6 blocks deep |
 | `org handover -to-wallet URL` | the root moves to another wallet's key; the home takes that wallet |
-| `org use <origin>` | on a device's own home (its own wallet, `init` with the same hall): the organization it signs for; on a root's home, the organization to follow when `org show` names several or one this wallet did not make. `-yes` is required for one rooted at this wallet's key that it did not make (a handover or a recovery to it), or whose maker the read does not show |
+| `org use [-yes] <origin>` | on a device's own home (its own wallet, `init` with the same hall): the organization it signs for; on a root's home, the organization to follow when `org show` names several or one this wallet did not make. `-yes` is required for one rooted at this wallet's key that it did not make (a handover or a recovery to it), or whose maker the read does not show |
 | `org step -drop-signer KEY...` | on a device's home: a signer's step (quorum 1) dropping signers, itself too, within `borg/drop/signer`; the root then rotates the groups the dropped key was in |
 | `org halt -confirm HALT` | on a device's home: spend the tip's token output to no token (quorum 1 only). Every signer stops; the root resumes with `org resume [-drop-signer KEY]` |
 | `role define <role> -permission P...` | a role (policy kind 0) |

@@ -94,8 +94,10 @@ and builds nothing a user runs: the `-v1` vectors and their tests.
 - `Reader.Read(ctx, hall, origin)`: the `Org`. Its `Walk`
   (`borgrec.Walked`), `Status` (live or halted; a nil error is never
   anything else), `Pending`, `Sets` (the state after the tip),
-  `TipHeight`, `Root()` (the latest root token and its height) and
-  `Faults` (answers that did not verify, each naming what it was).
+  `TipHeight`, `Root()` (the latest root token and its height),
+  `Creator()` (the root key of the seq 0 token: the key that made the
+  organization) and `Faults` (answers that did not verify, each naming
+  what it was).
 - On an `Org`: `Member`, `Policy`, `GroupIDs`, `Group`, `GroupsOf`,
   `Effective`, `Carrier`.
 - A group's keys ([spec.md](spec.md) sections 11.6 and 12):
@@ -272,6 +274,7 @@ file.
   as a device.
 - Rebuilds: a root step by the root key, a step by the device keys, each
   as held by this process; a key it does not hold waits.
+
 **`netadapter`**
 
 - `Net` implements the engine's `Net`; every view takes several
@@ -387,7 +390,7 @@ same versions and asserts them, as borg's `make deps-check` does.
 ## Importing the module
 
 ```console
-$ go get github.com/lightwebinc/borg@v0.16.0
+$ go get github.com/lightwebinc/borg@v0.17.0
 ```
 
 The module is fetched through the public Go proxy and checked against the

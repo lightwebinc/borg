@@ -82,8 +82,9 @@ they are checked against every registered row.
 
 - The envelope that seals to a group's receiving key is not borg's. borg
   freezes the key (`receive`, section 11.6) and its derivation; the
-  envelope is specified, vectored and frozen in bcommon, shared by every
-  application, when the first application publishes it.
+  envelope is specified, vectored and frozen in bcommon (`groupseal`,
+  domain string `bcommon group seal v1` in its registry), shared by every
+  application.
 
 - The principal labels (`borg/principal/<name>`, `borg/recovery/<name>`,
   `borg/member/<org hex>`), the hall suffix mapping and the protocol
