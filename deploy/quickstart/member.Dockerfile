@@ -6,7 +6,7 @@
 #
 # walletd has no release or image of its own yet: it is built from a pinned
 # bfinger commit on main, after v0.13.1, whose wallet wire refuses calls a
-# web page could send and bounds each call's body (bfinger #65).
+# web page could send and bounds each call's body.
 #
 # The wallet needs cgo and glibc (go-sqlite3, and the BSV script engine's
 # prebuilt library), so it is built on Debian and runs on Debian.

@@ -77,7 +77,7 @@ func tookBy(w *payWallet) []uint64 {
 	return append([]uint64(nil), took[w]...)
 }
 
-// R197: fees return pays every mined, unspent fee coin back to the wallet
+// `fees return` pays every mined, unspent fee coin back to the wallet
 // in one BRC-29 payment, journaled; after it the next fee is a new wallet
 // payment.
 func TestFeesReturn(t *testing.T) {
@@ -136,7 +136,7 @@ func TestFeesReturn(t *testing.T) {
 	}
 }
 
-// R197: change the network took and has not mined is a fee input, within
+// Change the network took and has not mined is a fee input, within
 // UnminedDepth; past it, or below a built or void entry, or a carrier's,
 // the wallet pays a new coin. UnminedDepth below zero spends mined change
 // only.

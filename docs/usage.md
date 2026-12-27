@@ -86,7 +86,7 @@ of its age limit (rotation due) or past it (rotation overdue: senders
 refuse it).
 
 Refusals: a signer when the organization has no recovery key; a grant
-without its reveal in a transparent organization (R145); `close` without
+without its reveal in a transparent organization; `close` without
 `-confirm CLOSE`.
 
 ## The index grid

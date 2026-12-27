@@ -316,7 +316,7 @@ export class BorgLookupService implements LookupService {
   /**
    * Carrier lines the rows keep: the winner of each outpoint and the
    * superseded ones within the kind's evidence bound. A dropped carrier
-   * keeps no line, so this does not grow with equivocation (O16).
+   * keeps no line, so this does not grow with equivocation.
    */
   get lineCount(): number {
     return this.lines.size
@@ -360,7 +360,7 @@ export class BorgLookupService implements LookupService {
         this.droppedIn.set(l.c, l.op)
         // A dropped carrier is out of every answer, so its line is not
         // kept: the row remembers the commitment, so that it is never
-        // admitted again, and counts the line it stopped keeping (O16).
+        // admitted again, and counts the line it stopped keeping.
         if (r.carriers.delete(l.c)) r.more++
         this.lines.delete(l.c)
         if (l.w) r.closed = true
@@ -904,7 +904,7 @@ export class BorgLookupService implements LookupService {
    * the refusal is decided by the row and not by memory of this carrier.
    * Offered again, it meets the same row and is refused again, so a
    * journal line would buy nothing and the journal does not grow with
-   * what an equivocating organization offers (O16).
+   * what an equivocating organization offers.
    */
   private forgetForEvidence(op: string, c: string, txid: string, hall: string): void {
     const r = this.row(op)

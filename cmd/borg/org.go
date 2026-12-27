@@ -305,7 +305,7 @@ func (o *op) publish(ctx context.Context, rec []byte) (*borgrec.Carrier, error) 
 
 // grant issues a membership grant to key under the root, revocable by the
 // funding output its carrier spends, and puts it on the roll. A grant in a
-// transparent organization always carries its reveal (R145).
+// transparent organization always carries its reveal.
 func (o *op) grant(ctx context.Context, key []byte, expiry time.Duration) error {
 	sub, err := ec.PublicKeyFromBytes(key)
 	if err != nil {
@@ -324,7 +324,7 @@ func (o *op) grant(ctx context.Context, key []byte, expiry time.Duration) error 
 		Reveal: !opaque,
 	}
 	if !opaque && !s.Reveal {
-		return refused("a grant without a reveal in a transparent organization (R145)")
+		return refused("a grant without a reveal in a transparent organization")
 	}
 	if _, err := rand.Read(s.Serial[:]); err != nil {
 		return err
@@ -1011,7 +1011,7 @@ func (o *op) grantExpiries(ctx context.Context) ([]dueGrant, error) {
 // organization's readers stop counting an expired grant themselves, but its
 // holder keeps the keys of its groups until it is removed; an opaque
 // organization's readers cannot see an expiry at all, so the grant counts
-// until it leaves the roll (R145). Run it from a timer.
+// until it leaves the roll. Run it from a timer.
 func cmdOrgDue(ctx context.Context, g *global, args []string) error {
 	fs := newFlags(g, "org due")
 	within := fs.Duration("within", 30*24*time.Hour, "also list grants that expire within this long")

@@ -256,7 +256,7 @@ test('evidence: 64 superseded grants are kept on an outpoint, the 65th dropped',
   assert.equal(s.ls.status(cHex(sorted[0]!)), 'held')
   assert.equal(s.ls.grantCount, 65)
   assert.equal(s.host.count('borg_dropped_total', { why: 'evidence' }), 1)
-  // O16: the row keeps a line for what it answers and nothing for the rest,
+  // The row keeps a line for what it answers and nothing for the rest,
   // so neither memory nor journal grows with what is offered on an outpoint.
   assert.equal(s.ls.lineCount, 65, 'a line for each carrier the row keeps')
   assert.equal(s.ls.status(cHex(sorted[65]!)), undefined, 'and none for the 66th')
