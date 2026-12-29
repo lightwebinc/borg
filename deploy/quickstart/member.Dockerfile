@@ -10,7 +10,7 @@
 #
 # The wallet needs cgo and glibc (go-sqlite3, and the BSV script engine's
 # prebuilt library), so it is built on Debian and runs on Debian.
-FROM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS walletd
+FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS walletd
 ARG BFINGER_COMMIT=a2607a20ed05f4335a7b6c410c3e75954c2edbf1
 WORKDIR /src
 RUN --mount=type=cache,target=/go/pkg/mod \
